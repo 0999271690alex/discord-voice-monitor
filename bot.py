@@ -13,6 +13,8 @@ import json
 import logging
 import math
 import os
+import random
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -407,6 +409,7 @@ class MonitorBot(commands.Bot):
         self.tree.add_command(cs_group)
         self.tree.add_command(roles_group)
         self.tree.add_command(music_group)
+        self.tree.add_command(birthday_group)
         synced = await self.tree.sync()
         log.info("synced %d slash commands", len(synced))
         flush_logs.start()
@@ -419,6 +422,7 @@ class MonitorBot(commands.Bot):
         pubg_poll.start()
         cs_poll.start()
         steam_ach_poll.start()
+        birthday_loop.start()
 
 
     async def close(self) -> None:
@@ -2594,6 +2598,277 @@ async def records_cmd(inter: discord.Interaction):
     await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none(), **site("/records", "🏆 Рекорди на сайті"))
 
 
+# ─── Дні народження ─────────────────────────────────────────────────────────
+
+db.c.executescript("""
+CREATE TABLE IF NOT EXISTS birthdays(guild_id INTEGER, user_id INTEGER, day INTEGER, month INTEGER, year INTEGER,
+    ts INTEGER, PRIMARY KEY(guild_id, user_id));
+CREATE TABLE IF NOT EXISTS onthisday(md TEXT PRIMARY KEY, data TEXT, ts INTEGER);
+""")
+MONTHS_GEN = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня",
+              "жовтня", "листопада", "грудня"]
+MONTH_CHOICES = [app_commands.Choice(name=n, value=i) for i, n in enumerate(
+    ["січень", "лютий", "березень", "квітень", "травень", "червень", "липень", "серпень", "вересень",
+     "жовтень", "листопад", "грудень"], 1)]
+BDAY_HOUR = 9          # о котрій вітати (за Києвом)
+WIKI_UA = "voice-monitor-discord-bot/1.0 (Discord server stats bot)"
+BDAY_WISHES = [
+    "Бажаємо безкінечного онлайну, нульового пінгу й тіммейтів, які не ливають 🎮",
+    "Хай цей рік буде як вдала катка: без лагів і з купою перемог 🏆",
+    "Здоров'я, щастя і щоб мікрофон завжди був увімкнений, коли треба (і вимкнений, коли ні) 🎙️",
+    "Хай дропається тільки легендарне, а дедлайни — ніколи 🍀",
+    "Бажаємо стільки годин у войсі, щоб диван почав платити тобі оренду 🛋️",
+    "Нехай усі мрії скачуються швидше, ніж торенти о третій ночі ⚡",
+]
+
+
+def bday_label(day: int, month: int) -> str:
+    return f"{day} {MONTHS_GEN[month - 1]}"
+
+
+def bday_on(row, d: dt.date) -> bool:
+    """Чи день народження в цю дату. 29 лютого в невисокосний рік святкуємо 28-го."""
+    if row["month"] == 2 and row["day"] == 29 and d.month == 2 and d.day == 28:
+        return not (d.year % 4 == 0 and (d.year % 100 != 0 or d.year % 400 == 0))
+    return row["month"] == d.month and row["day"] == d.day
+
+
+def birthdays_on(gid: int, d: dt.date) -> list[sqlite3.Row]:
+    return [r for r in db.q("SELECT * FROM birthdays WHERE guild_id=?", (gid,)) if bday_on(r, d)]
+
+
+def next_bday(row, today: dt.date) -> dt.date:
+    for add in range(0, 367 * 4 + 1):
+        d = today + dt.timedelta(days=add)
+        if bday_on(row, d):
+            return d
+    return today
+
+
+def upcoming_birthdays(gid: int, today: dt.date, within: int = 366) -> list[tuple[int, dt.date, int, int | None]]:
+    """[(хто, коли, через скільки днів, скільки виповниться або None)] — від найближчого."""
+    out = []
+    for r in db.q("SELECT * FROM birthdays WHERE guild_id=?", (gid,)):
+        d = next_bday(r, today)
+        left = (d - today).days
+        if left <= within:
+            out.append((r["user_id"], d, left, d.year - r["year"] if r["year"] else None))
+    return sorted(out, key=lambda x: (x[2], x[0]))
+
+
+async def onthisday(month: int, day: int) -> dict:
+    """Факти дня з української Вікіпедії (кеш на 30 днів): births / events / holidays — [(рік, текст)]."""
+    md = f"{month:02d}-{day:02d}"
+    row = db.q("SELECT data, ts FROM onthisday WHERE md=?", (md,))
+    if row and now_ts() - row[0]["ts"] < 30 * DAY:
+        return json.loads(row[0]["data"])
+    out: dict = {"births": [], "famous": [], "events": [], "holidays": []}
+    try:
+        async with httpx.AsyncClient(headers={"User-Agent": WIKI_UA}) as c:
+            r = await c.get(f"https://api.wikimedia.org/feed/v1/wikipedia/uk/onthisday/all/{month:02d}/{day:02d}",
+                            timeout=20)
+            r.raise_for_status()
+            d = r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        log.warning("onthisday %s failed: %s", md, e)
+        return row and json.loads(row[0]["data"]) or out
+
+    def items(key):
+        return [(x.get("year"), re.sub(r"\[[a-z]{2,3}\]", "", x.get("text") or "").strip(),
+                 bool((x.get("pages") or [{}])[0].get("thumbnail")))
+                for x in d.get(key) or [] if x.get("text")]
+    births = items("births")
+    out["births"] = [(y, t) for y, t, _ in births]
+    out["famous"] = [(y, t) for y, t, pic in births if pic]          # з фото — зазвичай відоміші
+    out["events"] = [(y, t) for y, t, _ in items("selected")] or [(y, t) for y, t, _ in items("events")]
+    out["holidays"] = [t for _, t, _ in items("holidays")]
+    db.x("INSERT OR REPLACE INTO onthisday(md, data, ts) VALUES(?, ?, ?)", (md, json.dumps(out, ensure_ascii=False), now_ts()))
+    return out
+
+
+def _clip(text: str, n: int = 110) -> str:
+    text = discord.utils.escape_markdown(text)
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+def day_facts_fields(e: discord.Embed, facts: dict, seed: str, births: int = 4, events: int = 3) -> None:
+    rnd = random.Random(seed)
+    pool = facts.get("famous") or facts.get("births") or []
+    pick = sorted(rnd.sample(pool, min(births, len(pool))), key=lambda x: x[0] or 0)
+    if pick:
+        e.add_field(name="⭐ Цього дня народились", inline=False,
+                    value="\n".join(f"**{y}** — {_clip(t)}" for y, t in pick)[:1024])
+    ev = facts.get("events") or []
+    pick = sorted(rnd.sample(ev, min(events, len(ev))), key=lambda x: x[0] or 0)
+    if pick:
+        e.add_field(name="📜 Цей день в історії", inline=False,
+                    value="\n".join(f"**{y}** — {_clip(t)}" for y, t in pick)[:1024])
+    hol = facts.get("holidays") or []
+    if hol:
+        e.add_field(name="🎉 Свята й дні", inline=False,
+                    value="\n".join(f"• {_clip(t, 90)}" for t in rnd.sample(hol, min(3, len(hol))))[:1024])
+
+
+async def birthday_embed(rows: list, d: dt.date) -> discord.Embed:
+    e = discord.Embed(color=0xFF69B4, title=f"🎂 Сьогодні, {bday_label(d.day, d.month)}, день народження!")
+    lines = []
+    for r in rows:
+        age = f" — **{d.year - r['year']}** 🎉" if r["year"] else ""
+        lines.append(f"🥳 <@{r['user_id']}>{age}")
+    if len(rows) >= 2:
+        lines.append("\n-# Ого, збіг! Святкуєте в один день 🎈")
+    lines.append(f"\n> {random.Random(f'{d}{len(rows)}').choice(BDAY_WISHES)}")
+    e.description = "\n".join(lines)
+    day_facts_fields(e, await onthisday(d.month, d.day), f"{d.isoformat()}-bday")
+    e.set_footer(text="Свій день народження — /birthday set · факти з української Вікіпедії")
+    return e
+
+
+def bday_role_def() -> RoleDef:
+    return RoleDef("bday", "🎂 Іменинник", 0xFF69B4, "", "", None, 0, None)
+
+
+async def sync_bday_role(g: discord.Guild, today: dt.date) -> None:
+    """Роль «🎂 Іменинник» — на день народження (якщо ролі на сервері ввімкнені)."""
+    s = db.settings(g.id)
+    if not s or not s["roles_enabled"] or not g.me.guild_permissions.manage_roles:
+        return
+    want = {r["user_id"] for r in birthdays_on(g.id, today)}
+    role = await ensure_role(g, bday_role_def()) if want else role_for(g, "bday")
+    if role is None or role >= g.me.top_role:
+        return
+    try:
+        for m in role.members:
+            if m.id not in want:
+                await m.remove_roles(role, reason="День народження минув")
+        for uid in want:
+            m = g.get_member(uid)
+            if m and role not in m.roles:
+                await m.add_roles(role, reason="День народження 🎂")
+    except discord.HTTPException as e:
+        log.warning("bday role: %s", e)
+
+
+@tasks.loop(minutes=10)
+async def birthday_loop():
+    local = dt.datetime.now(TZ)
+    if local.hour < BDAY_HOUR:
+        return
+    today = local.date()
+    for g in bot.guilds:
+        key = f"bday_done:{g.id}"
+        if db.meta(key) == today.isoformat():
+            continue
+        db.set_meta(key, today.isoformat())
+        await sync_bday_role(g, today)
+        channel = announce_channel(g)
+        if not channel:
+            continue
+        rows = birthdays_on(g.id, today)
+        try:
+            if rows:
+                await channel.send(embed=await birthday_embed(rows, today),
+                                   allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False))
+            tomorrow = birthdays_on(g.id, today + dt.timedelta(days=1))
+            if tomorrow:
+                who = ", ".join(f"<@{r['user_id']}>" for r in tomorrow)
+                await channel.send(f"⏰ Завтра день народження у {who} — не забудьте привітати! 🎁",
+                                   allowed_mentions=discord.AllowedMentions.none(), silent=True)
+        except discord.HTTPException as e:
+            log.warning("birthday send failed: %s", e)
+
+
+@birthday_loop.before_loop
+async def _bday_wait():
+    await bot.wait_until_ready()
+
+
+birthday_group = app_commands.Group(name="birthday", description="Дні народження", guild_only=True)
+
+
+@birthday_group.command(name="set", description="Вказати день народження — свій або (для адмінів) чужий")
+@app_commands.describe(day="День (1–31)", month="Місяць",
+                       year="Рік (необов'язково — тоді в привітанні буде вік)", user="Чий (за замовчуванням — твій)")
+@app_commands.choices(month=MONTH_CHOICES)
+async def birthday_set(inter: discord.Interaction, day: app_commands.Range[int, 1, 31], month: int,
+                       year: app_commands.Range[int, 1900, 2030] | None = None, user: discord.Member | None = None):
+    user = user or inter.user
+    if not _can_edit(inter, user):
+        return await inter.response.send_message("Чужий день народження може вказати лише адмін.", ephemeral=True)
+    try:
+        dt.date(year or 2000, month, day)
+    except ValueError:
+        return await inter.response.send_message("Такої дати не буває 🤔", ephemeral=True)
+    if year and dt.date(year, month, day) > dt.datetime.now(TZ).date():
+        return await inter.response.send_message("Ще не народився(-лась)? 🤔 Перевір рік.", ephemeral=True)
+    await inter.response.defer()
+    db.x("INSERT OR REPLACE INTO birthdays(guild_id, user_id, day, month, year, ts) VALUES(?, ?, ?, ?, ?, ?)",
+         (inter.guild_id, user.id, day, month, year, now_ts()))
+    today = dt.datetime.now(TZ).date()
+    row = {"day": day, "month": month, "year": year}
+    left = (next_bday(row, today) - today).days
+    e = discord.Embed(color=0xFF69B4, title=f"🎂 {user.display_name}: {bday_label(day, month)}")
+    when_ = "**сьогодні!** 🥳" if left == 0 else ("завтра!" if left == 1 else f"через {plural(left, 'день', 'дні', 'днів')}")
+    e.description = (f"Записав! Наступний день народження — {when_}\n"
+                     f"-# Того дня о {BDAY_HOUR}:00 бот привітає в каналі підсумків.")
+    same = [r["user_id"] for r in db.q("SELECT user_id FROM birthdays WHERE guild_id=? AND day=? AND month=? AND user_id!=?",
+                                       (inter.guild_id, day, month, user.id))]
+    if same:
+        e.add_field(name="👯 На сервері в цей день також", inline=False, value=" ".join(f"<@{u}>" for u in same))
+    day_facts_fields(e, await onthisday(month, day), f"{month}-{day}-set", births=5, events=2)
+    await inter.followup.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
+@birthday_group.command(name="remove", description="Прибрати день народження")
+@app_commands.describe(user="Чий (за замовчуванням — твій)")
+async def birthday_remove(inter: discord.Interaction, user: discord.Member | None = None):
+    user = user or inter.user
+    if not _can_edit(inter, user):
+        return await inter.response.send_message("Чужий день народження може прибрати лише адмін.", ephemeral=True)
+    db.x("DELETE FROM birthdays WHERE guild_id=? AND user_id=?", (inter.guild_id, user.id))
+    await inter.response.send_message("Прибрав 🗑️", ephemeral=True)
+
+
+@birthday_group.command(name="list", description="Найближчі дні народження на сервері")
+async def birthday_list(inter: discord.Interaction):
+    today = dt.datetime.now(TZ).date()
+    items = upcoming_birthdays(inter.guild_id, today)
+    e = discord.Embed(color=0xFF69B4, title="🎂 Найближчі дні народження")
+    if not items:
+        e.description = "Поки ніхто не вказав. Будь першим: `/birthday set`"
+    else:
+        lines = []
+        for uid, d, left, age in items[:20]:
+            soon = "🥳 **сьогодні!**" if left == 0 else ("⏰ завтра" if left == 1 else f"через {plural(left, 'день', 'дні', 'днів')}")
+            lines.append(f"**{bday_label(d.day, d.month)}** — <@{uid}>{f' · {age}' if age else ''} · {soon}")
+        e.description = "\n".join(lines)
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none(), **site("/birthdays", "🎂 На сайті"))
+
+
+@birthday_group.command(name="facts", description="Що цікавого сталося в цей день і хто тоді народився")
+@app_commands.describe(day="День (за замовчуванням — сьогодні)", month="Місяць")
+@app_commands.choices(month=MONTH_CHOICES)
+async def birthday_facts(inter: discord.Interaction, day: app_commands.Range[int, 1, 31] | None = None,
+                         month: int | None = None):
+    today = dt.datetime.now(TZ).date()
+    day, month = day or today.day, month or today.month
+    try:
+        dt.date(2000, month, day)
+    except ValueError:
+        return await inter.response.send_message("Такої дати не буває 🤔", ephemeral=True)
+    await inter.response.defer()
+    e = discord.Embed(color=0xFF69B4, title=f"📅 {bday_label(day, month)}")
+    same = [r["user_id"] for r in db.q("SELECT user_id FROM birthdays WHERE guild_id=? AND day=? AND month=?",
+                                       (inter.guild_id, day, month))]
+    if same:
+        e.description = "🎂 На сервері цього дня народились: " + " ".join(f"<@{u}>" for u in same)
+    day_facts_fields(e, await onthisday(month, day), f"{month}-{day}-{now_ts() // 600}", births=5, events=4)
+    if not e.fields:
+        e.description = (e.description or "") + "\nВікіпедія зараз не відповідає — спробуй трохи пізніше."
+    e.set_footer(text="Факти з української Вікіпедії")
+    await inter.followup.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
 # ─── Музика (дані пише музичний бот) ────────────────────────────────────────
 
 MUSIC_DB = os.getenv("MUSIC_DB", "/opt/music-bot/data/plays.db")
@@ -4038,8 +4313,9 @@ HELP_ROLES = (
     "`/roles enable` · `/roles disable` · `/roles refresh` — для адмінів"
 )
 HELP_ACH = (
-    "### 🏅 Досягнення · 🔥 стріки · 🏆 рекорди\n"
-    "21 досягнення назавжди: 🥉 бронза, 🥈 срібло, 🥇 золото (3 секретні), а за всі — 💎 платина. "
+    "### 🏅 Досягнення · 🔥 стріки · 🏆 рекорди · ⭐ рівні\n"
+    "24 досягнення назавжди: 🥉 бронза, 🥈 срібло, 🥇 золото (3 секретні, 3 — за ігри Steam на 100%), "
+    "а за всі невігрові — 💎 платина. Рівень росте від часу у войсі. "
     "Стрік — скільки днів поспіль ти заходиш у войс. Рекорди сервера оголошуються, коли їх побито.\n"
     "`/achievements [@людина]` · `/records` — бачать усі"
 )
@@ -4054,6 +4330,8 @@ HELP_FUN = (
     "`/pubg link нік` — прив'язати PUBG; `/pubg stats` · `/pubg top` — матчі, перемоги, K/D, рейтинг сезону\n"
     "`/cs stats` · `/cs top` — CS2 зі Steam (K/D, HS, матчі) і FACEIT (ELO, рівень) — береться з прив'язаного Steam\n"
     "`/freegames` — що зараз роздають безкоштовно в Epic Games і Steam (нові роздачі бот постить сам)\n"
+    "`/birthday set` — твій день народження: у цей день бот привітає, розкаже, хто ще народився цього дня "
+    "і що тоді сталося; `/birthday list` — найближчі, `/birthday facts` — факти про будь-який день\n"
     "-# У тижневому підсумку — 💞 пара тижня, а `/stats`, `/activity`, `/summary` показують графіки."
 )
 HELP_ACCESS = (

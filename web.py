@@ -229,7 +229,7 @@ CUR = ' aria-current="page"'
 NUM = ' class="num"'
 
 NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/graph", "Хто з ким"), ("/games", "Ігри"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2"), ("/history", "Історія"),
-       ("/moderation", "Модерація"), ("/music", "Музика"), ("/records", "Рекорди")]
+       ("/moderation", "Модерація"), ("/music", "Музика"), ("/records", "Рекорди"), ("/birthdays", "🎂 ДН")]
 
 
 def page(title: str, body: str, user: dict | None = None, active: str = "", charts: bool = False,
@@ -1240,6 +1240,9 @@ def profile_html(gid: int, uid: int, p: int) -> str:
         chips.append(f'<span class="chip">{core.MEDALS[place - 1] if place <= 3 else "🏅"} {place} місце з {len(ranking)}</span>')
     if cur >= 1:
         chips.append(f'<span class="chip">🔥 стрік {esc(core.plural(cur, "день", "дні", "днів"))}</span>')
+    bd = core.db.q("SELECT day, month FROM birthdays WHERE guild_id=? AND user_id=?", (gid, uid))
+    if bd:
+        chips.append(f'<span class="chip">🎂 {esc(core.bday_label(bd[0]["day"], bd[0]["month"]))}</span>')
     lvl, _lt, left = core.level_info(gid, uid, now)
     chips.append(f'<span class="chip" title="до {lvl + 1}-го ще {esc(core.fmt_dur(left))}">⭐ рівень {lvl}</span>')
     chips.append(f'<span class="chip">🏅 {len(got)} з {len(core.ACHIEVEMENTS)} · {esc(core.tier_counts(got))}</span>')
@@ -1458,6 +1461,44 @@ def music_html(gid: int, p: int) -> str:
                f'{table("Виконавці", ["Виконавець", "#Разів"], ar) if ar else empty("Невідомо")}</section></div></div>'
                f'<div class="stack"></div><section class="card flat" aria-labelledby="mu4"><h2 id="mu4">🕓 Що грало останнім</h2>'
                f'{table("Останні треки", ["Коли", "Трек"], rc, "ev")}</section>')
+    return "".join(out)
+
+
+@app.get("/birthdays", response_class=HTMLResponse)
+async def birthdays_page(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    return page("Дні народження", await birthdays_html(guild_id()), user, "/birthdays")
+
+
+async def birthdays_html(gid: int) -> str:
+    import datetime as _dt
+    today = _dt.datetime.now(core.TZ).date()
+    items = core.upcoming_birthdays(gid, today)
+    out = [head("🎂 Дні народження", "Хто й коли святкує · свій день — <code>/birthday set</code> у Discord")]
+    if items:
+        trs = []
+        for uid, d, left, age in items:
+            soon = "🥳 сьогодні!" if left == 0 else ("⏰ завтра" if left == 1 else f"через {core.plural(left, 'день', 'дні', 'днів')}")
+            trs.append(f'<tr><td>{esc(core.bday_label(d.day, d.month))}</td><td>{who(uid)}</td>'
+                       f'<td class="num">{age or "—"}</td><td>{esc(soon)}</td></tr>')
+        out.append(f'<section class="card">{table("Найближчі дні народження", ["Коли", "Хто", "#Виповниться", "Скоро"], trs)}</section>')
+    else:
+        out.append(f'<section class="card">{empty("Поки ніхто не вказав свій день народження", "🎂")}</section>')
+    facts = await core.onthisday(today.month, today.day)
+    rnd = core.random.Random(today.isoformat())
+
+    def lst(items_, n):
+        pick = sorted(rnd.sample(items_, min(n, len(items_))), key=lambda x: x[0] or 0)
+        return "".join(f"<li><b>{esc(str(y))}</b> — {esc(t)}</li>" for y, t in pick)
+    born = lst(facts.get("famous") or facts.get("births") or [], 8)
+    ev = lst(facts.get("events") or [], 6)
+    if born or ev:
+        out.append(f'<div class="stack"></div><div class="grid g2">'
+                   f'<section class="card"><h2>⭐ {esc(core.bday_label(today.day, today.month))} народились</h2><ul>{born}</ul></section>'
+                   f'<section class="card"><h2>📜 Цей день в історії</h2><ul>{ev}</ul></section></div>'
+                   f'<p class="muted small">Факти з української Вікіпедії</p>')
     return "".join(out)
 
 
