@@ -27,6 +27,7 @@ stats website that uses Discord login.
 - **Weekly leaderboard.** Top 3 for each of 16 metrics, posted automatically every Monday.
 - **Funny comparisons.** ~360 time facts, ~85 count facts, ~17,000 phrase variants (`fun.py`).
 - **Fun.** `/vs` — a duel between two people, `/wrapped` — a month or year recap in slides, 💞 pair of the week.
+- **Steam games.** For linked accounts: what someone is playing now, hours this week and all time, who played together; "Games of the week" in the summary and a separate page on the website.
 - **Music.** What played most and who queues the most (if a music bot runs alongside).
 - **Website.** Overview, leaderboard, profiles, history, moderation, music, records, an interactive who-sits-with-whom graph, a yearly activity heatmap and a forecast for today; mobile-friendly.
 
@@ -51,6 +52,8 @@ Replies are visible only to whoever ran the command.
 | `/achievements [@user]`, `/records` | achievements and server records |
 | `/roles list` | who holds which role and why |
 | `/music top`, `/music dj` | music stats |
+| `/steam link profile [@user]` | link a Steam account (your own; admins can link others) |
+| `/steam games [@user]`, `/steam top` | what a person / the server plays, who played together |
 | `/monhelp` | help |
 
 **Settings** (requires the Manage Server permission):
@@ -110,6 +113,7 @@ systemctl daemon-reload && systemctl enable --now voicemon-web
 | `DB_PATH` | `data/voice.db` | SQLite database |
 | `MUSIC_DB` | `/opt/music-bot/data/plays.db` | music bot database (read-only) |
 | `WEB_URL`, `DISCORD_CLIENT_SECRET` | — | for the website |
+| `STEAM_API_KEY` | — | for Steam games ([key](https://steamcommunity.com/dev/apikey)); Steam profiles need public "Game details" |
 
 ## How it works
 

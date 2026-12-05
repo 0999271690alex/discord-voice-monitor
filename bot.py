@@ -20,7 +20,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+import httpx
+
 import fun
+import steam
 
 log = logging.getLogger("voicemon")
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -202,6 +205,7 @@ class DB:
 
 
 db = DB(DB_PATH)
+db.c.executescript(steam.SCHEMA)
 
 
 # ─── Хто зараз у голосових: відкриті сесії ──────────────────────────────────
@@ -352,7 +356,9 @@ class MonitorBot(commands.Bot):
                           for r in db.q("SELECT guild_id, user_id, channel_id FROM sessions WHERE end IS NULL")}
         db.x("UPDATE sessions SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
         db.x("UPDATE presence SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
+        db.x("UPDATE games SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
         self.tree.add_command(setup_group)
+        self.tree.add_command(steam_group)
         self.tree.add_command(roles_group)
         self.tree.add_command(music_group)
         synced = await self.tree.sync()
@@ -361,6 +367,7 @@ class MonitorBot(commands.Bot):
         heartbeat.start()
         weekly_summary.start()
         progress_loop.start()
+        steam_poll.start()
 
 
     async def close(self) -> None:
@@ -961,6 +968,15 @@ def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
             e.add_field(name="💞 Пара " + ("тижня" if days == 7 else "періоду"), inline=False, value=(
                 f"<@{a}> + <@{b}> — **{fmt_dur(together)}** разом\n-# {PAIR_JOKES[(a + b) % len(PAIR_JOKES)]}"
             ))
+    games = per_game_time(guild.id, since, now)
+    if games:
+        top_g = sorted(games.items(), key=lambda kv: kv[1][1], reverse=True)[:3]
+        players = per_user_game_time(guild.id, since, now)
+        gamer = max(players.items(), key=lambda kv: kv[1]) if players else None
+        e.add_field(name="🎮 Ігри " + ("тижня" if days == 7 else "періоду"), inline=False, value=(
+            "\n".join(f"{['🥇', '🥈', '🥉'][i]} **{name}** — {fmt_dur(t)}" for i, (_, (name, t)) in enumerate(top_g))
+            + (f"\n🕹️ Найбільше грав(-ла) <@{gamer[0]}> — {fmt_dur(gamer[1])}" if gamer else "")
+            + f"\n-# {fun.time_joke(sum(t for _, t in games.values()), 'total', used)}"))
     mods = {k: count_events(guild.id, since, (k,)) for k in MOD_KINDS}
     if any(mods.values()):
         e.add_field(name="Модерація", inline=False, value=(
@@ -994,6 +1010,47 @@ def overlaps(rows, since: int, now: int) -> dict[tuple[int, int], int]:
                     key = (min(x["user_id"], y["user_id"]), max(x["user_id"], y["user_id"]))
                     out[key] = out.get(key, 0) + t
     return out
+
+
+def game_rows(gid: int, since: int, now: int, uid: int | None = None) -> list[sqlite3.Row]:
+    """Ігрові сесії (зі Steam), що перетинаються з [since, now]. channel_id = appid — щоб працював overlaps()."""
+    sql = ("SELECT user_id, appid, appid AS channel_id, name, start, COALESCE(end, ?) AS end, end IS NULL AS live"
+           " FROM games WHERE guild_id=? AND COALESCE(end, ?) > ? AND start <= ?")
+    params: list = [now, gid, now, since, now]
+    if uid is not None:
+        sql += " AND user_id=?"
+        params.append(uid)
+    return db.q(sql, params)
+
+
+def per_game_time(gid: int, since: int, now: int, uid: int | None = None) -> dict[int, tuple[str, int]]:
+    """appid → (назва, секунд) за період."""
+    out: dict[int, list] = {}
+    for r in game_rows(gid, since, now, uid):
+        g = out.setdefault(r["appid"], [r["name"], 0])
+        g[1] += clip(r, since, now)
+    return {k: (v[0], v[1]) for k, v in out.items()}
+
+
+def per_user_game_time(gid: int, since: int, now: int) -> dict[int, int]:
+    out: dict[int, int] = {}
+    for r in game_rows(gid, since, now):
+        out[r["user_id"]] = out.get(r["user_id"], 0) + clip(r, since, now)
+    return out
+
+
+def coplay(gid: int, since: int, now: int) -> list[tuple[int, int, str, int]]:
+    """Хто з ким грав в одну гру одночасно: (a, b, гра, секунд), від найбільшого."""
+    rows = game_rows(gid, since, now)
+    names = {r["appid"]: r["name"] for r in rows}
+    out: dict[tuple[int, int, int], int] = {}
+    by_game: dict[int, list] = {}
+    for r in rows:
+        by_game.setdefault(r["appid"], []).append(r)
+    for appid, rs in by_game.items():
+        for (a, b), t in overlaps(rs, since, now).items():
+            out[(a, b, appid)] = t
+    return sorted(((a, b, names[g], t) for (a, b, g), t in out.items()), key=lambda x: -x[3])
 
 
 WEEKDAYS_FULL = ["понеділок", "вівторок", "середа", "четвер", "п'ятниця", "субота", "неділя"]
@@ -2214,6 +2271,211 @@ MUSIC_PERIODS = [
 ]
 
 
+# ─── Steam ──────────────────────────────────────────────────────────────────
+
+game_open: dict[tuple[int, int], tuple[int, int]] = {}   # (guild, user) → (id рядка в games, appid)
+LIBRARY_EVERY = 6 * 3600
+
+
+@tasks.loop(seconds=90)
+async def steam_poll():
+    """Раз на півтори хвилини: хто з прив'язаних у що грає (Steam), раз на 6 год — бібліотека з годинами."""
+    if not steam.KEY:
+        return
+    links = db.q("SELECT guild_id, user_id, steam_id, library_ts FROM steam_links")
+    if not links:
+        return
+    now = now_ts()
+    async with httpx.AsyncClient() as client:
+        try:
+            info = await steam.summaries(sorted({r["steam_id"] for r in links}), client)
+        except (httpx.HTTPError, steam.SteamError) as e:
+            log.warning("steam summaries failed: %s", e)
+            return
+        for r in links:
+            key = (r["guild_id"], r["user_id"])
+            p = info.get(r["steam_id"])
+            if p:
+                db.x("UPDATE steam_links SET persona=?, avatar=?, public=? WHERE guild_id=? AND user_id=?",
+                     (p["persona"], p["avatar"], int(p["public"]), *key))
+            playing = (p["appid"], p["game"]) if p and p["appid"] and p["game"] else None
+            cur = game_open.get(key)
+            if cur and (not playing or cur[1] != playing[0]):
+                db.x("UPDATE games SET end=? WHERE id=?", (now, cur[0]))
+                game_open.pop(key)
+            if playing and key not in game_open:
+                rid = db.x("INSERT INTO games(guild_id, user_id, appid, name, start, end) VALUES(?, ?, ?, ?, ?, NULL)",
+                           (*key, playing[0], playing[1], now))
+                game_open[key] = (rid, playing[0])
+        for r in links:   # бібліотека — по одному, рідко
+            if now - (r["library_ts"] or 0) < LIBRARY_EVERY:
+                continue
+            try:
+                games = await steam.library(r["steam_id"], client)
+            except (httpx.HTTPError, steam.SteamError) as e:
+                log.warning("steam library failed: %s", e)
+                break
+            db.x("UPDATE steam_links SET library_ts=? WHERE guild_id=? AND user_id=?", (now, r["guild_id"], r["user_id"]))
+            if games is None:
+                continue
+            db.x("DELETE FROM steam_library WHERE guild_id=? AND user_id=?", (r["guild_id"], r["user_id"]))
+            db.c.executemany("INSERT INTO steam_library VALUES(?, ?, ?, ?, ?, ?)",
+                             [(r["guild_id"], r["user_id"], g["appid"], g["name"], g["forever"], g["two_weeks"])
+                              for g in games])
+
+
+@steam_poll.before_loop
+async def _steam_wait():
+    await bot.wait_until_ready()
+
+
+steam_group = app_commands.Group(name="steam", description="Steam: прив'язка акаунтів і статистика ігор", guild_only=True)
+NO_KEY = ("🔑 Steam ще не підключений: адмін має вписати `STEAM_API_KEY` у `.env` бота "
+          "(безкоштовно: https://steamcommunity.com/dev/apikey) і перезапустити бота.")
+
+
+def steam_link_row(gid: int, uid: int):
+    rows = db.q("SELECT * FROM steam_links WHERE guild_id=? AND user_id=?", (gid, uid))
+    return rows[0] if rows else None
+
+
+@steam_group.command(name="link", description="Прив'язати Steam — свій або (для адмінів) чужий")
+@app_commands.describe(profile="Посилання на профіль Steam, SteamID64 або нік з посилання",
+                       user="Чий акаунт (за замовчуванням — твій; чужий може прив'язати адмін)")
+async def steam_link(inter: discord.Interaction, profile: str, user: discord.Member | None = None):
+    user = user or inter.user
+    if user.id != inter.user.id and not inter.user.guild_permissions.manage_guild:
+        return await inter.response.send_message("🔒 Прив'язати чужий акаунт може лише адмін («Керувати сервером»).",
+                                                  ephemeral=True)
+    if user.bot:
+        return await inter.response.send_message("Ботам Steam не потрібен 🤖", ephemeral=True)
+    if not steam.KEY:
+        return await inter.response.send_message(NO_KEY, ephemeral=True)
+    await inter.response.defer(ephemeral=True)
+    async with httpx.AsyncClient() as client:
+        try:
+            sid = await steam.resolve(profile, client)
+            info = (await steam.summaries([sid], client)).get(sid) if sid else None
+        except (httpx.HTTPError, steam.SteamError) as e:
+            return await inter.followup.send(f"⚠️ Steam не відповів: {e}", ephemeral=True)
+    if not sid or not info:
+        return await inter.followup.send(
+            "Не знайшов такий профіль. Скинь посилання виду `https://steamcommunity.com/id/нік` "
+            "або `https://steamcommunity.com/profiles/7656…`.", ephemeral=True)
+    db.x("INSERT OR REPLACE INTO steam_links(guild_id, user_id, steam_id, linked_by, ts, persona, avatar, public, library_ts)"
+         " VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0)",
+         (inter.guild_id, user.id, sid, inter.user.id, now_ts(), info["persona"], info["avatar"], int(info["public"])))
+    warn = ("" if info["public"] else
+            "\n⚠️ Профіль закритий — Steam не покаже, у що людина грає. Треба: Steam → Профіль → "
+            "Редагувати → Приватність → «Інформація про ігри: Відкрита».")
+    await inter.followup.send(f"✅ {user.mention} ↔ Steam **{discord.utils.escape_markdown(info['persona'])}**"
+                              f" ({steam.profile_url(sid)}){warn}\n-# Ігри почнуть записуватись протягом 2 хвилин.",
+                              ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@steam_group.command(name="unlink", description="Відв'язати Steam")
+@app_commands.describe(user="Чий акаунт (за замовчуванням — твій)")
+async def steam_unlink(inter: discord.Interaction, user: discord.Member | None = None):
+    user = user or inter.user
+    if user.id != inter.user.id and not inter.user.guild_permissions.manage_guild:
+        return await inter.response.send_message("🔒 Відв'язати чужий акаунт може лише адмін.", ephemeral=True)
+    db.x("DELETE FROM steam_links WHERE guild_id=? AND user_id=?", (inter.guild_id, user.id))
+    db.x("DELETE FROM steam_library WHERE guild_id=? AND user_id=?", (inter.guild_id, user.id))
+    cur = game_open.pop((inter.guild_id, user.id), None)
+    if cur:
+        db.x("UPDATE games SET end=? WHERE id=?", (now_ts(), cur[0]))
+    await inter.response.send_message(f"✅ Steam відв'язано від {user.mention}. Записані ігри лишаються в статистиці.",
+                                      ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@steam_group.command(name="list", description="Хто прив'язав Steam і хто зараз грає")
+@access_check()
+async def steam_list(inter: discord.Interaction):
+    rows = db.q("SELECT * FROM steam_links WHERE guild_id=? ORDER BY ts", (inter.guild_id,))
+    e = discord.Embed(color=0x1B2838, title=f"🎮 Steam — прив'язано {len(rows)}")
+    if not steam.KEY:
+        e.description = NO_KEY
+    elif not rows:
+        e.description = "Поки нікого. `/steam link посилання` — прив'язати свій, адмін може вказати й `@людину`."
+    else:
+        lines = []
+        for r in rows:
+            g = game_open.get((r["guild_id"], r["user_id"]))
+            now_g = db.q("SELECT name FROM games WHERE id=?", (g[0],))[0]["name"] if g else None
+            lines.append(f"<@{r['user_id']}> — [{discord.utils.escape_markdown(r['persona'] or r['steam_id'])}]"
+                         f"({steam.profile_url(r['steam_id'])})"
+                         + (f" · 🟢 **{now_g}**" if now_g else "")
+                         + ("" if r["public"] else " · ⚠️ закритий профіль"))
+        e.description = "\n".join(lines)[:4000]
+    await inter.response.send_message(embed=e, ephemeral=True, **site("/games", "🎮 Ігри на сайті"))
+
+
+@steam_group.command(name="games", description="У що грає людина: зараз, за 2 тижні й за весь час")
+@app_commands.describe(user="Чиї ігри (за замовчуванням — твої)")
+@access_check()
+async def steam_games(inter: discord.Interaction, user: discord.Member | None = None):
+    user = user or inter.user
+    link = steam_link_row(inter.guild_id, user.id)
+    if not link:
+        return await inter.response.send_message(
+            f"У {user.mention} не прив'язаний Steam. `/steam link посилання @людина` (адмін) або `/steam link посилання` (сам).",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    now = now_ts()
+    e = discord.Embed(color=0x1B2838, title=f"🎮 {user.display_name} у Steam",
+                      url=steam.profile_url(link["steam_id"]))
+    if link["avatar"]:
+        e.set_thumbnail(url=link["avatar"])
+    g = game_open.get((inter.guild_id, user.id))
+    if g:
+        r = db.q("SELECT name, start FROM games WHERE id=?", (g[0],))[0]
+        e.description = f"🟢 Зараз грає в **{r['name']}** з <t:{r['start']}:R>"
+    week = sorted(per_game_time(inter.guild_id, now - 7 * DAY, now, user.id).values(), key=lambda x: -x[1])[:5]
+    if week:
+        e.add_field(name="За тиждень (бот бачив)", inline=False,
+                    value="\n".join(f"**{n}** — {fmt_dur(t)}" for n, t in week))
+    lib = db.q("SELECT name, forever, two_weeks FROM steam_library WHERE guild_id=? AND user_id=? ORDER BY forever DESC",
+               (inter.guild_id, user.id))
+    recent = sorted((r for r in lib if r["two_weeks"]), key=lambda r: -r["two_weeks"])[:5]
+    if recent:
+        e.add_field(name="За 2 тижні (Steam)", inline=False,
+                    value="\n".join(f"**{r['name']}** — {fmt_dur(r['two_weeks'] * 60)}" for r in recent))
+    if lib:
+        total = sum(r["forever"] for r in lib) * 60
+        e.add_field(name=f"За весь час — {fmt_dur(total)} у {plural(len(lib), 'грі', 'іграх', 'іграх')}", inline=False,
+                    value="\n".join(f"**{r['name']}** — {fmt_dur(r['forever'] * 60)}" for r in lib[:5])
+                    + f"\n-# {fun.time_joke(total, 'total', set())}")
+    if not (g or week or lib):
+        e.description = ("Поки нічого не видно. " + ("Бібліотека ще завантажується (до 2 хв)." if link["public"]
+                         else "Профіль закритий — Steam нічого не показує."))
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/u/{user.id}", "🎮 Профіль на сайті"))
+
+
+@steam_group.command(name="top", description="У що найбільше грає сервер і хто з ким грав разом")
+@app_commands.describe(period="За який час (за замовчуванням — тиждень)")
+@app_commands.choices(period=PERIODS)
+@access_check()
+async def steam_top(inter: discord.Interaction, period: int = 7):
+    now = now_ts()
+    since = since_for(period, now)
+    games = sorted(per_game_time(inter.guild_id, since, now).values(), key=lambda x: -x[1])[:10]
+    e = discord.Embed(color=0x1B2838, title=f"🎮 Ігри сервера {PERIOD_NAME.get(period, '')}")
+    if not games:
+        e.description = (NO_KEY if not steam.KEY else
+                         "Поки ніхто не грав (або Steam-профілі закриті). Прив'язати: `/steam link`.")
+        return await inter.response.send_message(embed=e, ephemeral=True)
+    medals = ["🥇", "🥈", "🥉"] + [f"{i}." for i in range(4, 11)]
+    e.description = "\n".join(f"{medals[i]} **{n}** — {fmt_dur(t)}" for i, (n, t) in enumerate(games))
+    players = sorted(per_user_game_time(inter.guild_id, since, now).items(), key=lambda kv: -kv[1])[:5]
+    if players:
+        e.add_field(name="🕹️ Хто найбільше грав", inline=False,
+                    value="\n".join(f"{medals[i]} <@{u}> — {fmt_dur(t)}" for i, (u, t) in enumerate(players)))
+    duo = [c for c in coplay(inter.guild_id, since, now) if c[3] >= 600][:3]
+    if duo:
+        e.add_field(name="🤝 Грали разом", inline=False,
+                    value="\n".join(f"<@{a}> + <@{b}> — **{g}**, {fmt_dur(t)}" for a, b, g, t in duo))
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/games?p={period}", "🎮 Ігри на сайті"))
+
+
 def music_q(sql: str, params=()) -> list[sqlite3.Row]:
     """Читання бази музичного бота (лише читання; немає бази — порожньо)."""
     if not os.path.exists(MUSIC_DB):
@@ -2552,6 +2814,7 @@ HELP_FUN = (
     "`/vs @людина` — дуель по 12 категоріях із вердиктом\n"
     "`/wrapped [@людина]` — твій підсумок місяця / року у слайдах\n"
     "`/music top` · `/music dj` — що найчастіше грало і хто ставить найбільше\n"
+    "`/steam link` — прив'язати Steam (адмін може й за інших); `/steam games` · `/steam top` — у що грають\n"
     "-# У тижневому підсумку — 💞 пара тижня, а `/stats`, `/activity`, `/summary` показують графіки."
 )
 HELP_ACCESS = (

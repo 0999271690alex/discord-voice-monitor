@@ -1,0 +1,101 @@
+"""Steam Web API: прив'язані акаунти, що зараз грає людина, бібліотека з годинами.
+
+Потрібен ключ STEAM_API_KEY (безкоштовно: https://steamcommunity.com/dev/apikey).
+У профілі Steam людини «Інформація про ігри» має бути відкрита — інакше Steam не каже, у що вона грає.
+"""
+from __future__ import annotations
+
+import os
+import re
+
+import httpx
+
+KEY = os.getenv("STEAM_API_KEY", "").strip()
+API = "https://api.steampowered.com"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS steam_links(
+    guild_id INTEGER, user_id INTEGER, steam_id TEXT, linked_by INTEGER, ts INTEGER,
+    persona TEXT, avatar TEXT, public INTEGER, library_ts INTEGER DEFAULT 0,
+    PRIMARY KEY(guild_id, user_id));
+CREATE TABLE IF NOT EXISTS games(
+    id INTEGER PRIMARY KEY, guild_id INTEGER, user_id INTEGER, appid INTEGER, name TEXT, start INTEGER, end INTEGER);
+CREATE INDEX IF NOT EXISTS games_time ON games(guild_id, start);
+CREATE INDEX IF NOT EXISTS games_user ON games(guild_id, user_id, start);
+CREATE TABLE IF NOT EXISTS steam_library(
+    guild_id INTEGER, user_id INTEGER, appid INTEGER, name TEXT, forever INTEGER, two_weeks INTEGER,
+    PRIMARY KEY(guild_id, user_id, appid));
+"""
+
+ID64 = re.compile(r"(?<!\d)(7656\d{13})(?!\d)")
+VANITY = re.compile(r"steamcommunity\.com/id/([A-Za-z0-9_-]{2,32})")
+BARE = re.compile(r"^[A-Za-z0-9_-]{2,32}$")
+
+
+class SteamError(Exception):
+    pass
+
+
+async def _get(client: httpx.AsyncClient, path: str, **params) -> dict:
+    r = await client.get(f"{API}{path}", params={"key": KEY, "format": "json", **params}, timeout=15)
+    if r.status_code in (401, 403):
+        raise SteamError("Steam не прийняв ключ (STEAM_API_KEY).")
+    r.raise_for_status()
+    return r.json()
+
+
+async def resolve(text: str, client: httpx.AsyncClient | None = None) -> str | None:
+    """Посилання на профіль / SteamID64 / нік з посилання → SteamID64 (або None)."""
+    text = text.strip()
+    m = ID64.search(text)
+    if m:
+        return m.group(1)
+    m = VANITY.search(text)
+    name = m.group(1) if m else (text if BARE.match(text) else None)
+    if not name:
+        return None
+    own = client is None
+    client = client or httpx.AsyncClient()
+    try:
+        data = (await _get(client, "/ISteamUser/ResolveVanityURL/v1/", vanityurl=name)).get("response", {})
+        return data.get("steamid") if data.get("success") == 1 else None
+    finally:
+        if own:
+            await client.aclose()
+
+
+async def summaries(ids: list[str], client: httpx.AsyncClient) -> dict[str, dict]:
+    """SteamID → {persona, avatar, public, appid, game} (до 100 за запит)."""
+    out: dict[str, dict] = {}
+    for i in range(0, len(ids), 100):
+        data = await _get(client, "/ISteamUser/GetPlayerSummaries/v2/", steamids=",".join(ids[i:i + 100]))
+        for p in data.get("response", {}).get("players", []):
+            appid = p.get("gameid")
+            out[p["steamid"]] = {
+                "persona": p.get("personaname", ""),
+                "avatar": p.get("avatarmedium", ""),
+                "public": p.get("communityvisibilitystate") == 3,
+                "appid": int(appid) if appid and str(appid).isdigit() else None,
+                "game": p.get("gameextrainfo") or None,
+            }
+    return out
+
+
+async def library(steam_id: str, client: httpx.AsyncClient) -> list[dict] | None:
+    """Ігри з годинами (хвилини: forever, two_weeks). None — якщо бібліотека прихована."""
+    data = await _get(client, "/IPlayerService/GetOwnedGames/v1/", steamid=steam_id,
+                      include_appinfo=1, include_played_free_games=1)
+    games = data.get("response", {}).get("games")
+    if games is None:
+        return None
+    return [{"appid": g["appid"], "name": g.get("name", str(g["appid"])),
+             "forever": g.get("playtime_forever", 0), "two_weeks": g.get("playtime_2weeks", 0)} for g in games]
+
+
+def capsule(appid: int) -> str | None:
+    """Маленька обкладинка гри зі Steam CDN (лише для справжніх appid)."""
+    return f"https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/capsule_184x69.jpg" if 0 < appid < 1 << 31 else None
+
+
+def profile_url(steam_id: str) -> str:
+    return f"https://steamcommunity.com/profiles/{steam_id}"

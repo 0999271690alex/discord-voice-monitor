@@ -30,6 +30,7 @@ import sqlite3
 
 import bot as core  # та сама статистика, що й у Discord (бот при імпорті не запускається)
 import fun
+import steam
 
 # Своє з'єднання з базою, яким можна користуватись з будь-якого потоку (сайт лише читає).
 core.db.c = sqlite3.connect(core.DB_PATH, isolation_level=None, check_same_thread=False)
@@ -94,7 +95,7 @@ def asset(name: str) -> str:
     return f"/static/{name}?v={ASSETS[name][2]}"
 
 
-CSP = ("default-src 'self'; img-src 'self' https://cdn.discordapp.com data:; script-src 'self'; "
+CSP = ("default-src 'self'; img-src 'self' https://cdn.discordapp.com https://*.steamstatic.com data:; script-src 'self'; "
        "style-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'; object-src 'none'")
 
@@ -224,7 +225,7 @@ esc = html.escape
 CUR = ' aria-current="page"'
 NUM = ' class="num"'
 
-NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/graph", "Хто з ким"), ("/history", "Історія"),
+NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/graph", "Хто з ким"), ("/games", "Ігри"), ("/history", "Історія"),
        ("/moderation", "Модерація"), ("/music", "Музика"), ("/records", "Рекорди")]
 
 
@@ -736,6 +737,120 @@ def graph_html(gid: int, p: int) -> str:
     return "".join(out)
 
 
+def game_img(appid: int, name: str, w: int = 92, h: int = 35) -> str:
+    url = steam.capsule(appid)
+    return (f'<img class="cap" src="{esc(url)}" alt="" width="{w}" height="{h}" loading="lazy" decoding="async">'
+            if url else '<span class="cap cap-none" aria-hidden="true">🎮</span>')
+
+
+def game_cell(appid: int, name: str) -> str:
+    return f'<span class="game">{game_img(appid, name)}<span>{esc(name)}</span></span>'
+
+
+def now_playing(gid: int, now: int, uid: int | None = None) -> list:
+    rows = [r for r in core.game_rows(gid, now - 1, now, uid) if r["live"]]
+    return sorted(rows, key=lambda r: r["start"])
+
+
+def steam_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
+    link = core.steam_link_row(gid, uid)
+    if not link:
+        return ""
+    live = now_playing(gid, now, uid)
+    head_ = (f'<a href="{esc(steam.profile_url(link["steam_id"]))}" rel="noopener noreferrer">'
+             f'{esc(link["persona"] or "профіль Steam")}</a>')
+    parts = []
+    if live:
+        r = live[0]
+        parts.append(f'<p class="playing"><span class="live-dot" aria-hidden="true"></span>Зараз грає: '
+                     f'{game_cell(r["appid"], r["name"])} <span class="muted">з {when(r["start"], "%H:%M")}</span></p>')
+    period = sorted(core.per_game_time(gid, since, now, uid).items(), key=lambda kv: -kv[1][1])[:8]
+    peak = period[0][1][1] if period else 1
+    rows_p = [f'<tr><td>{game_cell(a, n)}</td><td>{bar(t, peak)}</td><td class="num">{esc(core.fmt_dur(t))}</td></tr>'
+              for a, (n, t) in period]
+    lib = core.db.q("SELECT appid, name, forever, two_weeks FROM steam_library WHERE guild_id=? AND user_id=?"
+                    " ORDER BY forever DESC", (gid, uid))
+    total = sum(r["forever"] for r in lib) * 60
+    rows_l = [f'<tr><td>{game_cell(r["appid"], r["name"])}</td><td class="num">{esc(core.fmt_dur(r["forever"] * 60))}</td>'
+              f'<td class="num muted">{esc(core.fmt_dur(r["two_weeks"] * 60)) if r["two_weeks"] else "—"}</td></tr>'
+              for r in lib[:8]]
+    left = (table(f"Ігри {PERIOD_IN[p]}", ["Гра", "", "#Час"], rows_p) if rows_p
+            else empty("За цей період бот не бачив ігор" + ("" if link["public"] else " — профіль Steam закритий"), "🎮"))
+    right = (table("Бібліотека Steam за годинами", ["Гра", "#Усього", "#2 тижні"], rows_l)
+             + joke(fun.time_joke(total, "total", set()), small=True) if rows_l
+             else empty("Бібліотека прихована або ще завантажується", "🔒"))
+    return (f'<div class="stack"></div><section class="card" aria-labelledby="st-h"><h2 id="st-h">🎮 Steam · {head_}'
+            f'<span class="hint">{esc(core.fmt_dur(total)) + " за весь час" if total else ""}</span></h2>'
+            + "".join(parts)
+            + f'<div class="grid g2"><div><h3>Що грав(-ла) {PERIOD_IN[p]}</h3>{left}</div>'
+              f'<div><h3>Найбільше годин у Steam</h3>{right}</div></div></section>')
+
+
+@app.get("/games", response_class=HTMLResponse)
+async def games_page(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    return page("Ігри", games_html(guild_id(), period_arg(request)), user, "/games")
+
+
+def games_html(gid: int, p: int) -> str:
+    now = core.now_ts()
+    since = core.since_for(p, now)
+    out = [head(f"Ігри {PERIOD_IN[p]}", "У що грають люди зі Steam, хто найбільше і з ким разом", periods(p, "/games"))]
+    links = core.db.q("SELECT * FROM steam_links WHERE guild_id=? ORDER BY ts", (gid,))
+    if not steam.KEY or not links:
+        how = ("Адмін має вписати <code>STEAM_API_KEY</code> у <code>.env</code> бота (ключ безкоштовний: "
+               '<a href="https://steamcommunity.com/dev/apikey" rel="noopener noreferrer">steamcommunity.com/dev/apikey</a>), '
+               "а потім прив'язати акаунти: <code>/steam link посилання @людина</code>." if not steam.KEY else
+               "Прив'яжи акаунти в Discord: <code>/steam link посилання</code> (свій) або "
+               "<code>/steam link посилання @людина</code> (адмін — за інших).")
+        return "".join(out) + f'<section class="card center-card"><span class="big" aria-hidden="true">🎮</span><p>{how}</p></section>'
+
+    live = now_playing(gid, now)
+    if live:
+        chips = "".join(f'<li class="chip">{avatar_img(r["user_id"], 22)}{esc(dirs.name(r["user_id"]))} · '
+                        f'<b>{esc(r["name"])}</b> <span class="muted">з {when(r["start"], "%H:%M")}</span></li>' for r in live)
+        out.append(f'<section class="card" aria-labelledby="gl-h"><h2 id="gl-h"><span class="live-dot" aria-hidden="true">'
+                   f'</span>Зараз грають<span class="hint">{len(live)}</span></h2><ul class="chips" role="list">{chips}</ul></section>'
+                   '<div class="stack"></div>')
+    games = sorted(core.per_game_time(gid, since, now).items(), key=lambda kv: -kv[1][1])
+    if not games:
+        out.append(f'<section class="card">{empty("За цей період ніхто не грав (або профілі Steam закриті)", "🎮")}</section>')
+    else:
+        total = sum(t for _, (_, t) in games)
+        out.append(joke(f"Разом {core.fmt_dur(total)} в іграх — " + fun.time_joke(total, "total", set())))
+        rows = core.game_rows(gid, since, now)
+        who_plays: dict[int, set] = {}
+        for r in rows:
+            who_plays.setdefault(r["appid"], set()).add(r["user_id"])
+        peak = games[0][1][1]
+        trs = [f'<tr><td class="rank">{medal(i)}</td><td>{game_cell(a, n)}</td><td>{bar(t, peak)}</td>'
+               f'<td class="num">{esc(core.fmt_dur(t))}</td><td class="num">{len(who_plays.get(a, ()))}</td></tr>'
+               for i, (a, (n, t)) in enumerate(games[:20])]
+        players = sorted(core.per_user_game_time(gid, since, now).items(), key=lambda kv: -kv[1])[:15]
+        ppeak = players[0][1] if players else 1
+        prs = [f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{bar(t, ppeak)}</td>'
+               f'<td class="num">{esc(core.fmt_dur(t))}</td></tr>' for i, (u, t) in enumerate(players)]
+        duo = [c for c in core.coplay(gid, since, now) if c[3] >= 600][:10]
+        drs = [f'<tr><td>{who(a)}</td><td>{who(b)}</td><td>{esc(g)}</td><td class="num">{esc(core.fmt_dur(t))}</td></tr>'
+               for a, b, g, t in duo]
+        out.append(f'<section class="card" aria-labelledby="gt-h"><h2 id="gt-h">🏆 Найпопулярніші ігри</h2>'
+                   f'{table("Ігри за часом", ["Місце", "Гра", "", "#Час", "#Гравців"], trs)}</section><div class="stack"></div>'
+                   f'<div class="grid g2"><section class="card" aria-labelledby="gp-h"><h2 id="gp-h">🕹️ Хто найбільше грає</h2>'
+                   f'{table("Гравці за часом", ["Місце", "Хто", "", "#Час"], prs)}</section>'
+                   f'<section class="card" aria-labelledby="gd-h"><h2 id="gd-h">🤝 Грали разом</h2>'
+                   f'{table("Хто з ким грав в одну гру одночасно", ["Хто", "З ким", "Гра", "#Разом"], drs) if drs else empty("Поки кожен грає сам", "🧍")}'
+                   f'</section></div>')
+    linked = "".join(f'<li class="chip">{avatar_img(r["user_id"], 22)}{esc(dirs.name(r["user_id"]))}'
+                     f'{"" if r["public"] else " · 🔒 закритий профіль"}</li>' for r in links)
+    out.append(f'<div class="stack"></div><section class="card" aria-labelledby="gk-h"><h2 id="gk-h">🔗 Прив\'язані акаунти'
+               f'<span class="hint">{len(links)}</span></h2><ul class="chips" role="list">{linked}</ul>'
+               f'<p class="muted small">Прив\'язати: <code>/steam link посилання</code>; адмін — <code>/steam link посилання @людина</code>. '
+               f'У профілі Steam «Інформація про ігри» має бути відкрита.</p></section>')
+    return "".join(out)
+
+
 @app.get("/leaderboard", response_class=HTMLResponse)
 async def leaderboard(request: Request):
     user, deny = await gate(request)
@@ -834,6 +949,8 @@ def profile_html(gid: int, uid: int, p: int) -> str:
                f'{table("Канали за часом", ["Канал", "", "#Час"], chs)}</section>'
                f'<section class="card" aria-labelledby="fr-h"><h2 id="fr-h">🤝 З ким сидить</h2>'
                f'{table("Люди за спільним часом", ["Хто", "#Разом"], fr) if fr else empty("Сам(а) по собі", "🧍")}</section></div>')
+
+    out.append(steam_section(gid, uid, since, now, p))
 
     achs = "".join(
         f'<li class="ach tier-{a.tier}{"" if a.key in got else " locked"}"><span class="ico" aria-hidden="true">{esc(a.name.split(" ")[0])}</span>'
