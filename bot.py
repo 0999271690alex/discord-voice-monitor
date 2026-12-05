@@ -9,6 +9,7 @@ import asyncio
 import datetime as dt
 import io
 import itertools
+import json
 import logging
 import os
 import sqlite3
@@ -23,6 +24,7 @@ from discord.ext import commands, tasks
 import httpx
 
 import fun
+import freegames
 import steam
 import wot
 
@@ -376,6 +378,7 @@ class MonitorBot(commands.Bot):
         progress_loop.start()
         steam_poll.start()
         wot_poll.start()
+        free_poll.start()
 
 
     async def close(self) -> None:
@@ -989,6 +992,9 @@ def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
     if tankers:
         u, st = tankers[0]
         lines = [f"🪖 Найбільше боїв — <@{u}>: {wot_line(st)}"]
+        best = tank_of_week(guild.id, since, now)
+        if len(best) >= 2:
+            lines.insert(0, f"🏆 **Танкіст {'тижня' if days == 7 else 'періоду'} — <@{best[0][0]}>**: {tank_short(best[0][1])}")
         serious = [(u, s) for u, s in tankers if s["battles"] >= 10]
         if serious:
             wr = max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"])
@@ -1594,6 +1600,8 @@ class Week:
     longest: int = 0        # найдовша сесія у вікні
     tracks: int = 0         # скільки треків увімкнув у музичному боті
     silent: float = 0.0     # с у муті, поки в каналі був ще хтось
+    tank: int = 0           # бали «Танкіста тижня» (0 — менше 10 боїв або грав сам)
+    tank_text: str = ""
 
 
 def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[int, Week]:
@@ -1680,6 +1688,11 @@ def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[i
             if ce is not None:
                 covered += ce - cs
             out[a["user_id"]].silent += a["muted"] * covered / max(a["end"] - a["start"], 1)
+    best = tank_of_week(guild.id, since, now)
+    if len(best) >= 2:
+        for uid, st, score in best:
+            x = w(uid, now)
+            x.tank, x.tank_text = score, tank_short(st)
     return out
 
 
@@ -1728,6 +1741,10 @@ ROLE_DEFS = [
     RoleDef("monitor", "📺 Общий монітор", 0x3498DB, "найбільше часу стріму (від 30 хв)",
             "Стрімить більше, ніж Netflix. Глядачі не заплатили, але дивляться.",
             lambda w: w.stream, 1800, lambda v, w: f"{fmt_dur(v)} стріму"),
+    RoleDef("tanker", "🪖 Танкіст тижня", 0x556B2F,
+            "найкращий у танках за тиждень: вінрейт + шкода + фраги (від 10 боїв, якщо грали хоча б двоє)",
+            "Бачить кущ — бачить позицію. Бачить ворога — бачить фраг.",
+            lambda w: w.tank, 1, lambda v, w: w.tank_text),
     RoleDef("squirrel", "🐿️ Білка на енергетиках", 0xD35400, "найчастіше переходить між каналами (від 10 разів)",
             "Канал 1 → Канал 2 → Канал 1 → AFK → Канал 3. Шукає себе.",
             lambda w: w.switches, 10, lambda v, w: plural(v, "перехід", "переходи", "переходів")),
@@ -2735,6 +2752,23 @@ def wot_ranking(gid: int, since: int, now: int) -> list[tuple[int, dict]]:
     return sorted(out, key=lambda x: -x[1]["battles"])
 
 
+def tank_of_week(gid: int, since: int, now: int, min_battles: int = 10) -> list[tuple[int, dict, int]]:
+    """Танкісти за період: (хто, статистика, бали). Бали — сума місць за вінрейтом, шкодою й фрагами за бій
+    (перше місце дає найбільше), тож виграє той, хто добрий в усьому, а не лише в одному."""
+    serious = [(u, s) for u, s in wot_ranking(gid, since, now) if s["battles"] >= min_battles]
+    n = len(serious)
+    score = {u: 0 for u, _ in serious}
+    for key in ("wins", "damage", "frags"):
+        for place, (u, _) in enumerate(sorted(serious, key=lambda x: -x[1][key] / x[1]["battles"])):
+            score[u] += n - place
+    return sorted(((u, s, score[u]) for u, s in serious), key=lambda x: (-x[2], -x[1]["wins"] / x[1]["battles"]))
+
+
+def tank_short(s: dict) -> str:
+    b = s["battles"]
+    return f"{s['wins'] * 100 / b:.1f}% перемог · {s['damage'] / b:.0f} шкоди · {s['frags'] / b:.2f} фрагів за {plural(b, 'бій', 'бої', 'боїв')}"
+
+
 wot_group = app_commands.Group(name="wot", description="World of Tanks: прив'язка акаунтів і статистика боїв", guild_only=True)
 
 
@@ -2880,6 +2914,75 @@ async def wot_top(inter: discord.Interaction, period: int = 7):
                     value=f"<@{wr[0]}> — {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}%")
         e.add_field(name="💥 Найбільше шкоди за бій", value=f"<@{dmg[0]}> — {dmg[1]['damage'] / dmg[1]['battles']:.0f}")
     await inter.response.send_message(embed=e, ephemeral=True, **site(f"/tanks?p={period}", "🪖 Танки на сайті"))
+
+
+# ─── Безкоштовні ігри (Epic Games Store, Steam) ─────────────────────────────
+
+FREE_EVERY = 3 * 3600
+FREE_ON = os.getenv("FREE_GAMES", "1") != "0"
+
+
+def free_embed(games: list[dict], title: str) -> discord.Embed:
+    e = discord.Embed(color=0x2ECC71, title=title)
+    for g in games[:10]:
+        when_ = (f"до <t:{g['end']}:f> (<t:{g['end']}:R>)" if g["now"] and g["end"]
+                 else f"з <t:{g['start']}:f>" if g["start"] else "поки діє знижка")
+        e.add_field(name=f"{'🟢' if g['now'] else '⏳'} {g['title']}"[:256], inline=False,
+                    value=f"[{g['store']}]({g['url']}) · {when_}")
+    img = next((g["image"] for g in games if g["now"] and g.get("image")), None)
+    if img:
+        e.set_image(url=img)
+    e.set_footer(text="Забрати — і гра лишається в бібліотеці назавжди · /freegames")
+    return e
+
+
+@tasks.loop(seconds=FREE_EVERY)
+async def free_poll():
+    if not FREE_ON:
+        return
+    async with httpx.AsyncClient() as client:
+        games, errors = await freegames.all_free(client)
+    if errors:
+        log.warning("free games: %s", ", ".join(errors))
+    now = now_ts()
+    posted = json.loads(db.meta("free_posted") or "{}")
+    fresh = [g for g in games if g["now"] and g["id"] not in posted]
+    if fresh:
+        for guild in bot.guilds:
+            s = db.settings(guild.id)
+            channel = bot.get_channel((s["summary_channel"] or s["log_channel"] or 0) if s else 0)
+            if not channel:
+                continue
+            try:
+                await channel.send(embed=free_embed(fresh, "🎁 Роздають безкоштовно"),
+                                   allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException as e:
+                log.warning("free games send failed: %s", e)
+        for g in fresh:
+            posted[g["id"]] = now
+    posted = {k: v for k, v in posted.items() if now - v < 90 * DAY}
+    db.set_meta("free_posted", json.dumps(posted))
+
+
+@free_poll.before_loop
+async def _free_wait():
+    await bot.wait_until_ready()
+
+
+@bot.tree.command(name="freegames", description="Які ігри зараз роздають безкоштовно в Epic Games і Steam")
+@app_commands.guild_only()
+async def freegames_cmd(inter: discord.Interaction):
+    await inter.response.defer(ephemeral=True)
+    async with httpx.AsyncClient() as client:
+        games, errors = await freegames.all_free(client)
+    games.sort(key=lambda g: (not g["now"], g["start"] or 0))
+    if not games:
+        text = "Зараз нічого не роздають." + (f" (не відповіли: {', '.join(errors)})" if errors else "")
+        return await inter.followup.send(text, ephemeral=True)
+    e = free_embed(games, "🎁 Безкоштовні ігри")
+    if errors:
+        e.description = f"-# Не вдалося перевірити: {', '.join(errors)}"
+    await inter.followup.send(embed=e, ephemeral=True)
 
 
 def music_q(sql: str, params=()) -> list[sqlite3.Row]:
@@ -3202,7 +3305,7 @@ HELP_SETUP = (
 )
 HELP_ROLES = (
     "### 🎭 Ролі тижня\n"
-    f"{SUMMARY_EVERY.capitalize()} бот дивиться на останні 7 днів і роздає 15 ролей лідерам: 🛋️ Диван Войсович, "
+    f"{SUMMARY_EVERY.capitalize()} бот дивиться на останні 7 днів і роздає 16 ролей лідерам: 🛋️ Диван Войсович, 🪖 Танкіст тижня, "
     "🦇 Вампір без пульсу, 🐓 Пєтушок, 🥔 Мовчазна картопля, 🩴 Тапок правосуддя та інші. "
     "Одна роль — одна людина, але в людини може бути кілька ролей.\n"
     "`/roles list` — хто що носить і за що · `/roles optout` — не брати участь\n"
@@ -3222,6 +3325,7 @@ HELP_FUN = (
     "`/music top` · `/music dj` — що найчастіше грало і хто ставить найбільше\n"
     "`/steam link` — прив'язати Steam (можна кілька, адмін — і за інших); `/steam games` · `/steam top` — у що грають\n"
     "`/wot link нік` — прив'язати World of Tanks; `/wot stats` · `/wot top` — бої, вінрейт, шкода, улюблені танки\n"
+    "`/freegames` — що зараз роздають безкоштовно в Epic Games і Steam (нові роздачі бот постить сам)\n"
     "-# У тижневому підсумку — 💞 пара тижня, а `/stats`, `/activity`, `/summary` показують графіки."
 )
 HELP_ACCESS = (

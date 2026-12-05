@@ -21,14 +21,15 @@ stats website that uses Discord login.
   Moderator actions: who **kicked**, **moved** or **server-muted** whom (taken from the audit log).
 - **Statistics.** Time in voice, visits, average and longest session, favourite channels, streaks,
   charts by day, hour of day and weekday.
-- **Roles of the week.** 15 roles based on stats (from the "voice resident" to the one who silently
+- **Roles of the week.** 16 roles based on stats (from the "voice resident" to the one who silently
   sits muted while others talk), rotated every Sunday.
 - **Achievements and records.** 20 achievements in three tiers (🥉 bronze, 🥈 silver, 🥇 gold), some of them secret; collect them all for 💎 platinum.
 - **Weekly leaderboard.** Top 3 for each of 16 metrics, posted automatically every Sunday at 20:00.
 - **Funny comparisons.** ~360 time facts, ~85 count facts, ~17,000 phrase variants (`fun.py`).
 - **Fun.** `/vs` — a duel between two people, `/wrapped` — a month or year recap in slides, 💞 pair of the week.
 - **Steam games.** For linked accounts: what someone is playing now, hours this week and all time, who played together; "Games of the week" in the summary and a separate page on the website. One person can have several accounts — time is added up.
-- **World of Tanks.** Link by nickname (several accounts per person): battles, win rate, damage and frags per battle, favourite tanks for the week and all time; "Tanks of the week" in the summary, a Tanks page and a profile block on the website.
+- **World of Tanks.** Link by nickname (several accounts per person): battles, win rate, damage and frags per battle, favourite tanks for the week and all time; "Tanks of the week" in the summary, a Tanks page and a profile block on the website. Every Sunday — 🏆 "Tanker of the week" (win rate + damage + frags) with a matching role.
+- **Free games.** The bot posts new Epic Games Store and Steam giveaways (full games at 100% off) by itself; `/freegames` shows what is free right now.
 - **Music.** What played most and who queues the most (if a music bot runs alongside).
 - **Website.** Overview, leaderboard, profiles, history, moderation, music, records, an interactive who-sits-with-whom graph, a yearly activity heatmap and a forecast for today; mobile-friendly.
 
@@ -59,6 +60,7 @@ Replies are visible only to whoever ran the command.
 | `/wot link nickname [@user]` | link a World of Tanks account (several allowed) |
 | `/wot stats [@user]`, `/wot top` | battles, win rate, damage, favourite tanks / top tankers |
 | `/wot unlink`, `/wot list` | unlink / list linked ones |
+| `/freegames` | what is free right now on Epic Games and Steam |
 | `/monhelp` | help |
 
 **Settings** (requires the Manage Server permission):
