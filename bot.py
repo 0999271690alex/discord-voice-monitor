@@ -248,7 +248,7 @@ class MonitorBot(commands.Bot):
             command_prefix=commands.when_mentioned,
             intents=intents,
             allowed_mentions=discord.AllowedMentions.none(),
-            activity=discord.Activity(type=discord.ActivityType.watching, name="голосові канали · /help"),
+            activity=discord.Activity(type=discord.ActivityType.watching, name="голосові канали · /monhelp"),
         )
         self.booted = False
         self.pending: dict[int, list[str]] = {}            # guild → рядки для лог-каналу
@@ -929,28 +929,73 @@ async def setup_show(inter: discord.Interaction):
 
 # ─── /help ──────────────────────────────────────────────────────────────────
 
-HELP = (
+HELP_INTRO = (
     "## 👁️ Монітор голосових каналів\n"
-    "Записує, хто коли заходить і виходить, скільки сидить, хто вимикає мікрофон чи звук, "
-    "стрімить, а також **хто кого викинув, перекинув або заглушив**.\n\n"
+    "Бот стежить за голосовими каналами сервера, веде **журнал подій** і рахує **статистику**: "
+    "хто коли заходить, скільки сидить, де і з ким, а також хто кого викидає, перекидає й глушить."
+)
+HELP_WHAT = (
+    "### 📝 Що записується\n"
+    "🟢 вхід · 🔴 вихід · 🔀 перехід в інший канал · ⏱️ скільки людина просиділа\n"
+    "🔇 мікрофон · 🙉 звук · 📺 стрім · 📷 камера\n"
+    "👢 **хто кого викинув** · ↪️ **хто кого перекинув** · 🔇 **хто кого заглушив / вимкнув звук**\n"
+    "-# Ботів не рахує. Вмикання й вимикання мікрофона йде лише в статистику й `/history`, у журнал — ні, щоб не засмічувати."
+)
+HELP_HOW = (
+    "### ⚙️ Як це працює\n"
+    "• Discord сам повідомляє ботові про кожну зміну в голосових — бот записує її в базу "
+    "і за 2 секунди пише рядок у закритий канал **#voice-logs**.\n"
+    "• **Хто саме** викинув / перекинув / заглушив — бот дивиться в **журнал аудиту** сервера. "
+    "Discord склеює однакові дії модератора в один запис, тож бот зіставляє їх за часом; "
+    "якщо не вийшло — у журналі буде «хтось».\n"
+    "• Щопонеділка о 10:00 (Київ) — **тижневий підсумок**: топ, пікова година, модерація.\n"
+    "• Поки бот вимкнений — нічого не рахується. Історії до появи бота на сервері немає."
+)
+HELP_STATS = (
     "### 📊 Статистика\n"
-    "`/stats @людина` — скільки сидить, улюблені канали, мут, стріми, що з нею робили модератори\n"
-    "`/top` — хто найбільше сидить · `/online` — хто зараз у голосових\n"
-    "`/history [@людина]` — останні події · `/activity` — по годинах і днях тижня\n"
-    "`/moderation` — хто кого викидав / перекидав / глушив · `/summary` — підсумок по серверу\n"
-    "-# Період: сьогодні / тиждень / місяць / весь час.\n\n"
-    "### ⚙️ Налаштування (право «Керувати сервером»)\n"
-    "`/setup log-channel` — куди писати журнал (без каналу — бот створить закритий)\n"
-    "`/setup role-add @роль` · `/setup role-remove @роль` — хто бачить статистику\n"
-    "`/setup summary-channel #канал` · `/setup show`\n"
-    "-# Відповіді бачиш лише ти. Час, коли бот був вимкнений, не рахується."
+    "`/stats [@людина]` — загальний час, заходи, найдовша сесія, улюблені канали, % з вимкненим мікро, "
+    "стріми, що з людиною робили модератори і що робила вона\n"
+    "`/top` — хто найбільше сидить\n"
+    "`/online` — хто зараз у голосових і з якого часу\n"
+    "`/history [@людина] [кількість]` — останні події\n"
+    "`/activity [@людина]` — у які години й дні тижня найактивніше\n"
+    "`/moderation` — хто кого викидав, перекидав, глушив\n"
+    "`/summary` — підсумок по серверу (як щотижневий)\n"
+    "-# У більшості команд можна вибрати період: 24 години · тиждень · місяць · весь час."
+)
+HELP_SETUP = (
+    "### 🔧 Налаштування · потрібне право «Керувати сервером»\n"
+    "`/setup log-channel [#канал]` — куди писати журнал; без каналу бот створить закритий **#voice-logs**\n"
+    "`/setup role-add @роль` — дати ролі доступ до статистики (і бот відкриє їй журнал)\n"
+    "`/setup role-remove @роль` — забрати доступ\n"
+    "`/setup summary-channel #канал` — окремий канал для тижневого підсумку\n"
+    "`/setup show` — поточні налаштування й чи вистачає ботові прав"
+)
+HELP_ACCESS = (
+    "-# 🔒 Статистику бачать адміни, люди з правом «Керувати сервером» і ролі з `/setup role-add`. "
+    "Відповіді на команди бачиш лише ти."
 )
 
 
-@bot.tree.command(name="help", description="Що вміє бот-монітор")
+class MonHelpLayout(discord.ui.LayoutView):
+    def __init__(self):
+        super().__init__(timeout=None)
+        sep = discord.ui.Separator
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(HELP_INTRO), sep(),
+            discord.ui.TextDisplay(HELP_WHAT), sep(),
+            discord.ui.TextDisplay(HELP_HOW), sep(),
+            discord.ui.TextDisplay(HELP_STATS), sep(),
+            discord.ui.TextDisplay(HELP_SETUP), sep(),
+            discord.ui.TextDisplay(HELP_ACCESS),
+            accent_color=ACCENT,
+        ))
+
+
+@bot.tree.command(name="monhelp", description="Що робить бот-монітор і як ним користуватись")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-async def help_cmd(inter: discord.Interaction):
-    await inter.response.send_message(HELP, ephemeral=True)
+async def monhelp_cmd(inter: discord.Interaction):
+    await inter.response.send_message(view=MonHelpLayout(), ephemeral=True)
 
 
 def main() -> None:
