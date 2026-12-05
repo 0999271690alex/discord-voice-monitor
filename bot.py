@@ -2069,7 +2069,7 @@ ACHIEVEMENTS = [
     Ach("streak7", "🔥 Тиждень у вогні", "заходити у войс 7 днів поспіль", lambda p: p["streak_best"] >= 7),
     Ach("streak30", "🌋 Місяць у вогні", "заходити у войс 30 днів поспіль", lambda p: p["streak_best"] >= 30),
     Ach("tourist", "🧭 Турист", "посидіти в 10 різних голосових каналах", lambda p: p["channels"] >= 10),
-    Ach("soul", "🤝 Душа сервера", "посидіти в одному каналі з 5 різними людьми — з кожною хоча б 5 хв разом", lambda p: p["friends"] >= 5),
+    Ach("soul", "🤝 Душа сервера", "посидіти хоча б 5 хв у каналі, де одночасно 5+ людей (разом з тобою)", lambda p: p["crowd"] >= 300),
     Ach("tv", "📺 Свій телеканал", "10 годин стріму загалом", lambda p: p["stream"] >= 10 * HOUR),
     Ach("clicker", "🎛️ Клацач", "вимкнути мікрофон 100 разів", lambda p: p["mutes"] >= 100),
     Ach("kicked", "👢 Літаюча тапка", "бути викинутим з войсу 10 разів", lambda p: p["kicked"] >= 10),
@@ -2106,6 +2106,36 @@ def tier_counts(have) -> str:
     return " · ".join(f"{TIERS[t][0]} {n[t]}" for t in reversed(TIER_ORDER))
 
 
+SOUL_CROWD = 5   # «Душа сервера»: стільки людей одночасно в каналі (разом з тобою)
+
+
+def crowd_best(gid: int, uid: int, now: int, need: int) -> int:
+    """Найдовший відрізок (с), коли людина була в каналі, де одночасно щонайменше need людей."""
+    best = 0
+    mine = db.q("SELECT channel_id, start, COALESCE(end, ?) e FROM sessions WHERE guild_id=? AND user_id=?",
+                (now, gid, uid))
+    for m in mine:
+        if m["e"] - m["start"] < 300:
+            continue
+        others = db.q("SELECT MAX(start, ?) s, MIN(COALESCE(end, ?), ?) e FROM sessions"
+                      " WHERE guild_id=? AND channel_id=? AND user_id!=? AND start < ? AND COALESCE(end, ?) > ?",
+                      (m["start"], now, m["e"], gid, m["channel_id"], uid, m["e"], now, m["start"]))
+        if len(others) < need - 1:
+            continue
+        points = sorted([(o["s"], 1) for o in others] + [(o["e"], -1) for o in others], key=lambda x: (x[0], x[1]))
+        n, since = 0, None
+        for t, d in points:
+            n += d
+            if n >= need - 1 and since is None:
+                since = t
+            elif n < need - 1 and since is not None:
+                best = max(best, t - since)
+                since = None
+        if since is not None:
+            best = max(best, m["e"] - since)
+    return best
+
+
 def user_profile(gid: int, uid: int, now: int) -> dict:
     """Усе, що потрібно для перевірки досягнень, за весь час."""
     rows = session_rows(gid, 0, now, uid)
@@ -2137,15 +2167,7 @@ def user_profile(gid: int, uid: int, now: int) -> dict:
         "mutes": cnt("SELECT COUNT(*) FROM events WHERE guild_id=? AND user_id=? AND kind='self_mute'"),
         "kicked": cnt("SELECT COUNT(*) FROM events WHERE guild_id=? AND user_id=? AND kind='kick'"),
         "did_mod": cnt(f"SELECT COUNT(*) FROM events WHERE guild_id=? AND actor_id=? AND kind IN ({mod})", *MOD_KINDS),
-        # 5 хв з людиною — сумарно (перезаходи й перекидання між каналами не обнуляють час разом)
-        "friends": cnt(
-            "SELECT COUNT(*) FROM (SELECT b.user_id FROM sessions a JOIN sessions b"
-            " ON b.guild_id = a.guild_id AND b.channel_id = a.channel_id AND b.user_id != a.user_id"
-            " WHERE a.guild_id=? AND a.user_id=?"
-            " AND MIN(COALESCE(a.end, ?), COALESCE(b.end, ?)) > MAX(a.start, b.start)"
-            " GROUP BY b.user_id"
-            " HAVING SUM(MIN(COALESCE(a.end, ?), COALESCE(b.end, ?)) - MAX(a.start, b.start)) >= 300)",
-            now, now, now, now),
+        "crowd": crowd_best(gid, uid, now, SOUL_CROWD),
     }
 
 
