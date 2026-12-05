@@ -11,6 +11,7 @@ import io
 import itertools
 import json
 import logging
+import math
 import os
 import sqlite3
 import time
@@ -182,7 +183,8 @@ class DB:
         for table, col in (("sessions", "best_talk INTEGER DEFAULT 0"),
                            ("settings", "roles_enabled INTEGER DEFAULT 0"),
                            ("settings", "last_roles INTEGER DEFAULT 0"),
-                           ("settings", "ach_channel INTEGER")):
+                           ("settings", "ach_channel INTEGER"),
+                           ("sessions", "video INTEGER DEFAULT 0")):
             try:
                 self.c.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
             except sqlite3.OperationalError:
@@ -219,6 +221,15 @@ steam.migrate(db.c)
 db.c.executescript(wot.SCHEMA)
 db.c.executescript(pubg.SCHEMA)
 db.c.executescript(cs.SCHEMA)
+db.c.executescript("""
+CREATE TABLE IF NOT EXISTS steam_ach(steam_id TEXT, appid INTEGER, name TEXT, done INTEGER, total INTEGER,
+    forever INTEGER, ts INTEGER, PRIMARY KEY(steam_id, appid));
+CREATE TABLE IF NOT EXISTS steam_ach_got(steam_id TEXT, appid INTEGER, api TEXT, unlock INTEGER,
+    PRIMARY KEY(steam_id, appid, api));
+CREATE TABLE IF NOT EXISTS steam_app(appid INTEGER PRIMARY KEY, total INTEGER, avg REAL, ts INTEGER);
+CREATE TABLE IF NOT EXISTS steam_ach_pct(appid INTEGER, api TEXT, pct REAL, PRIMARY KEY(appid, api));
+CREATE TABLE IF NOT EXISTS levels(guild_id INTEGER, user_id INTEGER, level INTEGER, PRIMARY KEY(guild_id, user_id));
+""")
 
 
 # ─── Хто зараз у голосових: відкриті сесії ──────────────────────────────────
@@ -229,7 +240,7 @@ class Seg:
     channel_id: int
     start: int
     since: dict = field(default_factory=dict)    # прапорець → коли увімкнувся
-    total: dict = field(default_factory=lambda: {"muted": 0, "deafened": 0, "streaming": 0})
+    total: dict = field(default_factory=lambda: {"muted": 0, "deafened": 0, "streaming": 0, "video": 0})
     mute_since: int | None = None                # з якого моменту безперервно в муті (для досягнення)
     talk_since: int | None = None                # з якого моменту без муту й без вимкненого звуку
     best_talk: int = 0                           # найдовший такий відрізок у цій сесії
@@ -243,6 +254,7 @@ def flags(state: discord.VoiceState) -> dict[str, bool]:
         "muted": bool(state.self_mute or state.mute),
         "deafened": bool(state.self_deaf or state.deaf),
         "streaming": bool(state.self_stream),
+        "video": bool(state.self_video),
     }
 
 
@@ -268,11 +280,11 @@ class Tracker:
 
     def resume(self, gid: int, uid: int, row: int, channel_id: int, start: int, state: discord.VoiceState, ts: int) -> None:
         """Продовжити сесію, закриту рестартом бота: той самий рядок, той самий початок."""
-        prev = db.q("SELECT muted, deafened, streaming, best_talk FROM sessions WHERE id=?", (row,))
+        prev = db.q("SELECT muted, deafened, streaming, video, best_talk FROM sessions WHERE id=?", (row,))
         db.x("UPDATE sessions SET end=NULL WHERE id=?", (row,))
         seg = Seg(row, channel_id, start)
         if prev:   # те, що вже набралося до розриву, не губимо
-            seg.total = {k: prev[0][k] or 0 for k in ("muted", "deafened", "streaming")}
+            seg.total = {k: prev[0][k] or 0 for k in ("muted", "deafened", "streaming", "video")}
             seg.best_talk = prev[0]["best_talk"] or 0
         seg.since = {k: ts for k, on in flags(state).items() if on}
         seg.talk_since = ts if talking(state) else None
@@ -302,7 +314,7 @@ class Tracker:
     def live(self, key, ts: int) -> dict[str, int]:
         seg = self.open.get(key)
         if not seg:
-            return {"muted": 0, "deafened": 0, "streaming": 0, "best_talk": 0}
+            return {"muted": 0, "deafened": 0, "streaming": 0, "video": 0, "best_talk": 0}
         out = {k: v + (ts - seg.since[k] if k in seg.since else 0) for k, v in seg.total.items()}
         out["best_talk"] = seg.talk_until(ts)
         return out
@@ -314,8 +326,9 @@ class Tracker:
         for k, t0 in seg.since.items():
             seg.total[k] += ts - t0
         db.x(
-            "UPDATE sessions SET end=?, muted=?, deafened=?, streaming=?, best_talk=? WHERE id=?",
-            (ts, seg.total["muted"], seg.total["deafened"], seg.total["streaming"], seg.talk_until(ts), seg.row),
+            "UPDATE sessions SET end=?, muted=?, deafened=?, streaming=?, video=?, best_talk=? WHERE id=?",
+            (ts, seg.total["muted"], seg.total["deafened"], seg.total["streaming"], seg.total["video"],
+             seg.talk_until(ts), seg.row),
         )
         return ts - seg.start
 
@@ -405,6 +418,7 @@ class MonitorBot(commands.Bot):
         free_poll.start()
         pubg_poll.start()
         cs_poll.start()
+        steam_ach_poll.start()
 
 
     async def close(self) -> None:
@@ -899,7 +913,7 @@ def local_date(ts: float) -> dt.date:
 
 def session_rows(gid: int, since: int, now: int, uid: int | None = None) -> list[sqlite3.Row]:
     sql = ("SELECT user_id, channel_id, start, COALESCE(end, ?) AS end, end IS NULL AS live,"
-           " muted, deafened, streaming, best_talk FROM sessions WHERE guild_id=? AND COALESCE(end, ?) > ? AND start <= ?")
+           " muted, deafened, streaming, video, best_talk FROM sessions WHERE guild_id=? AND COALESCE(end, ?) > ? AND start <= ?")
     params = [now, gid, now, since, now]
     if uid is not None:
         sql += " AND user_id=?"
@@ -985,6 +999,57 @@ def streaks(days: set[dt.date], today: dt.date | None = None) -> tuple[int, int]
 def user_streak(gid: int, uid: int) -> tuple[int, int]:
     rows = session_rows(gid, 0, now_ts(), uid)
     return streaks({d for d, s in per_day(rows).items() if s >= 60})
+
+
+def _covered(iv: list[tuple[int, int]]) -> int:
+    """Скільки секунд покривають відрізки разом (перетини — один раз)."""
+    total, cs_, ce = 0, 0, None
+    for x, y in sorted(iv):
+        if ce is None or x > ce:
+            if ce is not None:
+                total += ce - cs_
+            cs_, ce = x, y
+        else:
+            ce = max(ce, y)
+    return total + (ce - cs_ if ce is not None else 0)
+
+
+def alone_time(gid: int, uid: int, since: int, now: int) -> int:
+    """Скільки часу людина сиділа в каналі сама (більше нікого не було)."""
+    mine = session_rows(gid, since, now, uid)
+    if not mine:
+        return 0
+    by_ch: dict[int, list] = {}
+    for r in session_rows(gid, since, now):
+        if r["user_id"] != uid:
+            by_ch.setdefault(r["channel_id"], []).append(r)
+    alone = 0
+    for m in mine:
+        s0, e0 = max(m["start"], since), min(m["end"], now)
+        iv = [(max(b["start"], s0), min(b["end"], e0)) for b in by_ch.get(m["channel_id"], [])
+              if min(b["end"], e0) > max(b["start"], s0)]
+        alone += max(0, (e0 - s0) - _covered(iv))
+    return alone
+
+
+LEVEL_ROLES = (5, 10, 20, 30)   # з цих рівнів — постійна роль «⭐ Рівень N+»
+
+
+def level_of(seconds: float) -> int:
+    """Рівень за весь час у войсі: N-й рівень — N² годин (1 — 1 год, 5 — 25 год, 10 — 100 год, 20 — 400 год)."""
+    return math.isqrt(int(seconds // 3600))
+
+
+def voice_total(gid: int, uid: int, now: int) -> int:
+    return db.q("SELECT COALESCE(SUM(COALESCE(end, ?) - start), 0) FROM sessions WHERE guild_id=? AND user_id=?",
+                (now, gid, uid))[0][0]
+
+
+def level_info(gid: int, uid: int, now: int) -> tuple[int, int, int]:
+    """(рівень, секунд у войсі, скільки секунд до наступного)."""
+    total = voice_total(gid, uid, now)
+    lvl = level_of(total)
+    return lvl, total, max(0, (lvl + 1) ** 2 * 3600 - total)
 
 
 def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
@@ -1297,6 +1362,12 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
     e.add_field(name="🏆 Найдовше", value=f"{fmt_dur(longest['end'] - longest['start'])}\n-# <t:{longest['start']}:d>")
     e.add_field(name="🔇 З вимкненим мікро", value=f"{fmt_dur(muted)} ({muted * 100 // max(total, 1)}%)")
     e.add_field(name="📺 Стрімив", value=fmt_dur(stream) if stream else "—")
+    video = sum(r["video"] or 0 for r in rows) + live["video"]
+    e.add_field(name="🎥 Камера", value=fmt_dur(video) if video else "—")
+    alone = alone_time(gid, user.id, since, now)
+    e.add_field(name="🧍 Сам у каналі", value=f"{fmt_dur(alone)} ({alone * 100 // max(total, 1)}%)" if alone else "—")
+    lvl, _lt, _left = level_info(gid, user.id, now)
+    e.add_field(name="⭐ Рівень", value=f"{lvl}\n-# до {lvl + 1}-го: {fmt_dur(_left)}")
     cur, best = user_streak(gid, user.id)
     e.add_field(name="🔥 Стрік", value=f"{plural(cur, 'день', 'дні', 'днів')}\n-# рекорд: {best}")
     _have = earned(gid, user.id)
@@ -1698,6 +1769,7 @@ class Week:
     silent: float = 0.0     # с у муті, поки в каналі був ще хтось
     tank: int = 0           # бали «Танкіста тижня» (0 — менше 10 боїв або грав сам)
     tank_text: str = ""
+    streak: int = 0         # днів поспіль у войсі зараз
 
 
 def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[int, Week]:
@@ -1784,6 +1856,8 @@ def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[i
             if ce is not None:
                 covered += ce - cs
             out[a["user_id"]].silent += a["muted"] * covered / max(a["end"] - a["start"], 1)
+    for uid, x in out.items():
+        x.streak = user_streak(guild.id, uid)[0]
     best = tank_of_week(guild.id, since, now)
     if len(best) >= 2:
         for uid, st, score in best:
@@ -1860,6 +1934,9 @@ ROLE_DEFS = [
     RoleDef("dj", "🎧 Діджей з району", 0x9B59B6, "найбільше треків у музичному боті (від 10)",
             "Його плейлист знає весь район. Навіть ті, хто не хотів.",
             lambda w: w.tracks, 10, lambda v, w: plural(v, "трек", "треки", "треків")),
+    RoleDef("loyal", "🔥 Найвірніший", 0xE74C3C, "найдовша серія днів у войсі поспіль, що триває зараз (від 3)",
+            "Войс без нього не відкривається. Здається, він тут прописаний.",
+            lambda w: w.streak, 3, lambda v, w: plural(int(v), "день", "дні", "днів") + " поспіль"),
 ]
 
 
@@ -2019,6 +2096,10 @@ async def apply_roles(guild: discord.Guild) -> tuple[list, list[str]]:
         except discord.HTTPException as e:
             problems.append(f"<@&{role.id}>: {getattr(e, 'text', '') or e}")
         results.append((d, role, uid, d.show(win[1], data[uid]) if win else "", is_new))
+    for r in db.q("SELECT DISTINCT user_id FROM sessions WHERE guild_id=?", (guild.id,)):
+        if r["user_id"] not in opted:
+            check_level(guild, r["user_id"])
+            await sync_level_role(guild, r["user_id"])
     return results, problems
 
 
@@ -2169,6 +2250,7 @@ class Ach:
     test: object            # профіль → bool
     secret: bool = False    # умову не видно, поки не отримаєш
     tier: str = "bronze"    # bronze / silver / gold / platinum
+    steam: bool = False     # за ігри в Steam — у платину не входить (не в усіх є Steam)
 
 
 # рівень → (медаль, назва, колір). Платина — за всі інші досягнення.
@@ -2204,6 +2286,12 @@ ACHIEVEMENTS = [
     Ach("dawn", "🌅 Ранок, кава, войс", "зайти у войс між 5:00 і 6:00 ранку", lambda p: p.get("dawn", False), secret=True),
     Ach("boomerang", "🪃 Бумеранг", "повернутись у войс менш ніж за 30 секунд після виходу",
         lambda p: p.get("boomerang", False), secret=True),
+    Ach("perf1", "🤓 Задрот", "пройти гру в Steam на 100% досягнень (ферми ачівок не рахуються)",
+        lambda p: p.get("perfect", 0) >= 1, steam=True),
+    Ach("perf2", "🧠 Мегазадрот", "пройти на 100% досягнень 2 гри в Steam", lambda p: p.get("perfect", 0) >= 2,
+        steam=True, tier="silver"),
+    Ach("perf5", "👑 Ультрабос", "пройти на 100% досягнень 5 ігор у Steam", lambda p: p.get("perfect", 0) >= 5,
+        steam=True, tier="gold"),
 ]
 for _key, _tier in {
     "h100": "silver", "silence": "silver", "night10": "silver", "streak7": "silver", "tv": "silver",
@@ -2211,7 +2299,8 @@ for _key, _tier in {
     "h1000": "gold", "streak30": "gold", "marathon": "gold", "t444": "gold",
 }.items():
     next(a for a in ACHIEVEMENTS if a.key == _key).tier = _tier
-PLATINUM = Ach("plat", "💎 Легенда сервера", "зібрати всі інші досягнення — платина", lambda p: False, tier="platinum")
+PLATINUM = Ach("plat", "💎 Легенда сервера", "зібрати всі інші досягнення (крім ігрових) — платина",
+               lambda p: False, tier="platinum")
 ACHIEVEMENTS.append(PLATINUM)
 ACH_BY_KEY = {a.key: a for a in ACHIEVEMENTS}
 
@@ -2291,7 +2380,26 @@ def user_profile(gid: int, uid: int, now: int) -> dict:
         "kicked": cnt("SELECT COUNT(*) FROM events WHERE guild_id=? AND user_id=? AND kind='kick'"),
         "did_mod": cnt(f"SELECT COUNT(*) FROM events WHERE guild_id=? AND actor_id=? AND kind IN ({mod})", *MOD_KINDS),
         "crowd": crowd_best(gid, uid, now, SOUL_CROWD),
+        "perfect": len(perfect_games(gid, uid)),
     }
+
+
+FARM_MAX = 300    # у грі більше досягнень — це ферма ачівок
+FARM_AVG = 50     # або в середньому кожне має половина гравців — теж ферма
+
+
+def is_farm(appid: int) -> bool:
+    r = db.q("SELECT total, avg FROM steam_app WHERE appid=?", (appid,))
+    return bool(r and ((r[0]["total"] or 0) > FARM_MAX or (r[0]["avg"] or 0) >= FARM_AVG))
+
+
+def perfect_games(gid: int, uid: int) -> list[sqlite3.Row]:
+    """Ігри, пройдені на 100% досягнень (від 5 штук, без ферм), з усіх Steam-акаунтів людини."""
+    return db.q("SELECT a.appid, MAX(a.name) name, MAX(a.total) total FROM steam_ach a"
+                " JOIN steam_links l ON l.steam_id=a.steam_id AND l.guild_id=? AND l.user_id=?"
+                " LEFT JOIN steam_app p ON p.appid=a.appid"
+                " WHERE a.total>=5 AND a.done=a.total AND a.total<=? AND COALESCE(p.avg, 0)<?"
+                " GROUP BY a.appid ORDER BY name", (gid, uid, FARM_MAX, FARM_AVG))
 
 
 def earned(gid: int, uid: int) -> dict[str, int]:
@@ -2307,7 +2415,7 @@ def check_achievements(guild: discord.Guild, uid: int, **flags) -> list[Ach]:
     p = user_profile(guild.id, uid, now)
     p.update(flags)
     new = [a for a in todo if a is not PLATINUM and a.test(p)]
-    others = {a.key for a in ACHIEVEMENTS if a is not PLATINUM}
+    others = {a.key for a in ACHIEVEMENTS if a is not PLATINUM and not a.steam}
     if PLATINUM.key not in have and others <= set(have) | {a.key for a in new}:
         new.append(PLATINUM)
     for a in new:
@@ -2345,8 +2453,62 @@ def update_record(guild: discord.Guild, key: str, value: float, uid: int | None,
             f"🏆 **Новий рекорд сервера!** {title}{who}: **{fmt(value)}**\n-# попередній: {prev}")
 
 
+COMEBACK_DAYS = 14   # не було у войсі стільки днів — «з поверненням»
+
+
+def check_level(g: discord.Guild, uid: int) -> None:
+    """Новий рівень — оголосити. Перший підрахунок для людини — мовчки (це старт, а не підвищення)."""
+    lvl, total, left = level_info(g.id, uid, now_ts())
+    row = db.q("SELECT level FROM levels WHERE guild_id=? AND user_id=?", (g.id, uid))
+    if row and lvl <= row[0]["level"]:
+        return
+    db.x("INSERT OR REPLACE INTO levels(guild_id, user_id, level) VALUES(?, ?, ?)", (g.id, uid, lvl))
+    if not row or lvl == 0:
+        return
+    bot.announce.setdefault(g.id, []).append(
+        f"⭐ <@{uid}> піднімається до **{lvl} рівня**! {fmt_dur(total)} у войсі загалом\n"
+        f"-# до {lvl + 1}-го — ще {fmt_dur(left)}")
+    if any(row[0]["level"] < n <= lvl for n in LEVEL_ROLES):
+        spawn(sync_level_role(g, uid))
+
+
+async def sync_level_role(g: discord.Guild, uid: int) -> None:
+    """Постійна роль «⭐ Рівень N+» за найвищий досягнутий поріг (якщо ролі на сервері ввімкнені)."""
+    s = db.settings(g.id)
+    m = g.get_member(uid)
+    if not s or not s["roles_enabled"] or not m or m.bot or not g.me.guild_permissions.manage_roles:
+        return
+    row = db.q("SELECT level FROM levels WHERE guild_id=? AND user_id=?", (g.id, uid))
+    lvl = row[0]["level"] if row else 0
+    want = max((n for n in LEVEL_ROLES if lvl >= n), default=None)
+    for n in LEVEL_ROLES:
+        if n == want:
+            role = await ensure_role(g, RoleDef(f"lvl{n}", f"⭐ Рівень {n}+", 0xF5C542, "", "",
+                                                None, 0, None))
+        else:
+            role = role_for(g, f"lvl{n}")
+        if role is None or role >= g.me.top_role:
+            continue
+        try:
+            if n == want and role not in m.roles:
+                await m.add_roles(role, reason="Рівень у войсі")
+            elif n != want and role in m.roles:
+                await m.remove_roles(role, reason="Рівень у войсі: вищий поріг")
+        except discord.HTTPException as e:
+            log.warning("level role %s: %s", n, e)
+
+
 def after_voice_change(g: discord.Guild, uid: int, before_ch, after_ch, dur: int | None, ts: int) -> None:
     key = (g.id, uid)
+    if before_ch is None and after_ch:
+        last = db.q("SELECT MAX(end) FROM sessions WHERE guild_id=? AND user_id=? AND end IS NOT NULL AND end < ?",
+                    (g.id, uid, ts))[0][0]
+        if last and ts - last >= COMEBACK_DAYS * DAY:
+            days = (ts - last) // DAY
+            bot.announce.setdefault(g.id, []).append(
+                f"👋 <@{uid}> повертається у войс після **{plural(days, 'дня', 'днів', 'днів')}** перерви. З поверненням!")
+    if before_ch and not after_ch:
+        check_level(g, uid)
     if before_ch and dur is not None:
         update_record(g, "longest_session", dur, uid, ts)
     if before_ch and not after_ch:
@@ -2481,6 +2643,7 @@ async def steam_poll():
             cur = game_open.get(key)
             if cur and (not playing or cur[1] != playing[0]):
                 db.x("UPDATE games SET end=? WHERE id=?", (now, cur[0]))
+                db.x("UPDATE steam_ach SET forever=-1 WHERE steam_id=? AND appid=?", (r["steam_id"], cur[1]))
                 game_open.pop(key)
             if playing and key not in game_open:
                 rid = db.x("INSERT INTO games(guild_id, user_id, appid, name, start, end) VALUES(?, ?, ?, ?, ?, NULL)",
@@ -2511,6 +2674,100 @@ async def steam_poll():
 
 @steam_poll.before_loop
 async def _steam_wait():
+    await bot.wait_until_ready()
+
+
+ACH_BATCH = 40   # ігор за один прохід (раз на 10 хв); перший прохід по всій бібліотеці займає кілька годин
+
+
+def _ach_line(uid: int, game: str, news: list[dict], appid: int) -> str:
+    esc_ = discord.utils.escape_markdown
+    game = game.strip()
+    pct = {r["api"]: r["pct"] for r in db.q("SELECT api, pct FROM steam_ach_pct WHERE appid=?", (appid,))}
+
+    def rare(a):
+        p = pct.get(a["api"])
+        return f" · 💎 рідкісне: є лише в {p:.1f}% гравців" if p is not None and p < 10 else ""
+    if len(news) <= 3:
+        return "\n".join(f"🎮 <@{uid}> отримує досягнення **«{esc_(a['name'])}»** у грі **{esc_(game)}**{rare(a)}"
+                         for a in news)
+    top = min(news, key=lambda a: pct.get(a["api"], 101))
+    p = pct.get(top["api"])
+    tail = f" · найрідкісніше — «{esc_(top['name'])}»" + (f" ({p:.1f}% гравців)" if p is not None else "")
+    return (f"🎮 <@{uid}> отримує **{plural(len(news), 'досягнення', 'досягнення', 'досягнень')}**"
+            f" у грі **{esc_(game)}**{tail}")
+
+
+@tasks.loop(minutes=10)
+async def steam_ach_poll():
+    """Досягнення в Steam: перевіряє ігри, у які людина грала відтоді, як ми дивились востаннє,
+    і пише в канал досягнень про нові (старі, отримані до привʼязки, — мовчки)."""
+    if not steam.KEY:
+        return
+    now = now_ts()
+    for r in db.q("SELECT DISTINCT steam_id FROM steam_links"):
+        if db.meta(f"ach_base:{r['steam_id']}") is None:
+            db.set_meta(f"ach_base:{r['steam_id']}", now)   # усе, що відкрито раніше, — вже не новина
+    todo = db.q("SELECT l.steam_id, l.appid, MAX(l.name) name, MAX(l.forever) forever, a.appid IS NOT NULL seen"
+                " FROM steam_library l LEFT JOIN steam_ach a ON a.steam_id=l.steam_id AND a.appid=l.appid"
+                " WHERE l.forever>0 AND (a.appid IS NULL OR a.forever!=l.forever)"
+                " GROUP BY l.steam_id, l.appid ORDER BY seen DESC, MAX(l.forever) DESC LIMIT ?", (ACH_BATCH,))
+    if not todo:
+        return
+    touched: set[str] = set()
+    out: list[tuple[str, int, str, list, bool]] = []   # (steam_id, appid, гра, нові, щойно 100%)
+    async with httpx.AsyncClient() as client:
+        for t in todo:
+            sid, appid = t["steam_id"], t["appid"]
+            try:
+                ach = await steam.achievements(sid, appid, client)
+                if ach and not db.q("SELECT 1 FROM steam_app WHERE appid=?", (appid,)):
+                    pct = await steam.global_pct(appid, client)
+                    db.x("INSERT OR REPLACE INTO steam_app(appid, total, avg, ts) VALUES(?, ?, ?, ?)",
+                         (appid, len(ach), sum(pct.values()) / len(pct) if pct else None, now))
+                    db.c.executemany("INSERT OR REPLACE INTO steam_ach_pct(appid, api, pct) VALUES(?, ?, ?)",
+                                     [(appid, k, v) for k, v in pct.items()])
+            except httpx.HTTPError as e:
+                log.warning("steam achievements failed: %s", e)
+                break
+            if ach is None:   # закритий профіль — спробуємо знову, коли зміниться ігровий час
+                db.x("INSERT OR REPLACE INTO steam_ach(steam_id, appid, name, done, total, forever, ts)"
+                     " VALUES(?, ?, ?, 0, -1, ?, ?)", (sid, appid, t["name"], t["forever"], now))
+                continue
+            prev = db.q("SELECT done, total FROM steam_ach WHERE steam_id=? AND appid=?", (sid, appid))
+            old = {r["api"] for r in db.q("SELECT api FROM steam_ach_got WHERE steam_id=? AND appid=?", (sid, appid))}
+            got = [a for a in ach if a["done"]]
+            fresh = [a for a in got if a["api"] not in old]
+            db.c.executemany("INSERT OR IGNORE INTO steam_ach_got(steam_id, appid, api, unlock) VALUES(?, ?, ?, ?)",
+                             [(sid, appid, a["api"], a["at"]) for a in fresh])
+            db.x("INSERT OR REPLACE INTO steam_ach(steam_id, appid, name, done, total, forever, ts)"
+                 " VALUES(?, ?, ?, ?, ?, ?, ?)", (sid, appid, t["name"], len(got), len(ach), t["forever"], now))
+            touched.add(sid)
+            base = int(db.meta(f"ach_base:{sid}") or now)
+            news = sorted((a for a in fresh if a["at"] >= base), key=lambda a: a["at"])
+            perfect_now = bool(ach) and len(got) == len(ach) and (not prev or prev[0]["done"] != prev[0]["total"])
+            if news and not is_farm(appid):
+                out.append((sid, appid, t["name"], news, perfect_now and len(ach) >= 5))
+            await asyncio.sleep(1)
+    for sid, appid, game, news, perfect in out:
+        for link in db.q("SELECT guild_id, user_id FROM steam_links WHERE steam_id=?", (sid,)):
+            lines = bot.announce.setdefault(link["guild_id"], [])
+            lines.append(_ach_line(link["user_id"], game, news, appid))
+            if perfect:
+                n = db.q("SELECT total FROM steam_ach WHERE steam_id=? AND appid=?", (sid, appid))[0]["total"]
+                lines.append(f"🏆 <@{link['user_id']}> проходить **{discord.utils.escape_markdown(game.strip())}** "
+                             f"на **100%** — усі {n} досягнень!")
+    if touched:
+        marks = ",".join("?" * len(touched))
+        for link in db.q(f"SELECT DISTINCT guild_id, user_id FROM steam_links WHERE steam_id IN ({marks})",
+                         tuple(touched)):
+            g = bot.get_guild(link["guild_id"])
+            if g:
+                check_achievements(g, link["user_id"])
+
+
+@steam_ach_poll.before_loop
+async def _steam_ach_wait():
     await bot.wait_until_ready()
 
 
@@ -3774,7 +4031,7 @@ HELP_SETUP = (
 )
 HELP_ROLES = (
     "### 🎭 Ролі тижня\n"
-    f"{SUMMARY_EVERY.capitalize()} бот дивиться на останні 7 днів і роздає 16 ролей лідерам: 🛋️ Диван Войсович, 🪖 Танкіст тижня, "
+    f"{SUMMARY_EVERY.capitalize()} бот дивиться на останні 7 днів і роздає 17 ролей лідерам: 🛋️ Диван Войсович, 🪖 Танкіст тижня, "
     "🦇 Вампір без пульсу, 🐓 Пєтушок, 🥔 Мовчазна картопля, 🩴 Тапок правосуддя та інші. "
     "Одна роль — одна людина, але в людини може бути кілька ролей.\n"
     "`/roles list` — хто що носить і за що · `/roles optout` — не брати участь\n"

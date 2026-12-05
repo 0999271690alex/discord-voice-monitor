@@ -21,7 +21,7 @@ stats website that uses Discord login.
   Moderator actions: who **kicked**, **moved** or **server-muted** whom (taken from the audit log).
 - **Statistics.** Time in voice, visits, average and longest session, favourite channels, streaks,
   charts by day, hour of day and weekday.
-- **Roles of the week.** 16 roles based on stats (from the "voice resident" to the one who silently
+- **Roles of the week.** 17 roles based on stats (from the "voice resident" to the one who silently
   sits muted while others talk), rotated every Sunday.
 - **Achievements and records.** 20 achievements in three tiers (🥉 bronze, 🥈 silver, 🥇 gold), some of them secret; collect them all for 💎 platinum.
 - **Weekly leaderboard.** Top 3 for each of 16 metrics, posted automatically every Sunday at 20:00.

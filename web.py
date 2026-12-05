@@ -1240,7 +1240,13 @@ def profile_html(gid: int, uid: int, p: int) -> str:
         chips.append(f'<span class="chip">{core.MEDALS[place - 1] if place <= 3 else "🏅"} {place} місце з {len(ranking)}</span>')
     if cur >= 1:
         chips.append(f'<span class="chip">🔥 стрік {esc(core.plural(cur, "день", "дні", "днів"))}</span>')
+    lvl, _lt, left = core.level_info(gid, uid, now)
+    chips.append(f'<span class="chip" title="до {lvl + 1}-го ще {esc(core.fmt_dur(left))}">⭐ рівень {lvl}</span>')
     chips.append(f'<span class="chip">🏅 {len(got)} з {len(core.ACHIEVEMENTS)} · {esc(core.tier_counts(got))}</span>')
+    perfect = core.perfect_games(gid, uid)
+    if perfect:
+        chips.append(f'<span class="chip" title="{esc(", ".join(r["name"] for r in perfect))}">'
+                     f'🏆 100% у {len(perfect)} {"грі" if len(perfect) == 1 else "іграх"}</span>')
     hero = (f'<section class="hero" aria-label="Профіль">{avatar_img(uid, 96)}<div><h1>{esc(dirs.name(uid))}</h1>'
             f'<div class="chips">{"".join(chips)}</div></div></section>')
     out = [hero, f'<div class="head"><div><p>Статистика {PERIOD_IN[p]}</p></div>{periods(p, f"/u/{uid}")}</div>']
@@ -1254,12 +1260,16 @@ def profile_html(gid: int, uid: int, p: int) -> str:
     longest = max(rows, key=lambda r: r["end"] - r["start"])
     muted = sum(r["muted"] for r in rows)
     stream = sum(r["streaming"] for r in rows)
+    video = sum(r["video"] or 0 for r in rows)
+    alone = core.alone_time(gid, uid, since, now)
     out.append('<section class="grid kpis" aria-label="Головні цифри">'
                + kpi("Загалом", esc(core.fmt_dur(total)))
                + kpi("Заходів", str(visits), f"⌀ {esc(core.fmt_dur(total / max(visits, 1)))} за раз")
                + kpi("Найдовша сесія", esc(core.fmt_dur(longest["end"] - longest["start"])), when(longest["start"], "%d.%m.%Y"))
                + kpi("З вимкненим мікро", f"{muted * 100 // max(total, 1)}%", esc(core.fmt_dur(muted)))
                + kpi("Стрімив(-ла)", esc(core.fmt_dur(stream)) if stream else "—")
+               + kpi("Камера", esc(core.fmt_dur(video)) if video else "—")
+               + kpi("Сам(а) в каналі", f"{alone * 100 // max(total, 1)}%", esc(core.fmt_dur(alone)))
                + kpi("Стрік", esc(core.plural(cur, "день", "дні", "днів")), f"рекорд — {best}")
                + "</section>")
     facts = [fun.time_joke(total, "total", used), fun.time_joke(longest["end"] - longest["start"], "session", used),

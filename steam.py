@@ -113,6 +113,38 @@ async def library(steam_id: str, client: httpx.AsyncClient) -> list[dict] | None
              "forever": g.get("playtime_forever", 0), "two_weeks": g.get("playtime_2weeks", 0)} for g in games]
 
 
+async def achievements(steam_id: str, appid: int, client: httpx.AsyncClient) -> list[dict] | None:
+    """Досягнення людини в грі: [{api, done, at, name}] (назви українською, якщо є). [] — у гри їх немає,
+    None — профіль закритий або Steam не віддав."""
+    r = await client.get(f"{API}/ISteamUserStats/GetPlayerAchievements/v1/",
+                         params={"key": KEY, "steamid": steam_id, "appid": appid, "l": "ukrainian"}, timeout=20)
+    if r.status_code == 400:
+        return []           # «Requested app has no stats»
+    if r.status_code != 200:
+        return None
+    ps = r.json().get("playerstats") or {}
+    if not ps.get("success", True):
+        return None
+    return [{"api": a["apiname"], "done": bool(a.get("achieved")), "at": int(a.get("unlocktime") or 0),
+             "name": a.get("name") or a["apiname"]} for a in ps.get("achievements") or []]
+
+
+async def global_pct(appid: int, client: httpx.AsyncClient) -> dict[str, float]:
+    """Яка частка гравців має кожне досягнення (%), без ключа."""
+    r = await client.get(f"{API}/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/",
+                         params={"gameid": appid}, timeout=20)
+    if r.status_code != 200:
+        return {}
+    items = (r.json().get("achievementpercentages") or {}).get("achievements") or []
+    out = {}
+    for a in items:
+        try:
+            out[a["name"]] = float(a["percent"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return out
+
+
 def capsule(appid: int) -> str | None:
     """Маленька обкладинка гри зі Steam CDN (лише для справжніх appid)."""
     return f"https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/capsule_184x69.jpg" if 0 < appid < 1 << 31 else None
