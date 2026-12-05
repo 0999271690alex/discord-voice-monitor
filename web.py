@@ -224,7 +224,7 @@ esc = html.escape
 CUR = ' aria-current="page"'
 NUM = ' class="num"'
 
-NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/history", "Історія"),
+NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/graph", "Хто з ким"), ("/history", "Історія"),
        ("/moderation", "Модерація"), ("/music", "Музика"), ("/records", "Рекорди")]
 
 
@@ -348,27 +348,106 @@ def table(caption: str, head_cells: list[str], rows: list[str], cls: str = "") -
 _chart_n = 0
 
 
-def chart(title: str, labels: list[str], seconds: list[float], unit_note: str = "") -> str:
-    """Стовпчики (одна серія → без легенди), пік — помаранчевим; поруч таблиця для доступності."""
+def json_block(obj) -> str:
+    """JSON для <script type="application/json"> — без можливості закрити тег зсередини."""
+    return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
+
+
+def chart(title: str, labels: list[str], seconds: list[float], unit_note: str = "", unit: str = "time",
+          tips: list[str] | None = None, sub: str = "", card: bool = True) -> str:
+    """Стовпчики (одна серія → без легенди), пік — помаранчевим; поруч таблиця для доступності.
+
+    unit="time": значення в секундах; unit="people": кількість людей (дробова, «в середньому»).
+    """
     global _chart_n
     _chart_n += 1
     cid = f"chart{_chart_n}"
-    minutes = [round(s / 60) for s in seconds]
-    data = json.dumps({"labels": labels, "values": minutes, "label": title}, ensure_ascii=False)
-    data = data.replace("</", "<\\/")
-    peak_i = max(range(len(minutes)), key=minutes.__getitem__) if minutes else -1
-    rows = "".join(f'<tr><th scope="row">{esc(l)}</th><td class="num">{esc(core.fmt_dur(s)) if s else "—"}</td></tr>'
+    if unit == "time":
+        values = [round(s / 60) for s in seconds]
+        show = lambda v: core.fmt_dur(v) if v else "—"  # noqa: E731
+        col = "Час"
+    else:
+        values = [round(v, 1) for v in seconds]
+        show = lambda v: f"~{v:.1f}" if v else "—"  # noqa: E731
+        col = "Людей"
+    payload = {"labels": labels, "values": values, "label": title, "unit": unit}
+    if tips:
+        payload["tips"] = tips
+    peak_i = max(range(len(values)), key=values.__getitem__) if values else -1
+    rows = "".join(f'<tr><th scope="row">{esc(l)}</th><td class="num">{esc(show(s))}</td></tr>'
                    for l, s in zip(labels, seconds))
     peak_note = (f'<p class="legend-note"><span class="sw peak" aria-hidden="true"></span>пік — {esc(labels[peak_i])}'
-                 f' · {esc(core.fmt_dur(seconds[peak_i]))}{(" · " + esc(unit_note)) if unit_note else ""}</p>'
-                 if minutes and minutes[peak_i] else "")
-    return (f'<figure class="card"><figcaption><h2>{esc(title)}</h2></figcaption>'
-            f'<div class="chart"><canvas id="{cid}" role="img" aria-label="{esc(title)}: стовпчикова діаграма, '
-            f'точні значення — у таблиці нижче"></canvas></div>'
-            f'<script type="application/json" data-chart="{cid}">{data}</script>{peak_note}'
-            f'<details class="table-view"><summary>Показати таблицею</summary>'
-            f'<table><caption class="sr-only">{esc(title)}</caption><thead><tr><th scope="col">Період</th>'
-            f'<th scope="col" class="num">Час</th></tr></thead><tbody>{rows}</tbody></table></details></figure>')
+                 f' · {esc(show(seconds[peak_i]))}{(" · " + esc(unit_note)) if unit_note else ""}</p>'
+                 if values and values[peak_i] else "")
+    inner = (f'<div class="chart"><canvas id="{cid}" role="img" aria-label="{esc(title)}: стовпчикова діаграма, '
+             f'точні значення — у таблиці нижче"></canvas></div>'
+             f'<script type="application/json" data-chart="{cid}">{json_block(payload)}</script>{peak_note}'
+             f'<details class="table-view"><summary>Показати таблицею</summary>'
+             f'<table><caption class="sr-only">{esc(title)}</caption><thead><tr><th scope="col">Період</th>'
+             f'<th scope="col" class="num">{col}</th></tr></thead><tbody>{rows}</tbody></table></details>')
+    if not card:
+        return inner
+    return (f'<figure class="card"><figcaption><h2>{esc(title)}</h2>{f"<p class=muted>{esc(sub)}</p>" if sub else ""}'
+            f'</figcaption>{inner}</figure>')
+
+
+def heatmap(rows, now: int, title: str, hid: str) -> str:
+    """Теплова карта за рік, як на GitHub: стовпчик — тиждень, рядок — день тижня, колір — скільки у войсі."""
+    today = core.local_date(now)
+    start = today - dt.timedelta(days=today.weekday() + 52 * 7)   # понеділок 53 тижні тому
+    t0 = int(dt.datetime.combine(start, dt.time(), core.TZ).timestamp())
+    days = core.per_day(rows, t0, now)
+    vals = sorted(v for d, v in days.items() if v >= 60 and d >= start)
+    if not vals:
+        return ""
+    cuts = [vals[min(len(vals) - 1, int(len(vals) * q))] for q in (0.25, 0.5, 0.75)]
+    cell, gap, left, top = 11, 3, 26, 16
+    step = cell + gap
+    rects, months = [], []
+    last_month = None
+    for i in range((today - start).days + 1):
+        d = start + dt.timedelta(days=i)
+        col, row = i // 7, d.weekday()
+        v = days.get(d, 0) if days.get(d, 0) >= 60 else 0
+        lvl = 0 if not v else 1 + sum(v > c for c in cuts)
+        x, y = left + col * step, top + row * step
+        label = f'{d.strftime("%d.%m.%Y")} · {core.fmt_dur(v) if v else "нікого"}'
+        rects.append(f'<rect class="hm l{lvl}" x="{x}" y="{y}" width="{cell}" height="{cell}" rx="2">'
+                     f'<title>{esc(label)}</title></rect>')
+        if d.month != last_month and row == 0:
+            last_month = d.month
+            if col < 52:
+                months.append(f'<text class="hm-t" x="{x}" y="10">{MONTHS_SHORT[d.month - 1]}</text>')
+    wd = "".join(f'<text class="hm-t" x="0" y="{top + r * step + 9}">{core.WEEKDAYS[r]}</text>' for r in (0, 2, 4))
+    w, h = left + 53 * step, top + 7 * step
+    active = len(vals)
+    best_d = max(days, key=days.get)
+    summary = (f"Активних днів: {active} з {(today - start).days + 1}. "
+               f"Найдовший день — {best_d.strftime('%d.%m.%Y')}, {core.fmt_dur(days[best_d])}.")
+    legend = "".join(f'<span class="hm-sw l{i}" aria-hidden="true"></span>' for i in range(5))
+    return (f'<section class="card" aria-labelledby="{hid}"><h2 id="{hid}">{esc(title)}'
+            f'<span class="hint">{esc(core.plural(active, "активний день", "активні дні", "активних днів"))}</span></h2>'
+            f'<div class="hm-wrap"><svg class="heatmap" viewBox="0 0 {w} {h}" role="img" aria-label="{esc(title)}. {esc(summary)}">'
+            f'{"".join(months)}{wd}{"".join(rects)}</svg></div>'
+            f'<p class="legend-note hm-legend">менше {legend} більше · {esc(summary)}</p></section>')
+
+
+MONTHS_SHORT = ["січ", "лют", "бер", "кві", "тра", "чер", "лип", "сер", "вер", "жов", "лис", "гру"]
+
+
+def forecast_card(gid: int, now: int) -> str:
+    expected, chance, n = core.forecast(gid, now)
+    headline = core.forecast_headline(expected, chance, n, now)
+    if not headline:
+        return ""
+    tips = [f"у {round(c * n)} з {n} тижнів хтось був" for c in chance]
+    sub = (f"За {core.plural(n, 'минулий такий день', 'минулі такі дні', 'минулих таких днів')} — "
+           f"скільки людей у середньому сиділо в кожній годині (хоча б 10 хв)")
+    return (f'<section class="card forecast" aria-labelledby="fc-h"><h2 id="fc-h">🔮 Прогноз на сьогодні</h2>'
+            f'<p class="fc-head">{esc(headline)}</p><p class="muted small">{esc(sub)}</p>'
+            + chart("Очікувана кількість людей по годинах", [f"{h:02d}" for h in range(24)], expected,
+                    unit="people", tips=tips, card=False)
+            + "</section>")
 
 
 def hours_charts(rows, since: int, now: int) -> str:
@@ -569,6 +648,7 @@ def overview_html(gid: int, p: int) -> str:
                      f"найактивніший день — {core.WEEKDAYS[max(range(7), key=wdays.__getitem__)]}" if total else "")
                + "</section>")
     out.append(joke(fun.time_joke(total, "server", used)))
+    out.append(forecast_card(gid, now))
 
     live = [r for r in rows if r["live"]]
     if live:
@@ -605,7 +685,54 @@ def overview_html(gid: int, p: int) -> str:
                f'<section class="card" aria-labelledby="pair-h"><h2 id="pair-h">💞 Хто з ким сидить</h2>'
                f'{table("Пари за спільним часом", ["Хто", "З ким", "#Разом"], prs) if prs else empty("Поки всі поодинці", "🧍")}'
                f'{pj}</section></div>')
-    out.append('<div class="stack">' + daily_chart(rows, since, now) + hours_charts(rows, since, now) + "</div>")
+    out.append('<div class="stack">' + daily_chart(rows, since, now) + hours_charts(rows, since, now)
+               + heatmap(core.session_rows(gid, now - 372 * 86400, now), now, "🗓️ Активність сервера за рік", "hm-srv")
+               + "</div>")
+    return "".join(out)
+
+
+@app.get("/graph", response_class=HTMLResponse)
+async def graph(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    return page("Хто з ким", graph_html(guild_id(), period_arg(request, 30)), user, "/graph", charts=True)
+
+
+def graph_html(gid: int, p: int) -> str:
+    """Павутинка: люди — вузли, спільний час в одному каналі — товщина лінії."""
+    now = core.now_ts()
+    since = core.since_for(p, now)
+    rows = core.session_rows(gid, since, now)
+    pairs = {k: t for k, t in core.overlaps(rows, since, now).items() if t >= 600}
+    top_pairs = sorted(pairs.items(), key=lambda kv: kv[1], reverse=True)[:80]
+    times = core.per_user_time(gid, since, now)
+    ids = sorted({u for (a, b), _ in top_pairs for u in (a, b)}, key=lambda u: -times.get(u, 0))
+    out = [head(f"Хто з ким {PERIOD_IN[p]}", "Чим товща лінія — тим довше люди сиділи разом в одному каналі",
+                periods(p, "/graph"))]
+    if not top_pairs:
+        return "".join(out) + f'<section class="card">{empty("Поки всі сидять поодинці", "🧍")}</section>'
+    index = {u: i for i, u in enumerate(ids)}
+    data = {
+        "nodes": [{"id": str(u), "n": dirs.name(u), "a": dirs.avatar(u, 64), "t": core.fmt_dur(times.get(u, 0)),
+                   "w": times.get(u, 0)} for u in ids],
+        "edges": [{"s": index[a], "t": index[b], "w": t, "l": core.fmt_dur(t)} for (a, b), t in top_pairs],
+    }
+    trs = [f'<tr><td class="rank">{medal(i)}</td><td>{who(a)}</td><td>{who(b)}</td><td class="num">{esc(core.fmt_dur(t))}</td></tr>'
+           for i, ((a, b), t) in enumerate(top_pairs[:30])]
+    best = top_pairs[0]
+    out.append(joke(f"{dirs.name(best[0][0])} і {dirs.name(best[0][1])} — найміцніша пара: "
+                    + fun.time_joke(best[1], "together", set())))
+    out.append(f'<section class="card graph-card" aria-labelledby="g-h"><h2 id="g-h">🕸️ Павутинка'
+               f'<span class="hint">{len(ids)} людей · {len(top_pairs)} зв\'язків</span></h2>'
+               f'<div class="graph" id="graph" role="group" aria-label="Граф: хто з ким сидить. '
+               f'Наведи на людину, щоб підсвітити її зв\'язки; клік — профіль. Те саме — у таблиці нижче.">'
+               f'<p class="muted graph-wait">Малюю павутинку…</p></div>'
+               f'<script type="application/json" data-graph="graph">{json_block(data)}</script>'
+               f'<p class="legend-note">Наведи або сфокусуйся на людині — підсвітяться її зв\'язки. '
+               f'Вузли можна перетягувати. Клік — профіль.</p></section><div class="stack"></div>'
+               f'<section class="card" aria-labelledby="gp-h"><h2 id="gp-h">💞 Найміцніші пари</h2>'
+               f'{table("Пари за спільним часом", ["Місце", "Хто", "З ким", "#Разом"], trs)}</section>')
     return "".join(out)
 
 
@@ -688,7 +815,9 @@ def profile_html(gid: int, uid: int, p: int) -> str:
     facts = [fun.time_joke(total, "total", used), fun.time_joke(longest["end"] - longest["start"], "session", used),
              fun.time_joke(muted, "mute", used) if muted >= 600 else "", fun.count_joke(visits, used)]
     out.append("".join(joke(f) for f in facts if f))
-    out.append('<div class="stack">' + daily_chart(rows, since, now) + hours_charts(rows, since, now) + "</div>")
+    out.append('<div class="stack">' + daily_chart(rows, since, now) + hours_charts(rows, since, now)
+               + heatmap(core.session_rows(gid, now - 372 * 86400, now, uid), now, "🗓️ Активність за рік", "hm-u")
+               + "</div>")
 
     by_ch: dict[int, int] = {}
     for r in rows:

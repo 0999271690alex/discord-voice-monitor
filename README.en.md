@@ -28,7 +28,7 @@ stats website that uses Discord login.
 - **Funny comparisons.** ~360 time facts, ~85 count facts, ~17,000 phrase variants (`fun.py`).
 - **Fun.** `/vs` — a duel between two people, `/wrapped` — a month or year recap in slides, 💞 pair of the week.
 - **Music.** What played most and who queues the most (if a music bot runs alongside).
-- **Website.** Overview, leaderboard, profiles, history, moderation, music, records; mobile-friendly.
+- **Website.** Overview, leaderboard, profiles, history, moderation, music, records, an interactive who-sits-with-whom graph, a yearly activity heatmap and a forecast for today; mobile-friendly.
 
 ## Commands
 
@@ -40,6 +40,7 @@ Replies are visible only to whoever ran the command.
 | `/stats [@user]` | total time, visits, sessions, channels, streak, chart, jokes |
 | `/top` | who spends the most time in voice |
 | `/online` | who is in voice right now and since when |
+| `/forecast` | 🔮 when people are most likely to be in voice today (based on past weeks) |
 | `/history [@user]` | recent events |
 | `/activity [@user]` | chart by hour of day and weekday |
 | `/moderation` | who kicked, moved and muted whom |

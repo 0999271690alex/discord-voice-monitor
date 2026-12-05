@@ -237,6 +237,45 @@ footer { color: var(--text-3); text-align: center; font-size: 12px; padding: 10p
 }
 figure { margin: 0; }
 figure > figcaption h2 { margin: 0 0 12px; }
+/* ── теплова карта за рік (одна шкала, від темного до яскравого) ── */
+.hm-wrap { overflow-x: auto; }
+.heatmap { display: block; width: 100%; min-width: 640px; height: auto; }
+.hm-t { fill: var(--text-3); font-size: 9px; }
+.hm.l0, .hm-sw.l0 { fill: #2b2d31; background: #2b2d31; }
+.hm.l1, .hm-sw.l1 { fill: #1c3b63; background: #1c3b63; }
+.hm.l2, .hm-sw.l2 { fill: #22599a; background: #22599a; }
+.hm.l3, .hm-sw.l3 { fill: #2b7bd3; background: #2b7bd3; }
+.hm.l4, .hm-sw.l4 { fill: #6fb1ff; background: #6fb1ff; }
+.hm:hover { stroke: #fff; stroke-width: 1; }
+.hm-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.hm-sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; }
+
+/* ── прогноз ── */
+.forecast .fc-head { font-size: 18px; font-weight: 700; margin: 0 0 4px; }
+
+/* ── павутинка ── */
+.graph { position: relative; min-height: 320px; }
+.graph-svg { display: block; width: 100%; height: auto; touch-action: none; user-select: none; }
+.g-link { stroke: rgba(51, 140, 237, .35); stroke-linecap: round; transition: stroke .15s, opacity .15s; }
+.g-ring { fill: var(--surface-3); stroke: var(--series); stroke-width: 2; }
+.g-label { fill: var(--text-2); font-size: 12px; font-weight: 600; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.g-node { cursor: pointer; transition: opacity .15s; }
+.g-node:focus { outline: none; }
+.g-node:focus-visible .g-ring { stroke: #fff; stroke-width: 3; }
+.graph-svg.dim .g-link { opacity: .08; }
+.graph-svg.dim .g-node { opacity: .3; }
+.graph-svg.dim .g-link.on { opacity: 1; stroke: var(--peak); }
+.graph-svg.dim .g-node.on { opacity: 1; }
+.graph-tip { position: absolute; top: 8px; left: 8px; max-width: 260px; padding: 10px 12px; border-radius: 10px;
+  background: #111214; border: 1px solid rgba(255, 255, 255, .12); font-size: 13px; color: var(--text-2);
+  opacity: 0; pointer-events: none; transition: opacity .15s; }
+.graph-tip.show { opacity: 1; }
+.graph-tip strong { display: block; color: #fff; margin-bottom: 4px; }
+@media (forced-colors: active) {
+  .hm.l0 { fill: Canvas; } .hm.l1, .hm.l2 { fill: GrayText; } .hm.l3, .hm.l4 { fill: CanvasText; }
+  .g-link { stroke: CanvasText; }
+}
+
 @media print {
   :root { color-scheme: light; }
   body { background: #fff; color: #000; }

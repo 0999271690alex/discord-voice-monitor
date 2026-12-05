@@ -996,6 +996,54 @@ def overlaps(rows, since: int, now: int) -> dict[tuple[int, int], int]:
     return out
 
 
+WEEKDAYS_FULL = ["понеділок", "вівторок", "середа", "четвер", "п'ятниця", "субота", "неділя"]
+
+
+def forecast(gid: int, now: int, weeks: int = 8) -> tuple[list[float], list[float], int]:
+    """Скільки людей зазвичай у войсі щогодини в цей день тижня — за минулими тижнями.
+
+    → (очікувана к-сть людей по годинах, частка тижнів, коли хтось був, скільки тижнів враховано).
+    Людина рахується в годині, якщо просиділа в ній хоча б 10 хв.
+    """
+    today = local_date(now)
+    first = db.q("SELECT MIN(start) m FROM sessions WHERE guild_id=?", (gid,))[0]["m"]
+    if first is None:
+        return [0.0] * 24, [0.0] * 24, 0
+    days = [d for d in (today - dt.timedelta(weeks=k) for k in range(1, weeks + 1)) if d >= local_date(first)]
+    if not days:
+        return [0.0] * 24, [0.0] * 24, 0
+    start = int(dt.datetime.combine(min(days), dt.time(), TZ).timestamp())
+    want = set(days)
+    secs: dict[tuple[dt.date, int, int], float] = {}
+    for r in session_rows(gid, start, now):
+        for d, step in hour_chunks(max(r["start"], start), min(r["end"], now)):
+            if d.date() in want:
+                key = (d.date(), d.hour, r["user_id"])
+                secs[key] = secs.get(key, 0) + step
+    people: dict[tuple[dt.date, int], int] = {}
+    for (day, h, _), s in secs.items():
+        if s >= 600:
+            people[(day, h)] = people.get((day, h), 0) + 1
+    n = len(days)
+    expected = [sum(people.get((d, h), 0) for d in days) / n for h in range(24)]
+    chance = [sum(1 for d in days if people.get((d, h), 0)) / n for h in range(24)]
+    return expected, chance, n
+
+
+def forecast_headline(expected: list[float], chance: list[float], n: int, now: int) -> str:
+    """«Сьогодні (субота) найімовірніше о 21:00 — ~5 людей» — з найближчих годин, а якщо вже пізно, то за весь день."""
+    if not n or max(expected) < 0.5:
+        return ""
+    hour = dt.datetime.fromtimestamp(now, TZ).hour
+    ahead = [h for h in range(hour, 24) if expected[h] >= 0.5]
+    best = max(ahead or range(24), key=lambda h: (expected[h], chance[h]))
+    people = max(1, round(expected[best]))
+    when = "Сьогодні" if ahead else "Зазвичай у цей день"
+    return (f"{when} ({WEEKDAYS_FULL[local_date(now).weekday()]}) найімовірніше о {best:02d}:00 — "
+            f"~{plural(people, 'людина', 'людини', 'людей')} "
+            f"(хтось був у {round(chance[best] * n)} з {plural(n, 'тижня', 'тижнів', 'тижнів')})")
+
+
 # ─── Доступ ─────────────────────────────────────────────────────────────────
 
 def has_access(inter: discord.Interaction) -> bool:
@@ -1177,6 +1225,29 @@ async def online_cmd(inter: discord.Interaction):
         channel = inter.guild.get_channel(ch)
         e.add_field(name=f"🔊 {channel.name if channel else ch} ({len(people)})", value="\n".join(lines), inline=False)
     await inter.response.send_message(embed=e, ephemeral=True, **site("/"))
+
+
+@bot.tree.command(name="forecast", description="Прогноз: о котрій сьогодні найімовірніше будуть люди у войсі")
+@app_commands.guild_only()
+@access_check()
+async def forecast_cmd(inter: discord.Interaction):
+    now = now_ts()
+    expected, chance, n = forecast(inter.guild_id, now)
+    e = discord.Embed(color=ACCENT, title=f"🔮 Прогноз на сьогодні — {WEEKDAYS_FULL[local_date(now).weekday()]}")
+    headline = forecast_headline(expected, chance, n, now)
+    if not headline:
+        e.description = ("Поки замало даних — потрібен хоча б один такий самий день тижня в минулому."
+                         if not n else "У цей день тижня у войсі зазвичай порожньо 😴")
+        return await inter.response.send_message(embed=e, ephemeral=True)
+    hour = dt.datetime.fromtimestamp(now, TZ).hour
+    peak = max(expected) or 1
+    lines = [f"`{h:02d}:00` {bar(expected[h], peak, 12)} ~{expected[h]:.1f}"
+             + (" ← зараз" if h == hour else "")
+             for h in range(24) if expected[h] >= 0.3]
+    e.description = f"**{headline}**\n\n" + "\n".join(lines)
+    e.set_footer(text=f"За {plural(n, 'минулий такий день', 'минулі такі дні', 'минулих таких днів')}: "
+                      "скільки людей сиділо хоча б 10 хв у кожній годині")
+    await inter.response.send_message(embed=e, ephemeral=True, **site("/", "🔮 Прогноз на сайті"))
 
 
 @bot.tree.command(name="history", description="Останні події в голосових (вхід, вихід, хто кого викинув…)")
@@ -2446,6 +2517,7 @@ HELP_STATS = (
     "стріми, що з людиною робили модератори і що робила вона\n"
     "`/top` — хто найбільше сидить\n"
     "`/online` — хто зараз у голосових і з якого часу\n"
+    "`/forecast` — 🔮 о котрій сьогодні найімовірніше будуть люди\n"
     "`/history [@людина] [кількість]` — останні події\n"
     "`/activity [@людина]` — графік: у які години й дні тижня найактивніше\n"
     "`/moderation` — хто кого викидав, перекидав, глушив\n"
