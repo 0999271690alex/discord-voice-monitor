@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime as dt
 import hashlib
 import html
@@ -35,7 +36,16 @@ core.db.c = sqlite3.connect(core.DB_PATH, isolation_level=None, check_same_threa
 core.db.c.row_factory = sqlite3.Row
 
 API = "https://discord.com/api/v10"
-CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "1578762023351881952")
+def _client_id_from_token() -> str:
+    """Перша частина токена бота — це base64 його ID, а він збігається з Client ID застосунку."""
+    try:
+        part = (core.TOKEN or "").split(".")[0]
+        return base64.b64decode(part + "=" * (-len(part) % 4)).decode()
+    except Exception:
+        return ""
+
+
+CLIENT_ID = os.getenv("DISCORD_CLIENT_ID") or _client_id_from_token()
 CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
 WEB_URL = os.getenv("WEB_URL", "http://localhost:8080").rstrip("/")
 REDIRECT_URI = WEB_URL + "/callback"
