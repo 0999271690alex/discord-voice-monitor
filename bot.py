@@ -8,6 +8,7 @@
 import asyncio
 import datetime as dt
 import io
+import itertools
 import logging
 import os
 import sqlite3
@@ -331,13 +332,26 @@ class MonitorBot(commands.Bot):
             activity=discord.Activity(type=discord.ActivityType.watching, name="голосові канали · /monhelp"),
         )
         self.booted = False
-        self.pending: dict[int, list[str]] = {}            # guild → рядки для лог-каналу
+        self.pending: dict[int, list[tuple[int, int, str]]] = {}  # guild → (час, порядок, рядок) для лог-каналу
+        self.seq = itertools.count()                       # порядок подій, щоб журнал не плутав «вийшов/зайшов»
+        self.boot_ts = 0                                   # коли бот стартував
+        self.boot_last = 0                                 # останній «пульс» перед стартом
+        self.boot_prev: dict[tuple[int, int], int] = {}    # (guild, user) → канал, де людина була до перезапуску
+        self.first_seen: dict[tuple[int, int], int | None] = {}  # (guild, user) → канал на момент першої події після старту
         self.announce: dict[int, list[str]] = {}           # guild → оголошення (досягнення, рекорди)
         self.last_left: dict[tuple[int, int], int] = {}    # (guild, user) → коли вийшов з войсу
         self.audit_seen: dict[int, dict[int, int]] = {}    # guild → {id запису аудиту: врахована к-сть}
         self.audit_lock: dict[int, asyncio.Lock] = {}
 
     async def setup_hook(self) -> None:
+        # Закрити сесії, що лишились відкритими, ще ДО того, як прийдуть перші події з Discord
+        # (раніше це робилось в on_ready, і події перших секунд після старту губились).
+        self.boot_ts = now_ts()
+        self.boot_last = int(db.meta("last_alive") or self.boot_ts)
+        self.boot_prev = {(r["guild_id"], r["user_id"]): r["channel_id"]
+                          for r in db.q("SELECT guild_id, user_id, channel_id FROM sessions WHERE end IS NULL")}
+        db.x("UPDATE sessions SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
+        db.x("UPDATE presence SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
         self.tree.add_command(setup_group)
         self.tree.add_command(roles_group)
         self.tree.add_command(music_group)
@@ -347,6 +361,11 @@ class MonitorBot(commands.Bot):
         heartbeat.start()
         weekly_summary.start()
         progress_loop.start()
+
+
+    async def close(self) -> None:
+        db.set_meta("last_alive", now_ts())  # точний момент вимкнення — щоб знати, що пропущено
+        await super().close()
 
 
 bot = MonitorBot()
@@ -362,7 +381,8 @@ _tasks: set[asyncio.Task] = set()
 
 
 def record(gid: int, ts: int, kind: str, user: int, actor: int | None = None,
-           ch: int | None = None, other: int | None = None, dur: int | None = None) -> None:
+           ch: int | None = None, other: int | None = None, dur: int | None = None,
+           seq: int | None = None, note: str = "") -> None:
     db.x(
         "INSERT INTO events(guild_id, ts, kind, user_id, actor_id, channel_id, other_channel_id, duration)"
         " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
@@ -370,7 +390,8 @@ def record(gid: int, ts: int, kind: str, user: int, actor: int | None = None,
     )
     if kind in QUIET_KINDS:
         return  # лише в базу — щоб журнал не тонув у перемиканнях мікрофона
-    bot.pending.setdefault(gid, []).append(f"-# <t:{ts}:T>\n{describe(kind, user, actor, ch, other, dur)}")
+    bot.pending.setdefault(gid, []).append(
+        (ts, next(bot.seq) if seq is None else seq, f"-# <t:{ts}:T>{note}\n{describe(kind, user, actor, ch, other, dur)}"))
 
 
 # — журнал аудиту: хто це зробив —
@@ -384,7 +405,7 @@ async def seed_audit(guild: discord.Guild) -> None:
                    discord.AuditLogAction.member_update):
         try:
             async for e in guild.audit_logs(limit=25, action=action):
-                seen[e.id] = getattr(e.extra, "count", None) or 1
+                seen.setdefault(e.id, getattr(e.extra, "count", None) or 1)
         except discord.HTTPException as err:
             log.warning("audit seed failed in %s: %s", guild.id, err)
 
@@ -431,22 +452,89 @@ async def find_actor(guild: discord.Guild, action: discord.AuditLogAction, ts: i
     return None
 
 
-async def resolve_leave(member: discord.Member, channel: discord.abc.Connectable, ts: int, dur: int | None):
+async def resolve_leave(member: discord.Member, channel: discord.abc.Connectable, ts: int, dur: int | None, seq: int):
     actor = await find_actor(member.guild, discord.AuditLogAction.member_disconnect, ts)
-    record(member.guild.id, ts, "kick" if actor else "leave", member.id, actor, channel.id, None, dur)
+    record(member.guild.id, ts, "kick" if actor else "leave", member.id, actor, channel.id, None, dur, seq=seq)
 
 
-async def resolve_switch(member: discord.Member, old, new, ts: int):
+async def resolve_switch(member: discord.Member, old, new, ts: int, seq: int):
     actor = await find_actor(member.guild, discord.AuditLogAction.member_move, ts, channel=new.id)
-    record(member.guild.id, ts, "move" if actor else "switch", member.id, actor, new.id, old.id)
+    if actor == member.id:
+        actor = None  # перетягнув сам себе — це звичайний перехід, а не модерація
+    record(member.guild.id, ts, "move" if actor else "switch", member.id, actor, new.id, old.id, seq=seq)
 
 
-async def resolve_server_flag(member: discord.Member, kind: str, change: str, ts: int, ch: int):
+async def resolve_server_flag(member: discord.Member, kind: str, change: str, ts: int, ch: int, seq: int):
     actor = await find_actor(member.guild, discord.AuditLogAction.member_update, ts, target=member.id, change=change)
-    record(member.guild.id, ts, kind, member.id, actor, ch)
+    record(member.guild.id, ts, kind, member.id, actor, ch, seq=seq)
 
 
 # — події —
+
+async def report_downtime(guild: discord.Guild) -> None:
+    """Що сталося, поки бот перезапускався: хто куди перейшов, вийшов чи зайшов, і хто з модераторів це зробив.
+
+    Порівнюємо, де людина була до вимкнення, з тим, де вона опинилась після старту, а дії модераторів
+    беремо з журналу аудиту за час простою.
+    """
+    gid, since, upto = guild.id, bot.boot_last, bot.boot_ts + 1
+    now_in = {m.id: ch.id for ch in [*guild.voice_channels, *guild.stage_channels] for m in ch.members if not m.bot}
+    before_ = {uid: ch for (g, uid), ch in bot.boot_prev.items() if g == gid}
+    after_ = {}
+    for uid in set(before_) | set(now_in):
+        after_[uid] = bot.first_seen[(gid, uid)] if (gid, uid) in bot.first_seen else now_in.get(uid)
+    moved = {uid for uid in after_ if before_.get(uid) and after_[uid] and before_[uid] != after_[uid]}
+    left = [uid for uid in before_ if not after_.get(uid)]
+    joined = [uid for uid in after_ if after_[uid] and not before_.get(uid) and (gid, uid) not in bot.first_seen]
+    if not (moved or left or joined):
+        return
+
+    # дії модераторів за час простою
+    actors: dict[str, list[tuple[int, int, int | None]]] = {"move": [], "kick": []}  # (час, хто, канал)
+    if guild.me.guild_permissions.view_audit_log:
+        await asyncio.sleep(1.5)
+        seen = bot.audit_seen.setdefault(gid, {})
+        for kind, action in (("move", discord.AuditLogAction.member_move),
+                             ("kick", discord.AuditLogAction.member_disconnect)):
+            try:
+                entries = [e async for e in guild.audit_logs(limit=25, action=action)]
+            except discord.HTTPException as err:
+                log.warning("audit fetch failed: %s", err)
+                continue
+            for e in reversed(entries):  # від старіших до новіших
+                created = int(e.created_at.timestamp())
+                if not (since <= created <= upto) or not e.user:
+                    continue
+                count = getattr(e.extra, "count", None) or 1
+                ch = getattr(getattr(e.extra, "channel", None), "id", None)
+                for _ in range(count - seen.get(e.id, 0)):
+                    actors[kind].append((created, e.user.id, ch, e.id))
+
+    note = " · поки бот перезапускався"
+    for uid in sorted(moved):
+        hit = next((a for a in actors["move"] if a[2] == after_[uid]), None)
+        if hit:
+            actors["move"].remove(hit)
+            bot.audit_seen[gid][hit[3]] = bot.audit_seen[gid].get(hit[3], 0) + 1
+        actor = hit[1] if hit and hit[1] != uid else None
+        record(gid, hit[0] if hit else upto, "move" if actor else "switch", uid, actor,
+               after_[uid], before_[uid], note=note)
+    if actors["kick"] and len(actors["kick"]) != len(left):
+        # Discord не каже, кого саме викинули, а вийшло більше/менше людей — не вгадуємо
+        for created, actor, _, eid in actors["kick"]:
+            bot.audit_seen[gid][eid] = bot.audit_seen[gid].get(eid, 0) + 1
+            bot.pending.setdefault(gid, []).append((created, next(bot.seq),
+                f"-# <t:{created}:T>{note}\n👢 <@{actor}> **викидає** когось із войсу"))
+        actors["kick"] = []
+    for uid in left:
+        hit = actors["kick"].pop(0) if actors["kick"] else None
+        if hit:
+            bot.audit_seen[gid][hit[3]] = bot.audit_seen[gid].get(hit[3], 0) + 1
+        record(gid, hit[0] if hit else upto, "kick" if hit else "leave", uid, hit[1] if hit else None,
+               before_[uid], note=note)
+    for uid in joined:
+        record(gid, upto, "join", uid, None, after_[uid], note=note)
+
 
 def reconcile(guild: discord.Guild) -> None:
     """Звірити відкриті сесії з тим, хто реально сидить у голосових (після старту / реконекту)."""
@@ -467,13 +555,14 @@ def reconcile(guild: discord.Guild) -> None:
 
 @bot.event
 async def on_ready():
-    if not bot.booted:
-        bot.booted = True
-        last = int(db.meta("last_alive") or now_ts())
-        # сесії, що лишились відкритими після падіння/вимкнення, закриваємо часом останнього «пульсу»
-        db.x("UPDATE sessions SET end = MAX(start, ?) WHERE end IS NULL", (last,))
-        db.x("UPDATE presence SET end = MAX(start, ?) WHERE end IS NULL", (last,))
+    first = not bot.booted
+    bot.booted = True
     for g in bot.guilds:
+        if first:
+            try:
+                await report_downtime(g)
+            except Exception:  # noqa: BLE001 — це лише доповнення журналу
+                log.exception("downtime report failed in %s", g.id)
         reconcile(g)
         reconcile_presence(g)
         await seed_audit(g)
@@ -515,6 +604,8 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
             spawn(find_actor(g, action, ts, channel=after.channel.id if after.channel else None))
         return
     key = (g.id, member.id)
+    seq = next(bot.seq)
+    bot.first_seen.setdefault(key, before.channel.id if before.channel else None)
 
     if before.channel != after.channel:
         dur = tracker.stop(key, ts) if before.channel else None
@@ -523,9 +614,9 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
         if before.channel is None:
             record(g.id, ts, "join", member.id, None, after.channel.id)
         elif after.channel is None:
-            spawn(resolve_leave(member, before.channel, ts, dur))
+            spawn(resolve_leave(member, before.channel, ts, dur, seq))
         else:
-            spawn(resolve_switch(member, before.channel, after.channel, ts))
+            spawn(resolve_switch(member, before.channel, after.channel, ts, seq))
         try:
             after_voice_change(g, member.id, before.channel, after.channel, dur, ts)
         except Exception:  # noqa: BLE001 — досягнення не мають ламати журнал
@@ -541,9 +632,9 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
     elif before.self_mute != after.self_mute:
         record(g.id, ts, "self_mute" if after.self_mute else "self_unmute", member.id, ch=ch)
     if before.mute != after.mute:
-        spawn(resolve_server_flag(member, "server_mute" if after.mute else "server_unmute", "mute", ts, ch))
+        spawn(resolve_server_flag(member, "server_mute" if after.mute else "server_unmute", "mute", ts, ch, seq))
     if before.deaf != after.deaf:
-        spawn(resolve_server_flag(member, "server_deaf" if after.deaf else "server_undeaf", "deaf", ts, ch))
+        spawn(resolve_server_flag(member, "server_deaf" if after.deaf else "server_undeaf", "deaf", ts, ch, seq))
     if before.self_stream != after.self_stream:
         record(g.id, ts, "stream_on" if after.self_stream else "stream_off", member.id, ch=ch)
     if before.self_video != after.self_video:
@@ -562,7 +653,7 @@ async def flush_logs():
             for i in range(0, len(lines), 10):
                 await _send(channel, "\n".join(lines[i:i + 10]))
     for gid in list(bot.pending):
-        lines = bot.pending.pop(gid)
+        lines = [text for _, _, text in sorted(bot.pending.pop(gid))]
         s = db.settings(gid)
         channel = bot.get_channel(s["log_channel"]) if s and s["log_channel"] else None
         if not channel:
