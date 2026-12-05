@@ -70,6 +70,7 @@ Replies are visible only to whoever ran the command.
 | `/setup log-channel [#channel]` | where to write the log; without a channel the bot creates a private `#voice-logs` |
 | `/setup role-add @role` / `role-remove` | who can see stats (admins always can) |
 | `/setup summary-channel #channel` | channel for the weekly summary and leaderboard |
+| `/setup achievements-channel [#channel]` | separate channel for achievements and records (creates #досягнення if omitted) |
 | `/setup show` | current settings and bot permissions |
 | `/roles enable` / `refresh` | turn on weekly roles / recalculate now |
 

@@ -179,7 +179,8 @@ class DB:
         # міграції для баз, створених старішою версією
         for table, col in (("sessions", "best_talk INTEGER DEFAULT 0"),
                            ("settings", "roles_enabled INTEGER DEFAULT 0"),
-                           ("settings", "last_roles INTEGER DEFAULT 0")):
+                           ("settings", "last_roles INTEGER DEFAULT 0"),
+                           ("settings", "ach_channel INTEGER")):
             try:
                 self.c.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
             except sqlite3.OperationalError:
@@ -684,7 +685,7 @@ async def flush_logs():
     for gid in list(bot.announce):  # досягнення й рекорди — у публічний канал
         lines = bot.announce.pop(gid)
         guild = bot.get_guild(gid)
-        channel = announce_channel(guild) if guild else None
+        channel = ach_channel(guild) if guild else None
         if channel:
             for i in range(0, len(lines), 10):
                 await _send(channel, "\n".join(lines[i:i + 10]))
@@ -1516,6 +1517,30 @@ async def setup_summary(inter: discord.Interaction, channel: discord.TextChannel
         f"✅ Підсумок, ролі тижня й досягнення — у {channel.mention}.", ephemeral=True)
 
 
+@setup_group.command(name="achievements-channel",
+                     description="Окремий канал для досягнень і рекордів. Без каналу — створю #досягнення")
+@app_commands.describe(channel="Готовий канал (якщо не вказати — бот створить публічний #досягнення)")
+@app_commands.check(_need_manage)
+async def setup_achievements(inter: discord.Interaction, channel: discord.TextChannel | None = None):
+    g = inter.guild
+    if channel is None:
+        if not g.me.guild_permissions.manage_channels:
+            return await inter.response.send_message(
+                "Мені бракує права «Керувати каналами». Створи канал сам і вкажи його в цій команді.", ephemeral=True)
+        overwrites = {  # читати можуть усі, писати — лише бот
+            g.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False,
+                                                        add_reactions=True, read_message_history=True),
+            g.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True),
+        }
+        summary = announce_channel(g)
+        channel = await g.create_text_channel(
+            "досягнення", overwrites=overwrites, category=getattr(summary, "category", None),
+            topic="Досягнення й рекорди сервера (бот-монітор)", reason=f"/setup achievements-channel від {inter.user}",
+        )
+    db.set_setting(g.id, "ach_channel", channel.id)
+    await inter.response.send_message(f"✅ Досягнення й рекорди тепер пишу в {channel.mention}.", ephemeral=True)
+
+
 @setup_group.command(name="role-add", description="Дати ролі доступ до статистики й журналу")
 @app_commands.check(_need_manage)
 async def setup_role_add(inter: discord.Interaction, role: discord.Role):
@@ -1559,6 +1584,8 @@ async def setup_show(inter: discord.Interaction):
     e.add_field(name="Журнал", value=f"<#{s['log_channel']}>" if s and s["log_channel"] else "не задано")
     e.add_field(name="Тижневий підсумок",
                 value=f"<#{(s['summary_channel'] or s['log_channel'])}>" if s and (s["summary_channel"] or s["log_channel"]) else "не задано")
+    e.add_field(name="Досягнення й рекорди",
+                value=f"<#{s['ach_channel']}>" if s and s["ach_channel"] else "як підсумок (`/setup achievements-channel`)")
     e.add_field(name="Доступ", inline=False,
                 value="адміни і «Керувати сервером»" + ("" if not roles else " + " + " ".join(f"<@&{r}>" for r in roles)))
     e.add_field(name="Права бота", inline=False, value=(
@@ -1946,6 +1973,16 @@ def announce_channel(guild: discord.Guild):
     if not s:
         return None
     return bot.get_channel(s["summary_channel"] or s["log_channel"] or 0)
+
+
+def ach_channel(guild: discord.Guild):
+    """Куди писати досягнення й рекорди: свій канал, якщо задано, інакше — канал підсумку."""
+    s = db.settings(guild.id)
+    if s and s["ach_channel"]:
+        ch = bot.get_channel(s["ach_channel"])
+        if ch:
+            return ch
+    return announce_channel(guild)
 
 
 async def rotate_and_announce(guild: discord.Guild, manual: bool) -> tuple[list, list[str]]:
@@ -3301,6 +3338,7 @@ HELP_SETUP = (
     "`/setup role-add @роль` — дати ролі доступ до статистики (і бот відкриє їй журнал)\n"
     "`/setup role-remove @роль` — забрати доступ\n"
     "`/setup summary-channel [#канал]` — публічний канал для підсумку, ролей і досягнень; без каналу бот створить **#статистика**\n"
+    "`/setup achievements-channel [#канал]` — досягнення й рекорди окремо; без каналу бот створить **#досягнення**\n"
     "`/setup show` — поточні налаштування й чи вистачає ботові прав"
 )
 HELP_ROLES = (
