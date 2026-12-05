@@ -1594,72 +1594,6 @@ class Week:
     longest: int = 0        # найдовша сесія у вікні
     tracks: int = 0         # скільки треків увімкнув у музичному боті
     silent: float = 0.0     # с у муті, поки в каналі був ще хтось
-    watched: float = 0.0    # с у каналі, поки там стрімив хтось інший
-
-
-# ─── Стріми: хто стрімив і хто був поруч ────────────────────────────────────
-# Discord не каже ботам, хто саме відкрив стрім, тому «глядач» — це той, хто сидів у тому ж каналі під час стріму.
-
-STREAMER_AUDIENCE = 4      # «Стрімер»: стільки людей одночасно в каналі під час твого стріму (крім тебе)
-STREAMER_HOLD = 120        # … і хоча б стільки секунд підряд
-
-
-def stream_spans(gid: int, since: int, now: int, uid: int | None = None) -> list[tuple[int, int, int, int]]:
-    """(стрімер, канал, початок, кінець) — з подій stream_on/stream_off, обрізано кінцем сесії."""
-    sql = ("SELECT user_id, channel_id, ts FROM events WHERE guild_id=? AND kind='stream_on' AND ts<=?"
-           + (" AND user_id=?" if uid else "") + " ORDER BY ts")
-    out = []
-    for e in db.q(sql, (gid, now, uid) if uid else (gid, now)):
-        off = db.q("SELECT MIN(ts) t FROM events WHERE guild_id=? AND user_id=? AND kind IN ('stream_off', 'stream_on')"
-                   " AND ts>?", (gid, e["user_id"], e["ts"]))[0]["t"]
-        ses = db.q("SELECT MIN(COALESCE(end, ?)) e FROM sessions WHERE guild_id=? AND user_id=? AND channel_id=?"
-                   " AND start<=? AND COALESCE(end, ?)>=?", (now, gid, e["user_id"], e["channel_id"], e["ts"], now, e["ts"]))
-        end = min(x for x in (off, ses[0]["e"] if ses else None, now) if x is not None)
-        if end > max(e["ts"], since):
-            out.append((e["user_id"], e["channel_id"], max(e["ts"], since), end))
-    return out
-
-
-def stream_audience_best(gid: int, uid: int, now: int, need: int) -> int:
-    """Найдовший відрізок (с) свого стріму, коли в каналі було щонайменше need інших людей."""
-    best = 0
-    for _, ch, s0, e0 in stream_spans(gid, 0, now, uid):
-        others = db.q("SELECT MAX(start, ?) s, MIN(COALESCE(end, ?), ?) e FROM sessions"
-                      " WHERE guild_id=? AND channel_id=? AND user_id!=? AND start < ? AND COALESCE(end, ?) > ?",
-                      (s0, now, e0, gid, ch, uid, e0, now, s0))
-        if len(others) < need:
-            continue
-        n, since = 0, None
-        for t, d in sorted([(o["s"], 1) for o in others] + [(o["e"], -1) for o in others], key=lambda x: (x[0], x[1])):
-            n += d
-            if n >= need and since is None:
-                since = t
-            elif n < need and since is not None:
-                best, since = max(best, t - since), None
-        if since is not None:
-            best = max(best, e0 - since)
-    return best
-
-
-def watched_streams(gid: int, since: int, now: int) -> dict[int, float]:
-    """Глядач → скільки секунд сидів у каналі, поки там стрімив хтось інший (кілька стрімів одночасно не множаться)."""
-    per: dict[int, list] = {}
-    for streamer, ch, s0, e0 in stream_spans(gid, since, now):
-        for r in db.q("SELECT user_id, MAX(start, ?) s, MIN(COALESCE(end, ?), ?) e FROM sessions"
-                      " WHERE guild_id=? AND channel_id=? AND user_id!=? AND start < ? AND COALESCE(end, ?) > ?",
-                      (s0, now, e0, gid, ch, streamer, e0, now, s0)):
-            per.setdefault(r["user_id"], []).append((r["s"], r["e"]))
-    out = {}
-    for u, iv in per.items():
-        total, cs, ce = 0, 0, None
-        for x, y in sorted(iv):
-            if ce is None or x > ce:
-                total += (ce - cs) if ce is not None else 0
-                cs, ce = x, y
-            else:
-                ce = max(ce, y)
-        out[u] = total + ((ce - cs) if ce is not None else 0)
-    return out
 
 
 def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[int, Week]:
@@ -1746,9 +1680,6 @@ def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[i
             if ce is not None:
                 covered += ce - cs
             out[a["user_id"]].silent += a["muted"] * covered / max(a["end"] - a["start"], 1)
-    for uid, t in watched_streams(guild.id, since, now).items():
-        if uid in out:
-            out[uid].watched += t
     return out
 
 
@@ -1797,9 +1728,6 @@ ROLE_DEFS = [
     RoleDef("monitor", "📺 Общий монітор", 0x3498DB, "найбільше часу стріму (від 30 хв)",
             "Стрімить більше, ніж Netflix. Глядачі не заплатили, але дивляться.",
             lambda w: w.stream, 1800, lambda v, w: f"{fmt_dur(v)} стріму"),
-    RoleDef("fan", "🍿 Прєданий фан", 0xFF6B81, "найдовше дивився чужі стріми (від 30 хв)",
-            "Чужий стрім — його серіал. Донатить лайками, сидить до титрів.",
-            lambda w: w.watched, 1800, lambda v, w: f"{fmt_dur(v)} на чужих стрімах"),
     RoleDef("squirrel", "🐿️ Білка на енергетиках", 0xD35400, "найчастіше переходить між каналами (від 10 разів)",
             "Канал 1 → Канал 2 → Канал 1 → AFK → Канал 3. Шукає себе.",
             lambda w: w.switches, 10, lambda v, w: plural(v, "перехід", "переходи", "переходів")),
@@ -2143,8 +2071,6 @@ ACHIEVEMENTS = [
     Ach("tourist", "🧭 Турист", "посидіти в 10 різних голосових каналах", lambda p: p["channels"] >= 10),
     Ach("soul", "🤝 Душа сервера", "посидіти хоча б 5 хв у каналі, де одночасно 6+ людей (ти і ще 5)", lambda p: p["crowd"] >= 300),
     Ach("tv", "📺 Свій телеканал", "10 годин стріму загалом", lambda p: p["stream"] >= 10 * HOUR),
-    Ach("streamer", "🎥 Стрімер", "стрімити, коли в каналі одночасно 4+ глядачі (хоча б 2 хв)",
-        lambda p: p["audience"] >= STREAMER_HOLD),
     Ach("clicker", "🎛️ Клацач", "вимкнути мікрофон 100 разів", lambda p: p["mutes"] >= 100),
     Ach("kicked", "👢 Літаюча тапка", "бути викинутим з войсу 10 разів", lambda p: p["kicked"] >= 10),
     Ach("sheriff", "🩴 Шериф", "25 дій модерації: викинути, перекинути, заглушити", lambda p: p["did_mod"] >= 25),
@@ -2158,7 +2084,7 @@ ACHIEVEMENTS = [
 ]
 for _key, _tier in {
     "h100": "silver", "silence": "silver", "night10": "silver", "streak7": "silver", "tv": "silver",
-    "kicked": "silver", "sheriff": "silver", "party": "silver", "dawn": "silver", "streamer": "silver",
+    "kicked": "silver", "sheriff": "silver", "party": "silver", "dawn": "silver",
     "h1000": "gold", "streak30": "gold", "marathon": "gold", "t444": "gold",
 }.items():
     next(a for a in ACHIEVEMENTS if a.key == _key).tier = _tier
@@ -2242,7 +2168,6 @@ def user_profile(gid: int, uid: int, now: int) -> dict:
         "kicked": cnt("SELECT COUNT(*) FROM events WHERE guild_id=? AND user_id=? AND kind='kick'"),
         "did_mod": cnt(f"SELECT COUNT(*) FROM events WHERE guild_id=? AND actor_id=? AND kind IN ({mod})", *MOD_KINDS),
         "crowd": crowd_best(gid, uid, now, SOUL_CROWD),
-        "audience": stream_audience_best(gid, uid, now, STREAMER_AUDIENCE),
     }
 
 
@@ -3277,7 +3202,7 @@ HELP_SETUP = (
 )
 HELP_ROLES = (
     "### 🎭 Ролі тижня\n"
-    f"{SUMMARY_EVERY.capitalize()} бот дивиться на останні 7 днів і роздає 16 ролей лідерам: 🛋️ Диван Войсович, 🍿 Прєданий фан, "
+    f"{SUMMARY_EVERY.capitalize()} бот дивиться на останні 7 днів і роздає 15 ролей лідерам: 🛋️ Диван Войсович, "
     "🦇 Вампір без пульсу, 🐓 Пєтушок, 🥔 Мовчазна картопля, 🩴 Тапок правосуддя та інші. "
     "Одна роль — одна людина, але в людини може бути кілька ролей.\n"
     "`/roles list` — хто що носить і за що · `/roles optout` — не брати участь\n"
