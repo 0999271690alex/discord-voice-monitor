@@ -2722,12 +2722,17 @@ async def wot_link(inter: discord.Interaction, nick: str, user: discord.Member |
             return await inter.followup.send(f"⚠️ Wargaming не відповів: {e}", ephemeral=True)
     if not found:
         return await inter.followup.send(f"Не знайшов гравця **{discord.utils.escape_markdown(nick)}** на сервері "
-                                         f"{wot.REGION.upper()}. Перевір нік (точно, з регістром не страшно).",
+                                         f"{wot.REGION.upper()}. Перевір нік (великі й малі літери не важливі).",
                                          ephemeral=True)
-    s = wot_period(inter.guild_id, user.id, 0, now_ts())
+    own = _snap_at(found[0], now_ts())
+    links = wot_links_of(inter.guild_id, user.id)
+    s = wot_period(inter.guild_id, user.id, 0, now_ts()) if len(links) > 1 else None
+    others = ", ".join(discord.utils.escape_markdown(r["nickname"]) for r in links if r["account_id"] != found[0])
     await inter.followup.send(
-        f"✅ {user.mention} ↔ 🪖 **{discord.utils.escape_markdown(found[1])}** ({wot.profile_url(*found)})\n"
-        + (f"За весь час: {wot_line(s['all'])}\n" if s else "")
+        f"✅ {user.mention} ↔ 🪖 **{discord.utils.escape_markdown(found[1])}** (<{wot.profile_url(*found)}>)\n"
+        + (f"Цей акаунт за весь час: {wot_line(dict(own))}\n" if own else "")
+        + (f"У {user.mention} тепер {plural(len(links), 'акаунт', 'акаунти', 'акаунтів')} (ще {others}) — у статистиці вони сумуються: "
+           f"{wot_line(s['all'])}\n-# Не той власник? `/wot unlink` і `/wot link нік @людина`.\n" if s else "")
         + "-# Статистика за тиждень рахується від цього моменту: бот запам'ятовує бої раз на 20 хв.",
         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
@@ -2793,6 +2798,10 @@ async def wot_stats(inter: discord.Interaction, user: discord.Member | None = No
     e.add_field(name="За весь час", inline=False, value=wot_line(a)
                 + (f"\nВиживання {a['survived'] * 100 / a['battles']:.1f}% · особистий рейтинг **{s['rating']}**"
                    if a["battles"] else ""))
+    if len(links) > 1:
+        snaps = [(r["nickname"], _snap_at(r["account_id"], now)) for r in links]
+        e.add_field(name="По акаунтах (за весь час)", inline=False, value="\n".join(
+            f"**{discord.utils.escape_markdown(n)}**: {wot_line(dict(sn))}" for n, sn in snaps if sn))
     tanks_ = wot_tanks_period(inter.guild_id, user.id, s)[:5]
     if tanks_:
         e.add_field(name="Улюблені танки " + ("за період" if period else "за весь час"), inline=False,
