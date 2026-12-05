@@ -31,6 +31,7 @@ import sqlite3
 import bot as core  # та сама статистика, що й у Discord (бот при імпорті не запускається)
 import fun
 import steam
+import wot
 
 # Своє з'єднання з базою, яким можна користуватись з будь-якого потоку (сайт лише читає).
 core.db.c = sqlite3.connect(core.DB_PATH, isolation_level=None, check_same_thread=False)
@@ -95,7 +96,7 @@ def asset(name: str) -> str:
     return f"/static/{name}?v={ASSETS[name][2]}"
 
 
-CSP = ("default-src 'self'; img-src 'self' https://cdn.discordapp.com https://*.steamstatic.com data:; script-src 'self'; "
+CSP = ("default-src 'self'; img-src 'self' https://cdn.discordapp.com https://*.steamstatic.com https://*.wgcdn.co data:; script-src 'self'; "
        "style-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'; object-src 'none'")
 
@@ -225,7 +226,7 @@ esc = html.escape
 CUR = ' aria-current="page"'
 NUM = ' class="num"'
 
-NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/graph", "Хто з ким"), ("/games", "Ігри"), ("/history", "Історія"),
+NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/graph", "Хто з ким"), ("/games", "Ігри"), ("/tanks", "Танки"), ("/history", "Історія"),
        ("/moderation", "Модерація"), ("/music", "Музика"), ("/records", "Рекорди")]
 
 
@@ -753,12 +754,13 @@ def now_playing(gid: int, now: int, uid: int | None = None) -> list:
 
 
 def steam_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
-    link = core.steam_link_row(gid, uid)
-    if not link:
+    links = core.steam_links_of(gid, uid)
+    if not links:
         return ""
     live = now_playing(gid, now, uid)
-    head_ = (f'<a href="{esc(steam.profile_url(link["steam_id"]))}" rel="noopener noreferrer">'
-             f'{esc(link["persona"] or "профіль Steam")}</a>')
+    head_ = ", ".join(f'<a href="{esc(steam.profile_url(a["steam_id"]))}" rel="noopener noreferrer">'
+                      f'{esc(a["persona"] or "профіль Steam")}</a>' for a in links)
+    link = {"public": any(a["public"] for a in links)}
     parts = []
     if live:
         r = live[0]
@@ -768,8 +770,7 @@ def steam_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
     peak = period[0][1][1] if period else 1
     rows_p = [f'<tr><td>{game_cell(a, n)}</td><td>{bar(t, peak)}</td><td class="num">{esc(core.fmt_dur(t))}</td></tr>'
               for a, (n, t) in period]
-    lib = core.db.q("SELECT appid, name, forever, two_weeks FROM steam_library WHERE guild_id=? AND user_id=?"
-                    " ORDER BY forever DESC", (gid, uid))
+    lib = core.steam_library_of(gid, uid)
     total = sum(r["forever"] for r in lib) * 60
     rows_l = [f'<tr><td>{game_cell(r["appid"], r["name"])}</td><td class="num">{esc(core.fmt_dur(r["forever"] * 60))}</td>'
               f'<td class="num muted">{esc(core.fmt_dur(r["two_weeks"] * 60)) if r["two_weeks"] else "—"}</td></tr>'
@@ -842,12 +843,132 @@ def games_html(gid: int, p: int) -> str:
                    f'<section class="card" aria-labelledby="gd-h"><h2 id="gd-h">🤝 Грали разом</h2>'
                    f'{table("Хто з ким грав в одну гру одночасно", ["Хто", "З ким", "Гра", "#Разом"], drs) if drs else empty("Поки кожен грає сам", "🧍")}'
                    f'</section></div>')
-    linked = "".join(f'<li class="chip">{avatar_img(r["user_id"], 22)}{esc(dirs.name(r["user_id"]))}'
-                     f'{"" if r["public"] else " · 🔒 закритий профіль"}</li>' for r in links)
+    by_user: dict[int, list] = {}
+    for r in links:
+        by_user.setdefault(r["user_id"], []).append(r)
+    linked = "".join(f'<li class="chip">{avatar_img(u, 22)}{esc(dirs.name(u))}'
+                     f'{" · " + str(len(accs)) + " акаунти" if len(accs) > 1 else ""}'
+                     f'{"" if all(a["public"] for a in accs) else " · 🔒 закритий профіль"}</li>'
+                     for u, accs in by_user.items())
     out.append(f'<div class="stack"></div><section class="card" aria-labelledby="gk-h"><h2 id="gk-h">🔗 Прив\'язані акаунти'
                f'<span class="hint">{len(links)}</span></h2><ul class="chips" role="list">{linked}</ul>'
                f'<p class="muted small">Прив\'язати: <code>/steam link посилання</code>; адмін — <code>/steam link посилання @людина</code>. '
                f'У профілі Steam «Інформація про ігри» має бути відкрита.</p></section>')
+    return "".join(out)
+
+
+# ─── World of Tanks ──────────────────────────────────────────────────────────
+
+def tank_cell(tank_id: int) -> str:
+    v = core.vehicle(tank_id)
+    icon = v["icon"] if v and str(v.get("icon") or "").startswith("https://") else ""
+    img = (f'<img class="tank" src="{esc(icon)}" alt="" width="60" height="36" loading="lazy" decoding="async">'
+           if icon else '<span class="tank tank-none" aria-hidden="true">🪖</span>')
+    return f'<span class="game">{img}<span>{esc(wot.tank_label(v, tank_id))}</span></span>'
+
+
+def wot_nums(st: dict) -> tuple[str, str, str, str]:
+    b = st["battles"]
+    if not b:
+        return "0", "—", "—", "—"
+    return (str(b), f"{st['wins'] * 100 / b:.1f}%", f"{st['damage'] / b:.0f}", f"{st['frags'] / b:.2f}")
+
+
+def wot_how() -> str:
+    if not wot.APP_ID:
+        return ("Адмін має вписати <code>WG_APP_ID</code> у <code>.env</code> бота (безкоштовно: "
+                '<a href="https://developers.wargaming.net/applications/" rel="noopener noreferrer">developers.wargaming.net</a> '
+                "→ My Applications → Add application), а потім прив'язати акаунти: <code>/wot link нік @людина</code>.")
+    return ("Прив'яжи акаунт у Discord: <code>/wot link нік</code> (свій) або <code>/wot link нік @людина</code> "
+            "(адмін — за інших). Можна кілька акаунтів на людину.")
+
+
+def wot_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
+    links = core.wot_links_of(gid, uid)
+    if not links:
+        return ""
+    names = ", ".join(f'<a href="{esc(wot.profile_url(a["account_id"], a["nickname"], a["region"]))}" '
+                      f'rel="noopener noreferrer">{esc(a["nickname"])}</a>' for a in links)
+    st = core.wot_period(gid, uid, since, now)
+    if not st:
+        body = empty("Бот ще не отримав статистику — зачекай кілька хвилин після прив'язки", "⏳")
+    else:
+        bp, wr, dmg, fr = wot_nums(st["p"])
+        ba, wra, dmga, fra = wot_nums(st["all"])
+        kp = (kpi(f"Боїв {PERIOD_IN[p]}", bp, f"усього {ba}") + kpi("Перемог", wr, f"за весь час {wra}")
+              + kpi("Шкода за бій", dmg, f"за весь час {dmga}") + kpi("Фрагів за бій", fr, f"за весь час {fra}"))
+        tanks = core.wot_tanks_period(gid, uid, st)[:8]
+        tpeak = tanks[0][1] if tanks else 1
+        trs = [f'<tr><td>{tank_cell(t)}</td><td>{bar(b, tpeak)}</td><td class="num">{b}</td>'
+               f'<td class="num">{w * 100 / b:.0f}%</td></tr>' for t, b, w in tanks]
+        note = []
+        if st["partial"] and since:
+            note.append("рахується від прив'язки акаунта")
+        if st["rating"]:
+            note.append(f"особистий рейтинг {st['rating']}")
+        if st["last_battle"]:
+            note.append(f"останній бій {when(st['last_battle'])}")
+        body = (f'<div class="grid kpis">{kp}</div>'
+                + (f'<h3>Улюблені танки {PERIOD_IN[p]}</h3>' + table("Танки за боями", ["Танк", "", "#Боїв", "#Перемог"], trs)
+                   if trs else empty("За цей період боїв не було", "🪖"))
+                + (f'<p class="muted small">{esc(" · ".join(note))}</p>' if note else ""))
+    return (f'<div class="stack"></div><section class="card" aria-labelledby="wt-h"><h2 id="wt-h">🪖 World of Tanks · {names}</h2>'
+            f'{body}</section>')
+
+
+@app.get("/tanks", response_class=HTMLResponse)
+async def tanks_page(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    return page("Танки", tanks_html(guild_id(), period_arg(request)), user, "/tanks")
+
+
+def tanks_html(gid: int, p: int) -> str:
+    now = core.now_ts()
+    since = core.since_for(p, now)
+    out = [head(f"Танки {PERIOD_IN[p]}", "World of Tanks: хто скільки катав, вінрейт, шкода й улюблені танки",
+                periods(p, "/tanks"))]
+    links = core.db.q("SELECT * FROM wot_links WHERE guild_id=? ORDER BY ts", (gid,))
+    if not wot.APP_ID or not links:
+        return "".join(out) + f'<section class="card center-card"><span class="big" aria-hidden="true">🪖</span><p>{wot_how()}</p></section>'
+    ranking = core.wot_ranking(gid, since, now)
+    if not ranking:
+        out.append(f'<section class="card">{empty("За цей період ніхто не грав (бот рахує бої від прив’язки акаунта)", "🪖")}</section>')
+    else:
+        battles = sum(st["battles"] for _, st in ranking)
+        out.append(joke(f"Разом {core.plural(battles, 'бій', 'бої', 'боїв')} — " + (fun.count_joke(battles, set()) or "так тримати")))
+        peak = ranking[0][1]["battles"]
+        trs = []
+        for i, (u, st) in enumerate(ranking):
+            b, wr, dmg, fr = wot_nums(st)
+            per = core.wot_period(gid, u, since, now)
+            fav = core.wot_tanks_period(gid, u, per) if per else []
+            trs.append(f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{bar(st["battles"], peak)}</td>'
+                       f'<td class="num">{b}</td><td class="num">{wr}</td><td class="num">{dmg}</td><td class="num">{fr}</td>'
+                       f'<td>{tank_cell(fav[0][0]) if fav else "—"}</td></tr>')
+        out.append(f'<section class="card" aria-labelledby="tk-h"><h2 id="tk-h">🏆 Танкісти {PERIOD_IN[p]}</h2>'
+                   + table("Гравці за кількістю боїв", ["Місце", "Хто", "", "#Боїв", "#Перемог", "#Шкода/бій", "#Фраги/бій",
+                                                         "Улюблений танк"], trs) + "</section>")
+        serious = [(u, st) for u, st in ranking if st["battles"] >= 10]
+        if serious:
+            best = [("🎯 Найкращий вінрейт", max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"]),
+                     lambda st: f"{st['wins'] * 100 / st['battles']:.1f}%"),
+                    ("💥 Найбільше шкоди за бій", max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"]),
+                     lambda st: f"{st['damage'] / st['battles']:.0f}"),
+                    ("🔪 Найбільше фрагів за бій", max(serious, key=lambda x: x[1]["frags"] / x[1]["battles"]),
+                     lambda st: f"{st['frags'] / st['battles']:.2f}")]
+            out.append('<div class="stack"></div><div class="grid kpis">'
+                       + "".join(kpi(t, esc(f(st)), who(u)) for t, (u, st), f in best) + "</div>")
+    by_user: dict[int, list] = {}
+    for r in links:
+        by_user.setdefault(r["user_id"], []).append(r["nickname"])
+    chips = "".join(f'<li class="chip">{avatar_img(u, 22)}{esc(dirs.name(u))} · <b>{esc(", ".join(n))}</b></li>'
+                    for u, n in by_user.items())
+    out.append(f'<div class="stack"></div><section class="card" aria-labelledby="tl-h"><h2 id="tl-h">🔗 Прив\'язані акаунти'
+               f'<span class="hint">{len(links)}</span></h2><ul class="chips" role="list">{chips}</ul>'
+               f'<p class="muted small">{wot_how()} Wargaming не показує, хто грає зараз, — бот раз на 20 хв '
+               f'запам\'ятовує лічильники й рахує різницю.</p></section>')
     return "".join(out)
 
 
@@ -912,7 +1033,8 @@ def profile_html(gid: int, uid: int, p: int) -> str:
             f'<div class="chips">{"".join(chips)}</div></div></section>')
     out = [hero, f'<div class="head"><div><p>Статистика {PERIOD_IN[p]}</p></div>{periods(p, f"/u/{uid}")}</div>']
     if not rows:
-        return "".join(out) + f'<div class="card">{empty("За цей час у войсі не зʼявлявся(-лась)")}</div>'
+        return ("".join(out) + f'<div class="card">{empty("За цей час у войсі не зʼявлявся(-лась)")}</div>'
+            + steam_section(gid, uid, since, now, p) + wot_section(gid, uid, since, now, p))
     used: set = set()
     total = sum(core.clip(r, since, now) for r in rows)
     visits = core.count_events(gid, since, ("join",), uid=uid) or len(rows)
@@ -951,6 +1073,7 @@ def profile_html(gid: int, uid: int, p: int) -> str:
                f'{table("Люди за спільним часом", ["Хто", "#Разом"], fr) if fr else empty("Сам(а) по собі", "🧍")}</section></div>')
 
     out.append(steam_section(gid, uid, since, now, p))
+    out.append(wot_section(gid, uid, since, now, p))
 
     achs = "".join(
         f'<li class="ach tier-{a.tier}{"" if a.key in got else " locked"}"><span class="ico" aria-hidden="true">{esc(a.name.split(" ")[0])}</span>'

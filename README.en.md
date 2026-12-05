@@ -22,12 +22,13 @@ stats website that uses Discord login.
 - **Statistics.** Time in voice, visits, average and longest session, favourite channels, streaks,
   charts by day, hour of day and weekday.
 - **Roles of the week.** 15 roles based on stats (from the "voice resident" to the one who silently
-  sits muted while others talk), rotated every Monday.
+  sits muted while others talk), rotated every Sunday.
 - **Achievements and records.** 20 achievements in three tiers (🥉 bronze, 🥈 silver, 🥇 gold), some of them secret; collect them all for 💎 platinum.
-- **Weekly leaderboard.** Top 3 for each of 16 metrics, posted automatically every Monday.
+- **Weekly leaderboard.** Top 3 for each of 16 metrics, posted automatically every Sunday at 20:00.
 - **Funny comparisons.** ~360 time facts, ~85 count facts, ~17,000 phrase variants (`fun.py`).
 - **Fun.** `/vs` — a duel between two people, `/wrapped` — a month or year recap in slides, 💞 pair of the week.
-- **Steam games.** For linked accounts: what someone is playing now, hours this week and all time, who played together; "Games of the week" in the summary and a separate page on the website.
+- **Steam games.** For linked accounts: what someone is playing now, hours this week and all time, who played together; "Games of the week" in the summary and a separate page on the website. One person can have several accounts — time is added up.
+- **World of Tanks.** Link by nickname (several accounts per person): battles, win rate, damage and frags per battle, favourite tanks for the week and all time; "Tanks of the week" in the summary, a Tanks page and a profile block on the website.
 - **Music.** What played most and who queues the most (if a music bot runs alongside).
 - **Website.** Overview, leaderboard, profiles, history, moderation, music, records, an interactive who-sits-with-whom graph, a yearly activity heatmap and a forecast for today; mobile-friendly.
 
@@ -54,6 +55,10 @@ Replies are visible only to whoever ran the command.
 | `/music top`, `/music dj` | music stats |
 | `/steam link profile [@user]` | link a Steam account (your own; admins can link others) |
 | `/steam games [@user]`, `/steam top` | what a person / the server plays, who played together |
+| `/steam unlink [@user] [profile]`, `/steam list` | unlink an account / list linked ones |
+| `/wot link nickname [@user]` | link a World of Tanks account (several allowed) |
+| `/wot stats [@user]`, `/wot top` | battles, win rate, damage, favourite tanks / top tankers |
+| `/wot unlink`, `/wot list` | unlink / list linked ones |
 | `/monhelp` | help |
 
 **Settings** (requires the Manage Server permission):
@@ -108,12 +113,15 @@ systemctl daemon-reload && systemctl enable --now voicemon-web
 |---|---|---|
 | `DISCORD_TOKEN` | — | bot token (required) |
 | `TIMEZONE` | `Europe/Kyiv` | for charts and the weekly summary |
-| `SUMMARY_HOUR` | `10` | hour on Monday to post the summary |
+| `SUMMARY_DAY` | `6` | weekday of the summary: 0 = Monday … 6 = Sunday |
+| `SUMMARY_HOUR` | `20` | hour of that day to post the summary |
 | `LOG_MIC` | `0` | `1` — also log mic on/off to the log channel |
 | `DB_PATH` | `data/voice.db` | SQLite database |
 | `MUSIC_DB` | `/opt/music-bot/data/plays.db` | music bot database (read-only) |
 | `WEB_URL`, `DISCORD_CLIENT_SECRET` | — | for the website |
 | `STEAM_API_KEY` | — | for Steam games ([key](https://steamcommunity.com/dev/apikey)); Steam profiles need public "Game details" |
+| `WG_APP_ID` | — | for World of Tanks ([developers.wargaming.net](https://developers.wargaming.net/applications/) → Add application, type Server) |
+| `WG_REGION` | `eu` | WoT server: `eu`, `na` or `asia` |
 
 ## How it works
 

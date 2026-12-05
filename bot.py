@@ -24,6 +24,7 @@ import httpx
 
 import fun
 import steam
+import wot
 
 log = logging.getLogger("voicemon")
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -48,7 +49,10 @@ _load_env(os.path.join(BASE, ".env"))
 TOKEN = os.getenv("DISCORD_TOKEN")
 DB_PATH = os.getenv("DB_PATH", os.path.join(BASE, "data", "voice.db"))
 TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Kyiv"))
-SUMMARY_HOUR = int(os.getenv("SUMMARY_HOUR", "10"))   # понеділок о цій годині — тижневий підсумок
+SUMMARY_DAY = int(os.getenv("SUMMARY_DAY", "6")) % 7   # 0 — понеділок … 6 — неділя
+SUMMARY_HOUR = int(os.getenv("SUMMARY_HOUR", "20"))   # о цій годині цього дня — тижневий підсумок
+SUMMARY_EVERY = ["щопонеділка", "щовівторка", "щосереди", "щочетверга", "щоп'ятниці", "щосуботи", "щонеділі"][SUMMARY_DAY]
+SUMMARY_WHEN = f"{SUMMARY_EVERY} о {SUMMARY_HOUR}:00"
 LOG_FLUSH = 2                                          # с: події за цей час летять одним повідомленням
 ACCENT = 0x5865F2
 
@@ -205,7 +209,8 @@ class DB:
 
 
 db = DB(DB_PATH)
-db.c.executescript(steam.SCHEMA)
+steam.migrate(db.c)
+db.c.executescript(wot.SCHEMA)
 
 
 # ─── Хто зараз у голосових: відкриті сесії ──────────────────────────────────
@@ -359,6 +364,7 @@ class MonitorBot(commands.Bot):
         db.x("UPDATE games SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
         self.tree.add_command(setup_group)
         self.tree.add_command(steam_group)
+        self.tree.add_command(wot_group)
         self.tree.add_command(roles_group)
         self.tree.add_command(music_group)
         synced = await self.tree.sync()
@@ -368,6 +374,7 @@ class MonitorBot(commands.Bot):
         weekly_summary.start()
         progress_loop.start()
         steam_poll.start()
+        wot_poll.start()
 
 
     async def close(self) -> None:
@@ -708,7 +715,7 @@ async def heartbeat():
 @tasks.loop(minutes=10)
 async def weekly_summary():
     local = dt.datetime.now(TZ)
-    if local.weekday() != 0 or local.hour < SUMMARY_HOUR:
+    if local.weekday() != SUMMARY_DAY or local.hour < SUMMARY_HOUR:
         return
     today = int(local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     for g in bot.guilds:
@@ -977,6 +984,20 @@ def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
             "\n".join(f"{['🥇', '🥈', '🥉'][i]} **{name}** — {fmt_dur(t)}" for i, (_, (name, t)) in enumerate(top_g))
             + (f"\n🕹️ Найбільше грав(-ла) <@{gamer[0]}> — {fmt_dur(gamer[1])}" if gamer else "")
             + f"\n-# {fun.time_joke(sum(t for _, t in games.values()), 'total', used)}"))
+    tankers = wot_ranking(guild.id, since, now)
+    if tankers:
+        u, st = tankers[0]
+        lines = [f"🪖 Найбільше боїв — <@{u}>: {wot_line(st)}"]
+        serious = [(u, s) for u, s in tankers if s["battles"] >= 10]
+        if serious:
+            wr = max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"])
+            dmg = max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"])
+            lines.append(f"🎯 Найкращий вінрейт — <@{wr[0]}>: {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}%")
+            lines.append(f"💥 Найбільше шкоди за бій — <@{dmg[0]}>: {dmg[1]['damage'] / dmg[1]['battles']:.0f}")
+        battles = sum(s["battles"] for _, s in tankers)
+        cj = fun.count_joke(battles, used)
+        lines.append(f"-# Разом {plural(battles, 'бій', 'бої', 'боїв')}" + (f" — {cj}" if cj else ""))
+        e.add_field(name="🪖 Танки " + ("тижня" if days == 7 else "періоду"), inline=False, value="\n".join(lines))
     mods = {k: count_events(guild.id, since, (k,)) for k in MOD_KINDS}
     if any(mods.values()):
         e.add_field(name="Модерація", inline=False, value=(
@@ -1458,7 +1479,7 @@ async def setup_log(inter: discord.Interaction, channel: discord.TextChannel | N
         )
     db.set_setting(g.id, "log_channel", channel.id)
     await inter.response.send_message(
-        f"✅ Журнал пишу в {channel.mention}. Туди ж щопонеділка о {SUMMARY_HOUR}:00 — тижневий підсумок "
+        f"✅ Журнал пишу в {channel.mention}. Туди ж {SUMMARY_WHEN} — тижневий підсумок "
         "(інший канал: `/setup summary-channel`).", ephemeral=True)
 
 
@@ -1898,7 +1919,7 @@ def roles_embed(results: list, manual: bool) -> discord.Embed:
     e.description = "\n".join(lines) or "Цього тижня ніхто не дотягнув до жодної ролі 😴"
     if empty:
         e.add_field(name="Без власника", value=" · ".join(empty)[:1024], inline=False)
-    e.set_footer(text=f"Рахується за останні {ROLE_WINDOW} днів · ротація щопонеділка · /roles list")
+    e.set_footer(text=f"Рахується за останні {ROLE_WINDOW} днів · ротація {SUMMARY_EVERY} · /roles list")
     return e
 
 
@@ -1939,7 +1960,7 @@ async def roles_list(inter: discord.Interaction):
         lines.append(f"**{d.name}** → {holder}\n-# {d.rule}")
     e.add_field(name="Ролі", value="\n".join(lines[:7]), inline=False)
     e.add_field(name="​", value="\n".join(lines[7:]), inline=False)
-    e.set_footer(text=f"Рахується за останні {ROLE_WINDOW} днів · ротація щопонеділка о {SUMMARY_HOUR}:00 · "
+    e.set_footer(text=f"Рахується за останні {ROLE_WINDOW} днів · ротація {SUMMARY_WHEN} · "
                       "не хочеш ролей — /roles optout")
     await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
 
@@ -1966,7 +1987,7 @@ async def roles_enable(inter: discord.Interaction):
     db.set_setting(inter.guild_id, "roles_enabled", 1)
     results, problems = await rotate_and_announce(inter.guild, manual=True)
     text = (f"✅ Ролі увімкнено: створено {len(results)}, роздано {sum(1 for r in results if r[2])}. "
-            f"Далі вони перерозподіляються щопонеділка о {SUMMARY_HOUR}:00.")
+            f"Далі вони перерозподіляються {SUMMARY_WHEN}.")
     if not announce_channel(inter.guild):
         text += "\nℹ️ Щоб ролі оголошувались — `/setup summary-channel`."
     if problems:
@@ -2273,8 +2294,9 @@ MUSIC_PERIODS = [
 
 # ─── Steam ──────────────────────────────────────────────────────────────────
 
-game_open: dict[tuple[int, int], tuple[int, int]] = {}   # (guild, user) → (id рядка в games, appid)
+game_open: dict[tuple[int, int, str], tuple[int, int]] = {}   # (guild, user, steam_id) → (id рядка в games, appid)
 LIBRARY_EVERY = 6 * 3600
+MAX_ACCOUNTS = 5
 
 
 @tasks.loop(seconds=90)
@@ -2293,10 +2315,10 @@ async def steam_poll():
             log.warning("steam summaries failed: %s", e)
             return
         for r in links:
-            key = (r["guild_id"], r["user_id"])
+            key = (r["guild_id"], r["user_id"], r["steam_id"])
             p = info.get(r["steam_id"])
             if p:
-                db.x("UPDATE steam_links SET persona=?, avatar=?, public=? WHERE guild_id=? AND user_id=?",
+                db.x("UPDATE steam_links SET persona=?, avatar=?, public=? WHERE guild_id=? AND user_id=? AND steam_id=?",
                      (p["persona"], p["avatar"], int(p["public"]), *key))
             playing = (p["appid"], p["game"]) if p and p["appid"] and p["game"] else None
             cur = game_open.get(key)
@@ -2305,23 +2327,24 @@ async def steam_poll():
                 game_open.pop(key)
             if playing and key not in game_open:
                 rid = db.x("INSERT INTO games(guild_id, user_id, appid, name, start, end) VALUES(?, ?, ?, ?, ?, NULL)",
-                           (*key, playing[0], playing[1], now))
+                           (r["guild_id"], r["user_id"], playing[0], playing[1], now))
                 game_open[key] = (rid, playing[0])
-        for r in links:   # бібліотека — по одному, рідко
+        for r in links:   # бібліотека — по одному акаунту, рідко
             if now - (r["library_ts"] or 0) < LIBRARY_EVERY:
                 continue
+            key = (r["guild_id"], r["user_id"], r["steam_id"])
             try:
                 games = await steam.library(r["steam_id"], client)
             except (httpx.HTTPError, steam.SteamError) as e:
                 log.warning("steam library failed: %s", e)
                 break
-            db.x("UPDATE steam_links SET library_ts=? WHERE guild_id=? AND user_id=?", (now, r["guild_id"], r["user_id"]))
+            db.x("UPDATE steam_links SET library_ts=? WHERE guild_id=? AND user_id=? AND steam_id=?", (now, *key))
             if games is None:
                 continue
-            db.x("DELETE FROM steam_library WHERE guild_id=? AND user_id=?", (r["guild_id"], r["user_id"]))
-            db.c.executemany("INSERT INTO steam_library VALUES(?, ?, ?, ?, ?, ?)",
-                             [(r["guild_id"], r["user_id"], g["appid"], g["name"], g["forever"], g["two_weeks"])
-                              for g in games])
+            db.x("DELETE FROM steam_library WHERE guild_id=? AND user_id=? AND steam_id=?", key)
+            db.c.executemany("INSERT INTO steam_library(guild_id, user_id, steam_id, appid, name, forever, two_weeks)"
+                             " VALUES(?, ?, ?, ?, ?, ?, ?)",
+                             [(*key, g["appid"], g["name"], g["forever"], g["two_weeks"]) for g in games])
 
 
 @steam_poll.before_loop
@@ -2334,23 +2357,39 @@ NO_KEY = ("🔑 Steam ще не підключений: адмін має впи
           "(безкоштовно: https://steamcommunity.com/dev/apikey) і перезапустити бота.")
 
 
-def steam_link_row(gid: int, uid: int):
-    rows = db.q("SELECT * FROM steam_links WHERE guild_id=? AND user_id=?", (gid, uid))
+def steam_links_of(gid: int, uid: int) -> list[sqlite3.Row]:
+    return db.q("SELECT * FROM steam_links WHERE guild_id=? AND user_id=? ORDER BY ts", (gid, uid))
+
+
+def steam_library_of(gid: int, uid: int) -> list[sqlite3.Row]:
+    """Бібліотека людини з усіх її акаунтів: однакові ігри зведені разом."""
+    return db.q("SELECT appid, MAX(name) name, SUM(forever) forever, SUM(two_weeks) two_weeks, COUNT(*) accounts"
+                " FROM steam_library WHERE guild_id=? AND user_id=? GROUP BY appid ORDER BY forever DESC", (gid, uid))
+
+
+def playing_now(gid: int, uid: int) -> sqlite3.Row | None:
+    rows = db.q("SELECT name, start FROM games WHERE guild_id=? AND user_id=? AND end IS NULL ORDER BY start LIMIT 1",
+                (gid, uid))
     return rows[0] if rows else None
 
 
-@steam_group.command(name="link", description="Прив'язати Steam — свій або (для адмінів) чужий")
+def _can_edit(inter: discord.Interaction, user: discord.abc.User) -> bool:
+    return user.id == inter.user.id or inter.user.guild_permissions.manage_guild
+
+
+@steam_group.command(name="link", description="Додати Steam-акаунт — свій або (для адмінів) чужий; можна кілька")
 @app_commands.describe(profile="Посилання на профіль Steam, SteamID64 або нік з посилання",
                        user="Чий акаунт (за замовчуванням — твій; чужий може прив'язати адмін)")
 async def steam_link(inter: discord.Interaction, profile: str, user: discord.Member | None = None):
     user = user or inter.user
-    if user.id != inter.user.id and not inter.user.guild_permissions.manage_guild:
+    if not _can_edit(inter, user):
         return await inter.response.send_message("🔒 Прив'язати чужий акаунт може лише адмін («Керувати сервером»).",
                                                   ephemeral=True)
     if user.bot:
         return await inter.response.send_message("Ботам Steam не потрібен 🤖", ephemeral=True)
     if not steam.KEY:
         return await inter.response.send_message(NO_KEY, ephemeral=True)
+    have = steam_links_of(inter.guild_id, user.id)
     await inter.response.defer(ephemeral=True)
     async with httpx.AsyncClient() as client:
         try:
@@ -2362,51 +2401,85 @@ async def steam_link(inter: discord.Interaction, profile: str, user: discord.Mem
         return await inter.followup.send(
             "Не знайшов такий профіль. Скинь посилання виду `https://steamcommunity.com/id/нік` "
             "або `https://steamcommunity.com/profiles/7656…`.", ephemeral=True)
+    taken = db.q("SELECT user_id FROM steam_links WHERE guild_id=? AND steam_id=? AND user_id!=?",
+                 (inter.guild_id, sid, user.id))
+    if taken:
+        return await inter.followup.send(f"Цей Steam уже прив'язаний до <@{taken[0]['user_id']}>. "
+                                         "Спершу `/steam unlink` у нього.", ephemeral=True,
+                                         allowed_mentions=discord.AllowedMentions.none())
+    if sid not in {r["steam_id"] for r in have} and len(have) >= MAX_ACCOUNTS:
+        return await inter.followup.send(f"У {user.mention} вже {MAX_ACCOUNTS} акаунтів — це максимум.",
+                                         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
     db.x("INSERT OR REPLACE INTO steam_links(guild_id, user_id, steam_id, linked_by, ts, persona, avatar, public, library_ts)"
          " VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0)",
          (inter.guild_id, user.id, sid, inter.user.id, now_ts(), info["persona"], info["avatar"], int(info["public"])))
+    n = len({r["steam_id"] for r in have} | {sid})
     warn = ("" if info["public"] else
             "\n⚠️ Профіль закритий — Steam не покаже, у що людина грає. Треба: Steam → Профіль → "
             "Редагувати → Приватність → «Інформація про ігри: Відкрита».")
     await inter.followup.send(f"✅ {user.mention} ↔ Steam **{discord.utils.escape_markdown(info['persona'])}**"
-                              f" ({steam.profile_url(sid)}){warn}\n-# Ігри почнуть записуватись протягом 2 хвилин.",
+                              f" ({steam.profile_url(sid)})"
+                              + (f"\nУ {user.mention} тепер {n} Steam-акаунти — час рахується разом." if n > 1 else "")
+                              + f"{warn}\n-# Ігри почнуть записуватись протягом 2 хвилин.",
                               ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
-@steam_group.command(name="unlink", description="Відв'язати Steam")
-@app_commands.describe(user="Чий акаунт (за замовчуванням — твій)")
-async def steam_unlink(inter: discord.Interaction, user: discord.Member | None = None):
+@steam_group.command(name="unlink", description="Відв'язати Steam: один акаунт або всі")
+@app_commands.describe(user="Чий акаунт (за замовчуванням — твій)",
+                       profile="Який саме (посилання / SteamID64 / нік). Без нього — усі акаунти людини")
+async def steam_unlink(inter: discord.Interaction, user: discord.Member | None = None, profile: str | None = None):
     user = user or inter.user
-    if user.id != inter.user.id and not inter.user.guild_permissions.manage_guild:
+    if not _can_edit(inter, user):
         return await inter.response.send_message("🔒 Відв'язати чужий акаунт може лише адмін.", ephemeral=True)
-    db.x("DELETE FROM steam_links WHERE guild_id=? AND user_id=?", (inter.guild_id, user.id))
-    db.x("DELETE FROM steam_library WHERE guild_id=? AND user_id=?", (inter.guild_id, user.id))
-    cur = game_open.pop((inter.guild_id, user.id), None)
-    if cur:
-        db.x("UPDATE games SET end=? WHERE id=?", (now_ts(), cur[0]))
-    await inter.response.send_message(f"✅ Steam відв'язано від {user.mention}. Записані ігри лишаються в статистиці.",
-                                      ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    have = steam_links_of(inter.guild_id, user.id)
+    targets = [r["steam_id"] for r in have]
+    if profile:
+        p = profile.strip().lower()
+        targets = [r["steam_id"] for r in have
+                   if r["steam_id"] in profile or (r["persona"] or "").lower() == p or p.rstrip("/").endswith(r["steam_id"])]
+        if not targets and steam.KEY:
+            try:
+                sid = await steam.resolve(profile)
+            except (httpx.HTTPError, steam.SteamError):
+                sid = None
+            targets = [s for s in [sid] if s in {r["steam_id"] for r in have}]
+    if not targets:
+        return await inter.response.send_message("Такого прив'язаного акаунта немає. Подивись `/steam list`.", ephemeral=True)
+    now = now_ts()
+    for sid in targets:
+        db.x("DELETE FROM steam_links WHERE guild_id=? AND user_id=? AND steam_id=?", (inter.guild_id, user.id, sid))
+        db.x("DELETE FROM steam_library WHERE guild_id=? AND user_id=? AND steam_id=?", (inter.guild_id, user.id, sid))
+        cur = game_open.pop((inter.guild_id, user.id, sid), None)
+        if cur:
+            db.x("UPDATE games SET end=? WHERE id=?", (now, cur[0]))
+    await inter.response.send_message(
+        f"✅ Відв'язано від {user.mention}: {plural(len(targets), 'акаунт', 'акаунти', 'акаунтів')}. "
+        "Записані ігри лишаються в статистиці.", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 @steam_group.command(name="list", description="Хто прив'язав Steam і хто зараз грає")
 @access_check()
 async def steam_list(inter: discord.Interaction):
     rows = db.q("SELECT * FROM steam_links WHERE guild_id=? ORDER BY ts", (inter.guild_id,))
-    e = discord.Embed(color=0x1B2838, title=f"🎮 Steam — прив'язано {len(rows)}")
+    people: dict[int, list] = {}
+    for r in rows:
+        people.setdefault(r["user_id"], []).append(r)
+    e = discord.Embed(color=0x1B2838, title=f"🎮 Steam — {plural(len(people), 'людина', 'людини', 'людей')}, "
+                                            f"{plural(len(rows), 'акаунт', 'акаунти', 'акаунтів')}")
     if not steam.KEY:
         e.description = NO_KEY
     elif not rows:
         e.description = "Поки нікого. `/steam link посилання` — прив'язати свій, адмін може вказати й `@людину`."
     else:
         lines = []
-        for r in rows:
-            g = game_open.get((r["guild_id"], r["user_id"]))
-            now_g = db.q("SELECT name FROM games WHERE id=?", (g[0],))[0]["name"] if g else None
-            lines.append(f"<@{r['user_id']}> — [{discord.utils.escape_markdown(r['persona'] or r['steam_id'])}]"
-                         f"({steam.profile_url(r['steam_id'])})"
-                         + (f" · 🟢 **{now_g}**" if now_g else "")
-                         + ("" if r["public"] else " · ⚠️ закритий профіль"))
+        for uid, accs in people.items():
+            now_g = playing_now(inter.guild_id, uid)
+            acc = ", ".join(f"[{discord.utils.escape_markdown(a['persona'] or a['steam_id'])}]({steam.profile_url(a['steam_id'])})"
+                            + ("" if a["public"] else " ⚠️") for a in accs)
+            lines.append(f"<@{uid}> — {acc}" + (f" · 🟢 **{now_g['name']}**" if now_g else ""))
         e.description = "\n".join(lines)[:4000]
+        if any(not r["public"] for r in rows):
+            e.set_footer(text="⚠️ — профіль закритий: Steam не каже, у що людина грає")
     await inter.response.send_message(embed=e, ephemeral=True, **site("/games", "🎮 Ігри на сайті"))
 
 
@@ -2415,26 +2488,26 @@ async def steam_list(inter: discord.Interaction):
 @access_check()
 async def steam_games(inter: discord.Interaction, user: discord.Member | None = None):
     user = user or inter.user
-    link = steam_link_row(inter.guild_id, user.id)
-    if not link:
+    links = steam_links_of(inter.guild_id, user.id)
+    if not links:
         return await inter.response.send_message(
             f"У {user.mention} не прив'язаний Steam. `/steam link посилання @людина` (адмін) або `/steam link посилання` (сам).",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
     now = now_ts()
     e = discord.Embed(color=0x1B2838, title=f"🎮 {user.display_name} у Steam",
-                      url=steam.profile_url(link["steam_id"]))
-    if link["avatar"]:
-        e.set_thumbnail(url=link["avatar"])
-    g = game_open.get((inter.guild_id, user.id))
+                      url=steam.profile_url(links[0]["steam_id"]))
+    if links[0]["avatar"]:
+        e.set_thumbnail(url=links[0]["avatar"])
+    if len(links) > 1:
+        e.set_footer(text="Акаунти: " + ", ".join(a["persona"] or a["steam_id"] for a in links) + " — час зведено разом")
+    g = playing_now(inter.guild_id, user.id)
     if g:
-        r = db.q("SELECT name, start FROM games WHERE id=?", (g[0],))[0]
-        e.description = f"🟢 Зараз грає в **{r['name']}** з <t:{r['start']}:R>"
+        e.description = f"🟢 Зараз грає в **{g['name']}** з <t:{g['start']}:R>"
     week = sorted(per_game_time(inter.guild_id, now - 7 * DAY, now, user.id).values(), key=lambda x: -x[1])[:5]
     if week:
         e.add_field(name="За тиждень (бот бачив)", inline=False,
                     value="\n".join(f"**{n}** — {fmt_dur(t)}" for n, t in week))
-    lib = db.q("SELECT name, forever, two_weeks FROM steam_library WHERE guild_id=? AND user_id=? ORDER BY forever DESC",
-               (inter.guild_id, user.id))
+    lib = steam_library_of(inter.guild_id, user.id)
     recent = sorted((r for r in lib if r["two_weeks"]), key=lambda r: -r["two_weeks"])[:5]
     if recent:
         e.add_field(name="За 2 тижні (Steam)", inline=False,
@@ -2445,8 +2518,8 @@ async def steam_games(inter: discord.Interaction, user: discord.Member | None = 
                     value="\n".join(f"**{r['name']}** — {fmt_dur(r['forever'] * 60)}" for r in lib[:5])
                     + f"\n-# {fun.time_joke(total, 'total', set())}")
     if not (g or week or lib):
-        e.description = ("Поки нічого не видно. " + ("Бібліотека ще завантажується (до 2 хв)." if link["public"]
-                         else "Профіль закритий — Steam нічого не показує."))
+        e.description = ("Поки нічого не видно. " + ("Бібліотека ще завантажується (до 2 хв)."
+                         if any(a["public"] for a in links) else "Профіль закритий — Steam нічого не показує."))
     await inter.response.send_message(embed=e, ephemeral=True, **site(f"/u/{user.id}", "🎮 Профіль на сайті"))
 
 
@@ -2474,6 +2547,284 @@ async def steam_top(inter: discord.Interaction, period: int = 7):
         e.add_field(name="🤝 Грали разом", inline=False,
                     value="\n".join(f"<@{a}> + <@{b}> — **{g}**, {fmt_dur(t)}" for a, b, g, t in duo))
     await inter.response.send_message(embed=e, ephemeral=True, **site(f"/games?p={period}", "🎮 Ігри на сайті"))
+
+
+# ─── World of Tanks ─────────────────────────────────────────────────────────
+
+WOT_FIELDS = ("battles", "wins", "damage", "frags", "survived", "xp", "spotted")
+NO_WG = ("🔑 Танки ще не підключені: адмін має вписати `WG_APP_ID` у `.env` бота "
+         "(безкоштовно: https://developers.wargaming.net → My Applications → Add application) і перезапустити бота.")
+
+
+async def wot_snapshot(client: httpx.AsyncClient, accs: list[int]) -> None:
+    """Запам'ятати лічильники акаунтів (лише якщо зіграні нові бої) і стан по танках."""
+    now = now_ts()
+    info = await wot.accounts(accs, client)
+    known = {r["tank_id"] for r in db.q("SELECT tank_id FROM wot_vehicles")}
+    for acc, a in info.items():
+        db.x("UPDATE wot_links SET nickname=? WHERE account_id=?", (a["nickname"], acc))
+        last = db.q("SELECT battles FROM wot_snap WHERE account_id=? ORDER BY ts DESC LIMIT 1", (acc,))
+        if last and last[0]["battles"] == a["battles"]:
+            continue
+        db.x("INSERT OR REPLACE INTO wot_snap VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (acc, now, a["battles"], a["wins"], a["damage"], a["frags"], a["survived"], a["xp"], a["spotted"],
+              a["rating"], a["last_battle"]))
+        try:
+            tanks = await wot.tanks(acc, client)
+        except (httpx.HTTPError, wot.WotError) as e:
+            log.warning("wot tanks failed: %s", e)
+            continue
+        prev = {r["tank_id"]: r["battles"] for r in db.q(
+            "SELECT tank_id, battles FROM wot_tank_snap t WHERE account_id=? AND ts="
+            "(SELECT MAX(ts) FROM wot_tank_snap WHERE account_id=t.account_id AND tank_id=t.tank_id)", (acc,))}
+        db.c.executemany("INSERT OR REPLACE INTO wot_tank_snap VALUES(?, ?, ?, ?, ?)",
+                         [(acc, tid, now, b, w) for tid, (b, w) in tanks.items() if prev.get(tid) != b])
+        unknown = [tid for tid in tanks if tid not in known]
+        if unknown:
+            try:
+                for tid, v in (await wot.vehicles(unknown, client)).items():
+                    db.x("INSERT OR REPLACE INTO wot_vehicles VALUES(?, ?, ?, ?, ?)",
+                         (tid, v["name"], v["tier"], v["type"], v["icon"]))
+                    known.add(tid)
+            except (httpx.HTTPError, wot.WotError) as e:
+                log.warning("wot vehicles failed: %s", e)
+
+
+@tasks.loop(minutes=20)
+async def wot_poll():
+    if not wot.APP_ID:
+        return
+    accs = sorted({r["account_id"] for r in db.q("SELECT account_id FROM wot_links")})
+    if not accs:
+        return
+    async with httpx.AsyncClient() as client:
+        try:
+            await wot_snapshot(client, accs)
+        except (httpx.HTTPError, wot.WotError) as e:
+            log.warning("wot poll failed: %s", e)
+
+
+@wot_poll.before_loop
+async def _wot_wait():
+    await bot.wait_until_ready()
+
+
+def wot_links_of(gid: int, uid: int) -> list[sqlite3.Row]:
+    return db.q("SELECT * FROM wot_links WHERE guild_id=? AND user_id=? ORDER BY ts", (gid, uid))
+
+
+def _snap_at(acc: int, ts: int):
+    rows = db.q("SELECT * FROM wot_snap WHERE account_id=? AND ts<=? ORDER BY ts DESC LIMIT 1", (acc, ts))
+    return rows[0] if rows else None
+
+
+def wot_period(gid: int, uid: int, since: int, now: int) -> dict | None:
+    """Бої людини (з усіх її акаунтів) за період і за весь час.
+
+    За період — різниця лічильників; якщо акаунт прив'язали пізніше за початок періоду, рахуємо від прив'язки (partial).
+    """
+    links = wot_links_of(gid, uid)
+    if not links:
+        return None
+    per = dict.fromkeys(WOT_FIELDS, 0)
+    total = dict.fromkeys(WOT_FIELDS, 0)
+    out = {"partial": False, "rating": 0, "last_battle": 0, "bases": {}, "seen": False}
+    for link in links:
+        acc = link["account_id"]
+        cur = _snap_at(acc, now)
+        if not cur:
+            continue
+        out["seen"] = True
+        base = None
+        if since:
+            base = _snap_at(acc, since)
+            if not base:
+                base = db.q("SELECT * FROM wot_snap WHERE account_id=? ORDER BY ts LIMIT 1", (acc,))[0]
+                out["partial"] = True
+        out["bases"][acc] = base["ts"] if base else 0
+        for f in WOT_FIELDS:
+            total[f] += cur[f]
+            per[f] += cur[f] - (base[f] if base else 0)
+        out["rating"] = max(out["rating"], cur["rating"] or 0)
+        out["last_battle"] = max(out["last_battle"], cur["last_battle"] or 0)
+    out["p"], out["all"] = per, total
+    return out if out["seen"] else None
+
+
+def wot_tanks_period(gid: int, uid: int, period: dict) -> list[tuple[int, int, int]]:
+    """(tank_id, боїв, перемог) за період — від найбільшої к-сті боїв."""
+    out: dict[int, list] = {}
+    for acc, base_ts in period["bases"].items():
+        for r in db.q("SELECT tank_id, battles, wins FROM wot_tank_snap t WHERE account_id=? AND ts="
+                      "(SELECT MAX(ts) FROM wot_tank_snap WHERE account_id=t.account_id AND tank_id=t.tank_id)", (acc,)):
+            b0 = db.q("SELECT battles, wins FROM wot_tank_snap WHERE account_id=? AND tank_id=? AND ts<=? "
+                      "ORDER BY ts DESC LIMIT 1", (acc, r["tank_id"], base_ts)) if base_ts else []
+            db_, dw = r["battles"] - (b0[0]["battles"] if b0 else 0), r["wins"] - (b0[0]["wins"] if b0 else 0)
+            if db_ > 0:
+                t = out.setdefault(r["tank_id"], [0, 0])
+                t[0] += db_
+                t[1] += dw
+    return sorted(((k, v[0], v[1]) for k, v in out.items()), key=lambda x: -x[1])
+
+
+def vehicle(tank_id: int) -> dict | None:
+    rows = db.q("SELECT * FROM wot_vehicles WHERE tank_id=?", (tank_id,))
+    return dict(rows[0]) if rows else None
+
+
+def wot_line(s: dict) -> str:
+    b = s["battles"]
+    if not b:
+        return "боїв не було"
+    return (f"**{plural(b, 'бій', 'бої', 'боїв')}** · {s['wins'] * 100 / b:.1f}% перемог · "
+            f"{s['damage'] / b:.0f} шкоди за бій · {s['frags'] / b:.2f} фрагів")
+
+
+def wot_ranking(gid: int, since: int, now: int) -> list[tuple[int, dict]]:
+    out = []
+    for uid in {r["user_id"] for r in db.q("SELECT user_id FROM wot_links WHERE guild_id=?", (gid,))}:
+        s = wot_period(gid, uid, since, now)
+        if s and s["p"]["battles"] > 0:
+            out.append((uid, s["p"]))
+    return sorted(out, key=lambda x: -x[1]["battles"])
+
+
+wot_group = app_commands.Group(name="wot", description="World of Tanks: прив'язка акаунтів і статистика боїв", guild_only=True)
+
+
+@wot_group.command(name="link", description="Прив'язати акаунт World of Tanks — свій або (для адмінів) чужий; можна кілька")
+@app_commands.describe(nick="Нік у грі або посилання на профіль", user="Чий акаунт (за замовчуванням — твій)")
+async def wot_link(inter: discord.Interaction, nick: str, user: discord.Member | None = None):
+    user = user or inter.user
+    if not _can_edit(inter, user):
+        return await inter.response.send_message("🔒 Прив'язати чужий акаунт може лише адмін («Керувати сервером»).",
+                                                  ephemeral=True)
+    if not wot.APP_ID:
+        return await inter.response.send_message(NO_WG, ephemeral=True)
+    have = wot_links_of(inter.guild_id, user.id)
+    await inter.response.defer(ephemeral=True)
+    async with httpx.AsyncClient() as client:
+        try:
+            found = await wot.find(nick, client)
+            if found:
+                taken = db.q("SELECT user_id FROM wot_links WHERE guild_id=? AND account_id=? AND user_id!=?",
+                             (inter.guild_id, found[0], user.id))
+                if taken:
+                    return await inter.followup.send(f"Цей акаунт уже прив'язаний до <@{taken[0]['user_id']}>.",
+                                                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                if found[0] not in {r["account_id"] for r in have} and len(have) >= MAX_ACCOUNTS:
+                    return await inter.followup.send(f"У {user.mention} вже {MAX_ACCOUNTS} акаунтів — це максимум.",
+                                                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                db.x("INSERT OR REPLACE INTO wot_links VALUES(?, ?, ?, ?, ?, ?, ?)",
+                     (inter.guild_id, user.id, found[0], found[1], wot.REGION, inter.user.id, now_ts()))
+                await wot_snapshot(client, [found[0]])   # точка відліку — одразу
+        except (httpx.HTTPError, wot.WotError) as e:
+            return await inter.followup.send(f"⚠️ Wargaming не відповів: {e}", ephemeral=True)
+    if not found:
+        return await inter.followup.send(f"Не знайшов гравця **{discord.utils.escape_markdown(nick)}** на сервері "
+                                         f"{wot.REGION.upper()}. Перевір нік (точно, з регістром не страшно).",
+                                         ephemeral=True)
+    s = wot_period(inter.guild_id, user.id, 0, now_ts())
+    await inter.followup.send(
+        f"✅ {user.mention} ↔ 🪖 **{discord.utils.escape_markdown(found[1])}** ({wot.profile_url(*found)})\n"
+        + (f"За весь час: {wot_line(s['all'])}\n" if s else "")
+        + "-# Статистика за тиждень рахується від цього моменту: бот запам'ятовує бої раз на 20 хв.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@wot_group.command(name="unlink", description="Відв'язати акаунт World of Tanks")
+@app_commands.describe(user="Чий (за замовчуванням — твій)", nick="Який саме; без нього — усі")
+async def wot_unlink(inter: discord.Interaction, user: discord.Member | None = None, nick: str | None = None):
+    user = user or inter.user
+    if not _can_edit(inter, user):
+        return await inter.response.send_message("🔒 Відв'язати чужий акаунт може лише адмін.", ephemeral=True)
+    have = wot_links_of(inter.guild_id, user.id)
+    targets = [r for r in have if not nick or r["nickname"].lower() == nick.strip().lower()]
+    if not targets:
+        return await inter.response.send_message("Такого прив'язаного акаунта немає. Подивись `/wot list`.", ephemeral=True)
+    for r in targets:
+        db.x("DELETE FROM wot_links WHERE guild_id=? AND user_id=? AND account_id=?", (inter.guild_id, user.id, r["account_id"]))
+    await inter.response.send_message(f"✅ Відв'язано: {', '.join(r['nickname'] for r in targets)}.", ephemeral=True)
+
+
+@wot_group.command(name="list", description="Хто прив'язав World of Tanks")
+@access_check()
+async def wot_list(inter: discord.Interaction):
+    rows = db.q("SELECT * FROM wot_links WHERE guild_id=? ORDER BY ts", (inter.guild_id,))
+    e = discord.Embed(color=0x4B5320, title=f"🪖 World of Tanks — {plural(len(rows), 'акаунт', 'акаунти', 'акаунтів')}")
+    if not wot.APP_ID:
+        e.description = NO_WG
+    elif not rows:
+        e.description = "Поки нікого. `/wot link нік` — свій, адмін може вказати й `@людину`."
+    else:
+        now = now_ts()
+        lines = []
+        for r in rows:
+            snap = _snap_at(r["account_id"], now)
+            last = f" · останній бій <t:{snap['last_battle']}:R>" if snap and snap["last_battle"] else ""
+            lines.append(f"<@{r['user_id']}> — [{discord.utils.escape_markdown(r['nickname'])}]"
+                         f"({wot.profile_url(r['account_id'], r['nickname'], r['region'])}){last}")
+        e.description = "\n".join(lines)[:4000]
+    await inter.response.send_message(embed=e, ephemeral=True, **site("/tanks", "🪖 Танки на сайті"))
+
+
+@wot_group.command(name="stats", description="Статистика танкіста: бої, вінрейт, шкода, улюблені танки")
+@app_commands.describe(user="Чия (за замовчуванням — твоя)", period="За який час (за замовчуванням — тиждень)")
+@app_commands.choices(period=PERIODS)
+@access_check()
+async def wot_stats(inter: discord.Interaction, user: discord.Member | None = None, period: int = 7):
+    user = user or inter.user
+    links = wot_links_of(inter.guild_id, user.id)
+    if not links:
+        return await inter.response.send_message(
+            f"У {user.mention} не прив'язаний World of Tanks: `/wot link нік @людина`.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    now = now_ts()
+    s = wot_period(inter.guild_id, user.id, since_for(period, now), now)
+    e = discord.Embed(color=0x4B5320, title=f"🪖 {user.display_name} — {', '.join(r['nickname'] for r in links)}",
+                      url=wot.profile_url(links[0]["account_id"], links[0]["nickname"], links[0]["region"]))
+    if not s:
+        e.description = "Дані ще завантажуються (до 20 хв)."
+        return await inter.response.send_message(embed=e, ephemeral=True)
+    if period:
+        e.add_field(name=f"{PERIOD_NAME.get(period, '').capitalize() or 'За період'}"
+                         + (" (від прив'язки)" if s["partial"] else ""), value=wot_line(s["p"]), inline=False)
+    a = s["all"]
+    e.add_field(name="За весь час", inline=False, value=wot_line(a)
+                + (f"\nВиживання {a['survived'] * 100 / a['battles']:.1f}% · особистий рейтинг **{s['rating']}**"
+                   if a["battles"] else ""))
+    tanks_ = wot_tanks_period(inter.guild_id, user.id, s)[:5]
+    if tanks_:
+        e.add_field(name="Улюблені танки " + ("за період" if period else "за весь час"), inline=False,
+                    value="\n".join(f"**{wot.tank_label(vehicle(t), t)}** — {plural(b, 'бій', 'бої', 'боїв')}, "
+                                    f"{w * 100 / b:.0f}% перемог" for t, b, w in tanks_))
+    if s["last_battle"]:
+        e.set_footer(text="Останній бій")
+        e.timestamp = dt.datetime.fromtimestamp(s["last_battle"], dt.timezone.utc)
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/u/{user.id}?p={period}", "🪖 Профіль на сайті"))
+
+
+@wot_group.command(name="top", description="Танкісти сервера: хто більше грав, у кого кращий вінрейт і шкода")
+@app_commands.describe(period="За який час (за замовчуванням — тиждень)")
+@app_commands.choices(period=PERIODS)
+@access_check()
+async def wot_top(inter: discord.Interaction, period: int = 7):
+    now = now_ts()
+    rank = wot_ranking(inter.guild_id, since_for(period, now), now)
+    e = discord.Embed(color=0x4B5320, title=f"🪖 Танкісти {PERIOD_NAME.get(period, '')}")
+    if not rank:
+        e.description = NO_WG if not wot.APP_ID else "За цей період ніхто не грав (або ще немає даних — бот рахує від прив'язки)."
+        return await inter.response.send_message(embed=e, ephemeral=True)
+    medals = ["🥇", "🥈", "🥉"] + [f"{i}." for i in range(4, 11)]
+    e.description = "\n".join(f"{medals[i]} <@{u}> — {wot_line(s)}" for i, (u, s) in enumerate(rank[:10]))
+    serious = [(u, s) for u, s in rank if s["battles"] >= 10]
+    if serious:
+        wr = max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"])
+        dmg = max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"])
+        e.add_field(name="🎯 Найкращий вінрейт (від 10 боїв)",
+                    value=f"<@{wr[0]}> — {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}%")
+        e.add_field(name="💥 Найбільше шкоди за бій", value=f"<@{dmg[0]}> — {dmg[1]['damage'] / dmg[1]['battles']:.0f}")
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/tanks?p={period}", "🪖 Танки на сайті"))
 
 
 def music_q(sql: str, params=()) -> list[sqlite3.Row]:
@@ -2770,7 +3121,7 @@ HELP_HOW = (
     "• **Хто саме** викинув / перекинув / заглушив — бот дивиться в **журнал аудиту** сервера. "
     "Discord склеює однакові дії модератора в один запис, тож бот зіставляє їх за часом; "
     "якщо не вийшло — у журналі буде «хтось».\n"
-    "• Щопонеділка о 10:00 (Київ) — **тижневий підсумок**: топ, пікова година, модерація.\n"
+    f"• {SUMMARY_WHEN.capitalize()} (Київ) — **тижневий підсумок**: топ, пікова година, модерація.\n"
     "• Поки бот вимкнений — нічого не рахується. Історії до появи бота на сервері немає."
 )
 HELP_STATS = (
@@ -2796,7 +3147,7 @@ HELP_SETUP = (
 )
 HELP_ROLES = (
     "### 🎭 Ролі тижня\n"
-    "Щопонеділка бот дивиться на останні 7 днів і роздає 15 ролей лідерам: 🛋️ Диван Войсович, "
+    f"{SUMMARY_EVERY.capitalize()} бот дивиться на останні 7 днів і роздає 15 ролей лідерам: 🛋️ Диван Войсович, "
     "🦇 Вампір без пульсу, 🐓 Пєтушок, 🥔 Мовчазна картопля, 🩴 Тапок правосуддя та інші. "
     "Одна роль — одна людина, але в людини може бути кілька ролей.\n"
     "`/roles list` — хто що носить і за що · `/roles optout` — не брати участь\n"
@@ -2810,11 +3161,12 @@ HELP_ACH = (
 )
 HELP_FUN = (
     "### 🎉 Для всіх\n"
-    "`/leaderboard` — топ-3 по кожному показнику з приколами (щопонеділка — сам)\n"
+    f"`/leaderboard` — топ-3 по кожному показнику з приколами ({SUMMARY_EVERY} — сам)\n"
     "`/vs @людина` — дуель по 12 категоріях із вердиктом\n"
     "`/wrapped [@людина]` — твій підсумок місяця / року у слайдах\n"
     "`/music top` · `/music dj` — що найчастіше грало і хто ставить найбільше\n"
-    "`/steam link` — прив'язати Steam (адмін може й за інших); `/steam games` · `/steam top` — у що грають\n"
+    "`/steam link` — прив'язати Steam (можна кілька, адмін — і за інших); `/steam games` · `/steam top` — у що грають\n"
+    "`/wot link нік` — прив'язати World of Tanks; `/wot stats` · `/wot top` — бої, вінрейт, шкода, улюблені танки\n"
     "-# У тижневому підсумку — 💞 пара тижня, а `/stats`, `/activity`, `/summary` показують графіки."
 )
 HELP_ACCESS = (

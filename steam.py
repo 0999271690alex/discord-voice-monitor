@@ -17,15 +17,36 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS steam_links(
     guild_id INTEGER, user_id INTEGER, steam_id TEXT, linked_by INTEGER, ts INTEGER,
     persona TEXT, avatar TEXT, public INTEGER, library_ts INTEGER DEFAULT 0,
-    PRIMARY KEY(guild_id, user_id));
+    PRIMARY KEY(guild_id, user_id, steam_id));
 CREATE TABLE IF NOT EXISTS games(
     id INTEGER PRIMARY KEY, guild_id INTEGER, user_id INTEGER, appid INTEGER, name TEXT, start INTEGER, end INTEGER);
 CREATE INDEX IF NOT EXISTS games_time ON games(guild_id, start);
 CREATE INDEX IF NOT EXISTS games_user ON games(guild_id, user_id, start);
 CREATE TABLE IF NOT EXISTS steam_library(
-    guild_id INTEGER, user_id INTEGER, appid INTEGER, name TEXT, forever INTEGER, two_weeks INTEGER,
-    PRIMARY KEY(guild_id, user_id, appid));
+    guild_id INTEGER, user_id INTEGER, steam_id TEXT, appid INTEGER, name TEXT, forever INTEGER, two_weeks INTEGER,
+    PRIMARY KEY(guild_id, user_id, steam_id, appid));
 """
+
+
+def migrate(c) -> None:
+    """Створити таблиці; старі бази (один акаунт на людину) перевести на кілька акаунтів."""
+    pk = [r[1] for r in c.execute("PRAGMA table_info(steam_links)").fetchall() if r[5]]
+    if pk and "steam_id" not in pk:
+        c.executescript("""
+            ALTER TABLE steam_links RENAME TO steam_links_old;
+            CREATE TABLE steam_links(
+                guild_id INTEGER, user_id INTEGER, steam_id TEXT, linked_by INTEGER, ts INTEGER,
+                persona TEXT, avatar TEXT, public INTEGER, library_ts INTEGER DEFAULT 0,
+                PRIMARY KEY(guild_id, user_id, steam_id));
+            INSERT INTO steam_links SELECT guild_id, user_id, steam_id, linked_by, ts, persona, avatar, public, 0
+                FROM steam_links_old;
+            DROP TABLE steam_links_old;
+        """)
+    cols = [r[1] for r in c.execute("PRAGMA table_info(steam_library)").fetchall()]
+    if cols and "steam_id" not in cols:
+        c.execute("DROP TABLE steam_library")   # це лише кеш — бот завантажить бібліотеки заново
+        c.execute("UPDATE steam_links SET library_ts=0")
+    c.executescript(SCHEMA)
 
 ID64 = re.compile(r"(?<!\d)(7656\d{13})(?!\d)")
 VANITY = re.compile(r"steamcommunity\.com/id/([A-Za-z0-9_-]{2,32})")

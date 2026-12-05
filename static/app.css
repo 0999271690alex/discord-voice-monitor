@@ -292,3 +292,4 @@ figure > figcaption h2 { margin: 0 0 12px; }
   .table-view > *:not(summary) { display: block; }
   a { color: #000; text-decoration: none; }
 }
+.tank{width:60px;height:36px;object-fit:contain;flex:none}.tank-none{display:inline-grid;place-items:center;width:60px;height:36px;border-radius:6px;background:var(--surface-2)}
