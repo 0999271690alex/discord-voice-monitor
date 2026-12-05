@@ -74,6 +74,18 @@ systemctl start voicemon
 journalctl -u voicemon -f
 ```
 
+## Сайт статистики (`web.py`)
+
+Огляд, лідерборд, профілі, історія, модерація, музика, рекорди — у браузері. Вхід через Discord;
+пускає тих самих, кому видно статистику в боті (адміни + ролі з `/setup role-add`).
+
+- Служба `voicemon-web` слухає лише `127.0.0.1:8080`.
+- Назовні — через Tailscale Funnel (HTTPS, працює і з «сірою» IP): `tailscale funnel --bg 8080`.
+  У LXC для цього потрібен `/dev/net/tun` (`lxc.cgroup2.devices.allow: c 10:200 rwm` +
+  `lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file`).
+- `.env`: `WEB_URL=https://<машина>.<tailnet>.ts.net`, `DISCORD_CLIENT_SECRET=...`
+  (Developer Portal → OAuth2), а в OAuth2 → Redirects — `WEB_URL/callback`.
+
 ## Обмеження
 
 - Час, коли бот вимкнений, не рахується. Сесії, що лишились відкритими, закриваються часом останнього «пульсу»; бот записує його щохвилини.
