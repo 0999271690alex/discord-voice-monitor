@@ -2,11 +2,14 @@
 
 Запуск: venv/bin/uvicorn web:app --host 127.0.0.1 --port 8080
 Назовні його виставляє Tailscale Funnel (HTTPS), порт на роутері відкривати не треба.
+Фронтенд: static/app.css, static/app.js, static/chart.umd.min.js (Chart.js 4.4.1, свій, без CDN).
+Жодних inline-скриптів і стилів — діє суворий Content-Security-Policy.
 """
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import html
 import json
 import os
@@ -19,20 +22,30 @@ from urllib.parse import urlencode
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+
+import sqlite3
 
 import bot as core  # та сама статистика, що й у Discord (бот при імпорті не запускається)
 import fun
+
+# Своє з'єднання з базою, яким можна користуватись з будь-якого потоку (сайт лише читає).
+core.db.c = sqlite3.connect(core.DB_PATH, isolation_level=None, check_same_thread=False)
+core.db.c.row_factory = sqlite3.Row
 
 API = "https://discord.com/api/v10"
 CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "1578762023351881952")
 CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
 WEB_URL = os.getenv("WEB_URL", "http://localhost:8080").rstrip("/")
 REDIRECT_URI = WEB_URL + "/callback"
+HTTPS = WEB_URL.startswith("https")
 ADMIN_BITS = 0x8 | 0x20          # Administrator | Manage Server
 CACHE_TTL = 600                   # с: учасники, канали, ролі з Discord
 ACCESS_TTL = 300                  # с: як часто перевіряти, чи доступ досі є
 PERIOD_LABEL = {1: "24 години", 7: "Тиждень", 30: "Місяць", 0: "Весь час"}
+PERIOD_IN = {1: "за 24 години", 7: "за тиждень", 30: "за місяць", 0: "за весь час"}
+STATIC = os.path.join(core.BASE, "static")
 
 
 def _secret_key() -> str:
@@ -46,9 +59,64 @@ def _secret_key() -> str:
         return f.read().strip()
 
 
+# ─── Статика (з хешем у назві → кеш на рік) ─────────────────────────────────
+
+def _bar_classes() -> str:
+    return "".join(f".w{i}{{width:{i}%}}" for i in range(101))
+
+
+def _load_static() -> dict[str, tuple[bytes, str, str]]:
+    out = {}
+    for name, ctype in (("app.css", "text/css"), ("app.js", "text/javascript"),
+                        ("chart.umd.min.js", "text/javascript")):
+        with open(os.path.join(STATIC, name), "rb") as f:
+            data = f.read()
+        if name == "app.css":
+            data += b"\n" + _bar_classes().encode()
+        out[name] = (data, ctype + "; charset=utf-8", hashlib.sha256(data).hexdigest()[:10])
+    return out
+
+
+ASSETS = _load_static()
+
+
+def asset(name: str) -> str:
+    return f"/static/{name}?v={ASSETS[name][2]}"
+
+
+CSP = ("default-src 'self'; img-src 'self' https://cdn.discordapp.com data:; script-src 'self'; "
+       "style-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+       "form-action 'self'; object-src 'none'")
+
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    h = resp.headers
+    h["Content-Security-Policy"] = CSP
+    h["X-Content-Type-Options"] = "nosniff"
+    h["X-Frame-Options"] = "DENY"
+    h["Referrer-Policy"] = "same-origin"
+    h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+    h["Cross-Origin-Opener-Policy"] = "same-origin"
+    if HTTPS:
+        h["Strict-Transport-Security"] = "max-age=31536000"
+    return resp
+
+
+app.add_middleware(GZipMiddleware, minimum_size=800)
 app.add_middleware(SessionMiddleware, secret_key=_secret_key(), session_cookie="vm_session",
-                   max_age=14 * 86400, same_site="lax", https_only=WEB_URL.startswith("https"))
+                   max_age=14 * 86400, same_site="lax", https_only=HTTPS)
+
+
+@app.get("/static/{name}")
+async def static_file(name: str):
+    if name not in ASSETS:
+        return Response("Not found", status_code=404)
+    data, ctype, _ = ASSETS[name]
+    return Response(data, media_type=ctype, headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 # ─── Довідник із Discord (імена, аватарки, канали, ролі) ────────────────────
@@ -76,15 +144,15 @@ class Directory:
                 chans = (await c.get(f"{API}/guilds/{gid}/channels")).json()
                 members, after = [], 0
                 while True:
-                    page = (await c.get(f"{API}/guilds/{gid}/members", params={"limit": 1000, "after": after})).json()
-                    if not isinstance(page, list) or not page:
+                    page_ = (await c.get(f"{API}/guilds/{gid}/members", params={"limit": 1000, "after": after})).json()
+                    if not isinstance(page_, list) or not page_:
                         break
-                    members += page
-                    if len(page) < 1000:
+                    members += page_
+                    if len(page_) < 1000:
                         break
-                    after = page[-1]["user"]["id"]
+                    after = page_[-1]["user"]["id"]
             if "id" not in g:
-                raise RuntimeError(f"Discord guild fetch failed: {g}")
+                raise RuntimeError("Discord guild fetch failed")
             self.owner = int(g["owner_id"])
             self.guild_name = g.get("name", "Сервер")
             self.guild_icon = (f"https://cdn.discordapp.com/icons/{gid}/{g['icon']}.png?size=64"
@@ -95,20 +163,19 @@ class Directory:
             for m in members:
                 u = m["user"]
                 uid = int(u["id"])
-                av = (f"https://cdn.discordapp.com/avatars/{uid}/{u['avatar']}.png?size=64" if u.get("avatar")
-                      else f"https://cdn.discordapp.com/embed/avatars/{(uid >> 22) % 6}.png")
                 self.members[uid] = {"name": m.get("nick") or u.get("global_name") or u["username"],
-                                     "avatar": av, "roles": [int(r) for r in m.get("roles", [])],
-                                     "bot": bool(u.get("bot"))}
+                                     "avatar": u.get("avatar"), "roles": [int(r) for r in m.get("roles", [])]}
             self.ts = time.time()
 
     def name(self, uid: int) -> str:
         m = self.members.get(uid)
         return m["name"] if m else f"#{str(uid)[-4:]}"
 
-    def avatar(self, uid: int) -> str:
+    def avatar(self, uid: int, size: int = 64) -> str:
         m = self.members.get(uid)
-        return m["avatar"] if m else f"https://cdn.discordapp.com/embed/avatars/{(uid >> 22) % 6}.png"
+        if m and m.get("avatar"):
+            return f"https://cdn.discordapp.com/avatars/{uid}/{m['avatar']}.webp?size={size}"
+        return f"https://cdn.discordapp.com/embed/avatars/{(uid >> 22) % 6}.png"
 
     def channel(self, cid: int | None) -> str:
         return self.channels.get(cid or 0, "канал")
@@ -141,156 +208,191 @@ def guild_id() -> int:
     return r[0]["guild_id"] if r else 0
 
 
-# ─── HTML ───────────────────────────────────────────────────────────────────
+# ─── HTML-цеглинки ──────────────────────────────────────────────────────────
 
 esc = html.escape
-
-CSS = """
-:root{--bg:#1e1f22;--card:#2b2d31;--card2:#313338;--fg:#dbdee1;--mute:#949ba4;--acc:#5865f2;--hot:#ff4d6d;
---gold:#f1c40f;--green:#23a55a}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
-font:15px/1.45 "gg sans","Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
-a{color:#00a8fc;text-decoration:none}a:hover{text-decoration:underline}
-header{position:sticky;top:0;z-index:5;background:#111214;border-bottom:1px solid #000;
-display:flex;align-items:center;gap:18px;padding:10px 22px;flex-wrap:wrap}
-header .brand{display:flex;align-items:center;gap:10px;font-weight:700;color:#fff;font-size:17px}
-header .brand img{width:30px;height:30px;border-radius:50%}
-nav{display:flex;gap:4px;flex-wrap:wrap}nav a{color:var(--mute);padding:6px 11px;border-radius:6px;font-weight:600}
-nav a.on,nav a:hover{background:var(--card2);color:#fff;text-decoration:none}
-header .me{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--mute);font-size:14px}
-header .me img{width:26px;height:26px;border-radius:50%}
-main{max-width:1180px;margin:0 auto;padding:22px}
-h1{font-size:26px;margin:4px 0 14px;color:#fff}h2{font-size:18px;margin:0 0 12px;color:#fff}
-.periods{display:flex;gap:6px;margin:0 0 18px;flex-wrap:wrap}
-.periods a{background:var(--card);color:var(--fg);padding:6px 14px;border-radius:999px;font-weight:600;font-size:14px}
-.periods a.on{background:var(--acc);color:#fff}.periods a:hover{text-decoration:none;background:var(--card2)}
-.grid{display:grid;gap:16px}.g2{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
-.g4{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
-.card{background:var(--card);border-radius:12px;padding:18px;min-width:0}
-.stat .v{font-size:26px;font-weight:800;color:#fff}.stat .l{color:var(--mute);font-size:13px;text-transform:uppercase;
-letter-spacing:.04em}
-.joke{background:var(--card2);border-left:4px solid var(--acc);padding:10px 14px;border-radius:8px;margin:14px 0;
-color:#e3e5e8}
-.joke.small{font-size:13px;margin:8px 0 0;padding:6px 10px;border-left-width:3px}
-table{width:100%;border-collapse:collapse}td,th{padding:7px 6px;text-align:left;vertical-align:middle}
-th{color:var(--mute);font-size:12px;text-transform:uppercase;font-weight:700}
-tr+tr td{border-top:1px solid #3f4147}
-.who{display:flex;align-items:center;gap:9px;min-width:0}.who img{width:28px;height:28px;border-radius:50%;flex:none}
-.who span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bar{height:8px;background:#1e1f22;border-radius:4px;overflow:hidden;min-width:80px}
-.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),#8b5cf6)}
-.rank{width:34px;font-weight:800;color:var(--mute)}.num{text-align:right;white-space:nowrap;font-weight:700}
-.muted{color:var(--mute)}.small{font-size:13px}.live{color:var(--green);font-weight:700}
-.pill{display:inline-block;background:var(--card2);border-radius:999px;padding:2px 10px;margin:3px 4px 0 0;font-size:13px}
-.ach{display:flex;gap:10px;align-items:flex-start;padding:8px 0}.ach.locked{opacity:.38}
-.profile{display:flex;gap:18px;align-items:center;margin-bottom:16px}.profile img{width:84px;height:84px;border-radius:50%}
-.lb h2{font-size:16px}canvas{max-height:280px}
-.ev{font-size:14px}.ev td:first-child{white-space:nowrap;color:var(--mute);width:120px}
-form.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
-select,input,button{background:var(--card2);color:var(--fg);border:1px solid #1e1f22;border-radius:6px;padding:7px 10px;font:inherit}
-button{background:var(--acc);color:#fff;border:0;font-weight:700;cursor:pointer}
-.login{max-width:420px;margin:12vh auto;text-align:center}
-.btn{display:inline-block;background:var(--acc);color:#fff;padding:12px 22px;border-radius:8px;font-weight:700}
-.btn:hover{text-decoration:none;filter:brightness(1.1)}
-.pager{display:flex;gap:10px;justify-content:center;margin-top:14px}
-footer{color:var(--mute);text-align:center;font-size:12px;padding:30px}
-"""
+CUR = ' aria-current="page"'
+NUM = ' class="num"'
 
 NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/history", "Історія"),
        ("/moderation", "Модерація"), ("/music", "Музика"), ("/records", "Рекорди")]
 
 
-def page(title: str, body: str, user: dict | None = None, active: str = "", charts: bool = False) -> HTMLResponse:
-    nav = "".join(f'<a href="{h}" class="{"on" if h == active else ""}">{t}</a>' for h, t in NAV) if user else ""
-    me = (f'<div class="me"><img src="{esc(dirs.avatar(user["id"]))}" alt="">{esc(dirs.name(user["id"]))}'
-          f' · <a href="/logout">вийти</a></div>') if user else ""
-    icon = f'<img src="{esc(dirs.guild_icon)}" alt="">' if dirs.guild_icon else "📊"
-    js = '<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>' if charts else ""
-    doc = f"""<!DOCTYPE html><html lang="uk"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · Голосові</title>
-<meta name="robots" content="noindex"><style>{CSS}</style>{js}</head><body>
-<header><a class="brand" href="/">{icon}{esc(dirs.guild_name)} · голосові</a><nav>{nav}</nav>{me}</header>
-<main>{body}</main><footer>Дані — бот mon. Час — {core.TZ}.</footer></body></html>"""
-    return HTMLResponse(doc, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY",
-                                      "Referrer-Policy": "same-origin"})
+def page(title: str, body: str, user: dict | None = None, active: str = "", charts: bool = False,
+         status: int = 200) -> HTMLResponse:
+    nav = ""
+    if user and not user.get("denied"):
+        links = "".join(f'<a href="{h}"{CUR if h == active else ""}>{t}</a>' for h, t in NAV)
+        nav = f'<nav class="nav" aria-label="Розділи сайту">{links}</nav>'
+    me = ""
+    if user:
+        me = (f'<div class="me"><img src="{esc(dirs.avatar(user["id"]))}" alt="" width="28" height="28">'
+              f'<span class="name">{esc(dirs.name(user["id"]))}</span><a href="/logout">Вийти</a></div>')
+    logo = (f'<img src="{esc(dirs.guild_icon)}" alt="" width="32" height="32">' if dirs.guild_icon
+            else '<span class="logo" aria-hidden="true">📊</span>')
+    scripts = (f'<script src="{asset("chart.umd.min.js")}" defer></script>'
+               f'<script src="{asset("app.js")}" defer></script>') if charts else ""
+    doc = f"""<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)} · {esc(dirs.guild_name)}</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="description" content="Статистика голосових каналів Discord-сервера: час у войсі, лідерборди, рекорди.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#111214">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%8A%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://cdn.discordapp.com">
+<link rel="stylesheet" href="{asset("app.css")}">
+{scripts}
+</head>
+<body>
+<a class="skip" href="#main">Перейти до вмісту</a>
+<header class="top"><div class="top-in">
+<a class="brand" href="/">{logo}<span>{esc(dirs.guild_name)}<small>статистика голосових</small></span></a>
+{nav}{me}
+</div></header>
+<main id="main" tabindex="-1">
+{body}
+</main>
+<footer>Дані збирає бот mon · час — {esc(str(core.TZ))}</footer>
+</body>
+</html>"""
+    return HTMLResponse(doc, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def avatar_img(uid: int, size: int = 32) -> str:
+    one = next(s for s in (32, 64, 128, 256) if s >= size)
+    two = next(s for s in (64, 128, 256, 512) if s >= size * 2)
+    u1, u2 = dirs.avatar(uid, one), dirs.avatar(uid, two)
+    srcset = f' srcset="{esc(u1)} 1x, {esc(u2)} 2x"' if u1 != u2 else ""
+    return (f'<img src="{esc(u2)}"{srcset}'
+            f' alt="" width="{size}" height="{size}" loading="lazy" decoding="async">')
 
 
 def who(uid: int, link: bool = True) -> str:
-    inner = f'<img src="{esc(dirs.avatar(uid))}" alt="" loading="lazy"><span>{esc(dirs.name(uid))}</span>'
-    return f'<a class="who" href="/u/{uid}">{inner}</a>' if link else f'<div class="who">{inner}</div>'
+    inner = f'{avatar_img(uid)}<span>{esc(dirs.name(uid))}</span>'
+    return f'<a class="who" href="/u/{uid}">{inner}</a>' if link else f'<span class="who">{inner}</span>'
+
+
+def head(title: str, sub: str = "", right: str = "") -> str:
+    s = f"<p>{sub}</p>" if sub else ""
+    return f'<div class="head"><div><h1>{title}</h1>{s}</div>{right}</div>'
 
 
 def periods(cur: int, base: str, extra: str = "") -> str:
-    return '<div class="periods">' + "".join(
-        f'<a class="{"on" if p == cur else ""}" href="{base}?p={p}{extra}">{t}</a>'
-        for p, t in PERIOD_LABEL.items()) + "</div>"
+    links = "".join(f'<a href="{base}?p={p}{extra}"{CUR if p == cur else ""}>{t}</a>'
+                    for p, t in PERIOD_LABEL.items())
+    return f'<nav class="seg" aria-label="Період">{links}</nav>'
 
 
-def stat(label: str, value: str, sub: str = "") -> str:
-    s = f'<div class="muted small">{sub}</div>' if sub else ""
-    return f'<div class="card stat"><div class="l">{esc(label)}</div><div class="v">{value}</div>{s}</div>'
+def kpi(label: str, value: str, sub: str = "") -> str:
+    s = f'<div class="sub">{sub}</div>' if sub else ""
+    return f'<div class="card kpi"><div class="label">{esc(label)}</div><div class="value">{value}</div>{s}</div>'
+
+
+def delta(cur: float, prev: float) -> str:
+    """«▲ 12% до попереднього періоду» — або нічого, якщо порівнювати нема з чим."""
+    if not prev:
+        return ""
+    ch = round((cur - prev) * 100 / prev)
+    if ch == 0:
+        return '<span class="delta">≈ як минулого разу</span>'
+    cls, arrow = ("up", "▲") if ch > 0 else ("down", "▼")
+    return f'<span class="delta {cls}">{arrow} {abs(ch)}%</span> до попереднього періоду'
 
 
 def joke(text: str, small: bool = False) -> str:
-    return f'<div class="joke{" small" if small else ""}">{esc(text)}</div>' if text else ""
+    return f'<p class="joke{" small" if small else ""}">{esc(text)}</p>' if text else ""
+
+
+def empty(text: str, icon: str = "😴") -> str:
+    return f'<div class="empty"><span class="big" aria-hidden="true">{icon}</span>{esc(text)}</div>'
+
+
+def pct_class(v: float, peak: float) -> str:
+    return f"w{max(0, min(100, round(v * 100 / peak))) if peak else 0}"
+
+
+def bar(v: float, peak: float) -> str:
+    return f'<div class="bar" aria-hidden="true"><i class="{pct_class(v, peak)}"></i></div>'
+
+
+def medal(i: int) -> str:
+    return core.MEDALS[i] if i < 3 else str(i + 1)
 
 
 def when(ts: int, fmt: str = "%d.%m %H:%M") -> str:
     return dt.datetime.fromtimestamp(ts, core.TZ).strftime(fmt)
 
 
+def table(caption: str, head_cells: list[str], rows: list[str], cls: str = "") -> str:
+    th = "".join(f'<th scope="col"{NUM if c.startswith("#") else ""}>{esc(c.lstrip("#"))}</th>' if c
+                 else '<th scope="col"><span class="sr-only">Шкала</span></th>' for c in head_cells)
+    attr = f' class="{cls}"' if cls else ""
+    return (f'<div class="tbl-wrap"><table{attr}><caption class="sr-only">{esc(caption)}</caption>'
+            f'<thead><tr>{th}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
+
+
 _chart_n = 0
 
 
-def chart(kind: str, labels: list, values: list, label: str, highlight_max: bool = True) -> str:
+def chart(title: str, labels: list[str], seconds: list[float], unit_note: str = "") -> str:
+    """Стовпчики (одна серія → без легенди), пік — помаранчевим; поруч таблиця для доступності."""
     global _chart_n
     _chart_n += 1
-    cid = f"c{_chart_n}"
-    peak = max(range(len(values)), key=values.__getitem__) if values and highlight_max else -1
-    colors = ["#ff4d6d" if i == peak else "#5865f2" for i in range(len(values))]
-    cfg = {"type": kind, "data": {"labels": labels, "datasets": [{
-        "label": label, "data": values, "backgroundColor": colors if kind == "bar" else "rgba(88,101,242,.25)",
-        "borderColor": "#5865f2", "borderRadius": 4, "fill": True, "tension": .3}]},
-        "options": {"plugins": {"legend": {"display": False}}, "maintainAspectRatio": False,
-                    "scales": {"x": {"ticks": {"color": "#949ba4"}, "grid": {"display": False}},
-                               "y": {"ticks": {"color": "#949ba4"}, "grid": {"color": "#3f4147"}, "beginAtZero": True}}}}
-    return (f'<div style="height:260px"><canvas id="{cid}"></canvas></div>'
-            f'<script>new Chart(document.getElementById("{cid}"),{json.dumps(cfg)});</script>')
+    cid = f"chart{_chart_n}"
+    minutes = [round(s / 60) for s in seconds]
+    data = json.dumps({"labels": labels, "values": minutes, "label": title}, ensure_ascii=False)
+    data = data.replace("</", "<\\/")
+    peak_i = max(range(len(minutes)), key=minutes.__getitem__) if minutes else -1
+    rows = "".join(f'<tr><th scope="row">{esc(l)}</th><td class="num">{esc(core.fmt_dur(s)) if s else "—"}</td></tr>'
+                   for l, s in zip(labels, seconds))
+    peak_note = (f'<p class="legend-note"><span class="sw peak" aria-hidden="true"></span>пік — {esc(labels[peak_i])}'
+                 f' · {esc(core.fmt_dur(seconds[peak_i]))}{(" · " + esc(unit_note)) if unit_note else ""}</p>'
+                 if minutes and minutes[peak_i] else "")
+    return (f'<figure class="card"><figcaption><h2>{esc(title)}</h2></figcaption>'
+            f'<div class="chart"><canvas id="{cid}" role="img" aria-label="{esc(title)}: стовпчикова діаграма, '
+            f'точні значення — у таблиці нижче"></canvas></div>'
+            f'<script type="application/json" data-chart="{cid}">{data}</script>{peak_note}'
+            f'<details class="table-view"><summary>Показати таблицею</summary>'
+            f'<table><caption class="sr-only">{esc(title)}</caption><thead><tr><th scope="col">Період</th>'
+            f'<th scope="col" class="num">Час</th></tr></thead><tbody>{rows}</tbody></table></details></figure>')
 
 
 def hours_charts(rows, since: int, now: int) -> str:
     hours, wdays = core.spread(rows, since, now)
-    return (f'<div class="grid g2"><div class="card"><h2>🕐 По годинах доби, год</h2>'
-            f'{chart("bar", [f"{h:02d}" for h in range(24)], [round(x / 3600, 1) for x in hours], "год")}</div>'
-            f'<div class="card"><h2>📅 По днях тижня, год</h2>'
-            f'{chart("bar", core.WEEKDAYS, [round(x / 3600, 1) for x in wdays], "год")}</div></div>')
+    return ('<div class="grid g2">'
+            + chart("По годинах доби", [f"{h:02d}" for h in range(24)], hours)
+            + chart("По днях тижня", core.WEEKDAYS, wdays) + "</div>")
 
 
-def daily_chart(rows, since: int, now: int, title: str = "📈 Час у войсі по днях, год") -> str:
+def daily_chart(rows, since: int, now: int, title: str = "Час у войсі по днях") -> str:
     if not rows:
         return ""
     start = max(since, min(r["start"] for r in rows), now - 90 * 86400)
     days = core.per_day(rows, start, now)
     d0, d1 = core.local_date(start), core.local_date(now)
     dates = [d0 + dt.timedelta(days=i) for i in range((d1 - d0).days + 1)]
-    return (f'<div class="card"><h2>{title}</h2>'
-            f'{chart("bar", [d.strftime("%d.%m") for d in dates], [round(days.get(d, 0) / 3600, 1) for d in dates], "год")}</div>')
+    return chart(title, [d.strftime("%d.%m") for d in dates], [days.get(d, 0) for d in dates])
 
 
 MENTION = re.compile(r"<([@#])(\d+)>")
 
 
 def event_html(e) -> str:
-    text = core.describe(e["kind"], e["user_id"], e["actor_id"], e["channel_id"], e["other_channel_id"], e["duration"])
-    text = esc(text)
-
-    def sub(m):
+    """Опис події з бота: <@id> → посилання на профіль, <#id> → назва каналу, **…** → жирний."""
+    raw = core.describe(e["kind"], e["user_id"], e["actor_id"], e["channel_id"], e["other_channel_id"], e["duration"])
+    parts, last = [], 0
+    for m in MENTION.finditer(raw):
+        parts.append(esc(raw[last:m.start()]))
         i = int(m.group(2))
-        if m.group(1) == "@":
-            return f'<a href="/u/{i}">{esc(dirs.name(i))}</a>'
-        return f"<b>#{esc(dirs.channel(i))}</b>"
-    text = MENTION.sub(sub, text.replace("&lt;", "<").replace("&gt;", ">"))
-    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
+        parts.append(f'<a href="/u/{i}">{esc(dirs.name(i))}</a>' if m.group(1) == "@"
+                     else f"<b>#{esc(dirs.channel(i))}</b>")
+        last = m.end()
+    parts.append(esc(raw[last:]))
+    return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", "".join(parts))
 
 
 # ─── Доступ ─────────────────────────────────────────────────────────────────
@@ -314,9 +416,11 @@ async def gate(request: Request):
     if not user:
         return None, RedirectResponse("/login-page")
     if user.get("denied"):
-        return None, page("Немає доступу", f"""<div class="login card"><h1>🔒 Немає доступу</h1>
+        return None, page("Немає доступу", f"""<div class="card center-card"><span class="big" aria-hidden="true">🔒</span>
+<h1>Немає доступу</h1>
 <p>Статистику бачать адміни й ролі, яким дали доступ командою <code>/setup role-add</code>.</p>
-<p class="muted">Ти увійшов(-ла) як {esc(dirs.name(user["id"]))}. <a href="/logout">Вийти</a></p></div>""")
+<p class="muted">Ти увійшов(-ла) як {esc(dirs.name(user["id"]))}.</p>
+<p><a class="btn" href="/logout">Вийти</a></p></div>""", user, status=403)
     return user, None
 
 
@@ -330,22 +434,31 @@ def period_arg(request: Request, default: int = 7) -> int:
 
 # ─── Вхід через Discord ─────────────────────────────────────────────────────
 
+DISCORD_SVG = ('<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" '
+               'd="M20.3 4.4A19.8 19.8 0 0 0 15.4 3l-.6 1.3a18.3 18.3 0 0 0-5.5 0L8.6 3a19.7 19.7 0 0 0-4.9 1.5C.6 9.1-.3 13.6.1 '
+               '18.1a19.9 19.9 0 0 0 6 3l1.3-2a12.9 12.9 0 0 1-2-1l.5-.4a14.2 14.2 0 0 0 12.2 0l.5.4a12.9 12.9 0 0 1-2 1l1.3 2a19.8 '
+               '19.8 0 0 0 6-3c.5-5.2-.9-9.7-3.7-13.7ZM8 15.3c-1.2 0-2.2-1.1-2.2-2.4S6.8 10.5 8 10.5s2.2 1.1 2.2 2.4-1 2.4-2.2 '
+               '2.4Zm8 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4Z"/></svg>')
+
+
 @app.get("/login-page", response_class=HTMLResponse)
 async def login_page(request: Request):
     try:
         await dirs.refresh(guild_id())
     except Exception:  # noqa: BLE001 — сторінка входу має відкриватись завжди
         pass
-    return page("Вхід", """<div class="login card"><h1>📊 Статистика голосових</h1>
-<p class="muted">Хто, коли і скільки сидів у войсі. Доступ — для адмінів і ролей з доступом.</p>
-<p><a class="btn" href="/login">Увійти через Discord</a></p></div>""")
+    return page("Вхід", f"""<div class="card center-card"><span class="big" aria-hidden="true">🎧</span>
+<h1>Статистика голосових</h1>
+<p>Хто, коли і скільки сидів у войсі, лідерборди, рекорди й музика. Вхід — для адмінів і ролей з доступом.</p>
+<p><a class="btn" href="/login">{DISCORD_SVG}Увійти через Discord</a></p>
+<p class="muted small">Бот бачить лише твоє ім'я та аватарку — більше нічого.</p></div>""")
 
 
 @app.get("/login")
 async def login(request: Request):
     if not CLIENT_SECRET:
-        return page("Налаштування", '<div class="login card"><h1>⚙️ Ще не налаштовано</h1>'
-                    '<p>У <code>.env</code> бракує <code>DISCORD_CLIENT_SECRET</code>.</p></div>')
+        return page("Налаштування", '<div class="card center-card"><h1>Ще не налаштовано</h1>'
+                    '<p>У <code>.env</code> бракує <code>DISCORD_CLIENT_SECRET</code>.</p></div>', status=503)
     state = secrets.token_urlsafe(24)
     request.session["state"] = state
     q = urlencode({"client_id": CLIENT_ID, "response_type": "code", "redirect_uri": REDIRECT_URI,
@@ -363,8 +476,8 @@ async def callback(request: Request, code: str = "", state: str = ""):
             "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET, "grant_type": "authorization_code",
             "code": code, "redirect_uri": REDIRECT_URI})
         if tok.status_code != 200:
-            return page("Помилка входу", '<div class="login card"><h1>Не вдалося увійти</h1>'
-                        '<p><a href="/login">Спробувати ще раз</a></p></div>')
+            return page("Помилка входу", '<div class="card center-card"><h1>Не вдалося увійти</h1>'
+                        '<p><a class="btn" href="/login">Спробувати ще раз</a></p></div>', status=400)
         me = (await c.get(f"{API}/users/@me",
                           headers={"Authorization": f"Bearer {tok.json()['access_token']}"})).json()
     request.session.clear()
@@ -384,6 +497,19 @@ async def healthz():
     return Response("ok")
 
 
+@app.exception_handler(404)
+async def not_found(request: Request, exc):
+    return page("Не знайдено", '<div class="card center-card"><span class="big" aria-hidden="true">🕳️</span>'
+                '<h1>Такої сторінки немає</h1><p><a class="btn" href="/">На головну</a></p></div>', status=404)
+
+
+@app.exception_handler(Exception)
+async def server_error(request: Request, exc):
+    core.log.exception("web error on %s", request.url.path)
+    return page("Помилка", '<div class="card center-card"><span class="big" aria-hidden="true">🛠️</span>'
+                '<h1>Щось зламалось</h1><p>Спробуй оновити сторінку за хвилину.</p></div>', status=500)
+
+
 # ─── Сторінки ───────────────────────────────────────────────────────────────
 
 @app.get("/", response_class=HTMLResponse)
@@ -394,6 +520,20 @@ async def overview(request: Request):
     return page("Огляд", overview_html(guild_id(), period_arg(request)), user, "/", charts=True)
 
 
+def podium(items: list[tuple[int, str]]) -> str:
+    """Топ-3: друге, перше, третє місце."""
+    order = [1, 0, 2][:len(items)] if len(items) >= 2 else [0]
+    cells = ""
+    for i in order:
+        if i >= len(items):
+            continue
+        uid, value = items[i]
+        cells += (f'<a class="p p{i + 1}" href="/u/{uid}"><span class="medal" aria-hidden="true">{core.MEDALS[i]}</span>'
+                  f'{avatar_img(uid, 72 if i == 0 else 56)}<span class="sr-only">{i + 1} місце: </span>'
+                  f'<span class="n">{esc(dirs.name(uid))}</span><span class="t">{esc(value)}</span></a>')
+    return f'<div class="podium">{cells}</div>'
+
+
 def overview_html(gid: int, p: int) -> str:
     now = core.now_ts()
     since = core.since_for(p, now)
@@ -402,16 +542,22 @@ def overview_html(gid: int, p: int) -> str:
     total = sum(times.values())
     hours, wdays = core.spread(rows, since, now)
     joins = core.count_events(gid, since, ("join",))
+    prev_total = prev_people = prev_joins = 0
+    if p:
+        ps = since - (now - since)
+        prev = core.per_user_time(gid, ps, since)
+        prev_total, prev_people = sum(prev.values()), len(prev)
+        prev_joins = core.count_events(gid, ps, ("join",)) - joins
     used: set = set()
-    out = [f"<h1>Огляд · {PERIOD_LABEL[p].lower()}</h1>", periods(p, "/")]
     peak_h = max(range(24), key=hours.__getitem__) if total else None
-    out.append('<div class="grid g4">'
-               + stat("Разом у войсі", core.fmt_dur(total))
-               + stat("Людей", str(len(times)))
-               + stat("Заходів", str(joins))
-               + stat("Пікова година", f"{peak_h:02d}:00" if peak_h is not None else "—",
-                      core.WEEKDAYS[max(range(7), key=wdays.__getitem__)] if total else "")
-               + "</div>")
+    out = [head(f"Огляд {PERIOD_IN[p]}", "Хто й скільки сидить у голосових каналах", periods(p, "/"))]
+    out.append('<section class="grid kpis" aria-label="Головні цифри">'
+               + kpi("Разом у войсі", esc(core.fmt_dur(total)), delta(total, prev_total))
+               + kpi("Людей", str(len(times)), delta(len(times), prev_people))
+               + kpi("Заходів", str(joins), delta(joins, prev_joins))
+               + kpi("Пікова година", f"{peak_h:02d}:00" if peak_h is not None else "—",
+                     f"найактивніший день — {core.WEEKDAYS[max(range(7), key=wdays.__getitem__)]}" if total else "")
+               + "</section>")
     out.append(joke(fun.time_joke(total, "server", used)))
 
     live = [r for r in rows if r["live"]]
@@ -420,33 +566,36 @@ def overview_html(gid: int, p: int) -> str:
         for r in live:
             by_ch.setdefault(r["channel_id"], []).append(r)
         items = "".join(
-            f'<div style="margin-bottom:10px"><b>🔊 {esc(dirs.channel(ch))}</b><br>'
-            + "".join(f'<span class="pill">{esc(dirs.name(r["user_id"]))} · з {when(r["start"], "%H:%M")}</span>'
+            f'<div class="chan"><b>🔊 {esc(dirs.channel(ch))}</b><ul class="chips" role="list">'
+            + "".join(f'<li class="chip">{avatar_img(r["user_id"], 22)}{esc(dirs.name(r["user_id"]))}'
+                      f' <span class="muted">з {when(r["start"], "%H:%M")}</span></li>'
                       for r in sorted(rs, key=lambda r: r["start"]))
-            + "</div>" for ch, rs in by_ch.items())
-        out.append(f'<div class="card" style="margin-bottom:16px"><h2><span class="live">●</span> Зараз у войсі</h2>{items}</div>')
+            + "</ul></div>" for ch, rs in by_ch.items())
+        out.append(f'<section class="card" aria-labelledby="live-h"><h2 id="live-h"><span class="live-dot" '
+                   f'aria-hidden="true"></span>Зараз у войсі<span class="hint">{len(live)} '
+                   f'{core.plural(len(live), "людина", "людини", "людей").split(" ", 1)[1]}</span></h2>{items}</section>'
+                   '<div class="stack"></div>')
 
     top = sorted(times.items(), key=lambda kv: kv[1], reverse=True)[:20]
     peak = top[0][1] if top else 1
-    trs = "".join(
-        f'<tr><td class="rank">{core.MEDALS[i] if i < 3 else i + 1}</td><td>{who(u)}</td>'
-        f'<td style="width:40%"><div class="bar"><i style="width:{t * 100 / peak:.0f}%"></i></div></td>'
-        f'<td class="num">{core.fmt_dur(t)}</td><td class="num small">'
-        f'{"🔥" + str(s) if (s := core.user_streak(gid, u)[0]) >= 2 else ""}</td></tr>'
-        for i, (u, t) in enumerate(top))
+    trs = [f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{bar(t, peak)}</td>'
+           f'<td class="num">{esc(core.fmt_dur(t))}</td><td class="num small">'
+           f'{"🔥 " + str(s) if (s := core.user_streak(gid, u)[0]) >= 2 else ""}</td></tr>'
+           for i, (u, t) in enumerate(top)]
+    top_html = (podium([(u, core.fmt_dur(t)) for u, t in top[:3]])
+                + table("Топ за часом у войсі", ["Місце", "Хто", "", "#Час", "#Стрік"], trs[3:]) if len(top) > 3
+                else podium([(u, core.fmt_dur(t)) for u, t in top[:3]])) if top else empty("Поки нікого")
     lead = joke(fun.time_joke(top[0][1], "total", used), small=True) if top else ""
-    out.append(f'<div class="grid g2"><div class="card"><h2>🏆 Хто найбільше сидить</h2>'
-               f'<table>{trs or "<tr><td class=muted>Поки порожньо</td></tr>"}</table>{lead}</div>')
     pairs = core.overlaps(rows, since, now)
-    pair_html = ""
-    for (a, b), t in sorted(pairs.items(), key=lambda kv: kv[1], reverse=True)[:5]:
-        pair_html += (f'<tr><td>{who(a)}</td><td class="muted">+</td><td>{who(b)}</td>'
-                      f'<td class="num">{core.fmt_dur(t)}</td></tr>')
+    prs = [f'<tr><td>{who(a)}</td><td>{who(b)}</td><td class="num">{esc(core.fmt_dur(t))}</td></tr>'
+           for (a, b), t in sorted(pairs.items(), key=lambda kv: kv[1], reverse=True)[:6]]
     pj = joke(fun.time_joke(max(pairs.values()), "together", used), small=True) if pairs else ""
-    out.append(f'<div class="card"><h2>💞 Хто з ким сидить найбільше</h2>'
-               f'<table>{pair_html or "<tr><td class=muted>Поки нікого</td></tr>"}</table>{pj}</div></div>')
-    out.append('<div style="height:16px"></div>' + daily_chart(rows, since, now))
-    out.append('<div style="height:16px"></div>' + hours_charts(rows, since, now))
+    out.append(f'<div class="grid g2"><section class="card" aria-labelledby="top-h"><h2 id="top-h">🏆 Хто найбільше сидить</h2>'
+               f'{top_html}{lead}</section>'
+               f'<section class="card" aria-labelledby="pair-h"><h2 id="pair-h">💞 Хто з ким сидить</h2>'
+               f'{table("Пари за спільним часом", ["Хто", "З ким", "#Разом"], prs) if prs else empty("Поки всі поодинці", "🧍")}'
+               f'{pj}</section></div>')
+    out.append('<div class="stack">' + daily_chart(rows, since, now) + hours_charts(rows, since, now) + "</div>")
     return "".join(out)
 
 
@@ -462,22 +611,21 @@ def leaderboard_html(gid: int, p: int) -> str:
     data = core.week_data(SimpleNamespace(id=gid), core.now_ts(), p or 3650)
     used: set = set()
     cards = []
-    for title, kind, value, show, elig in core.LB_ITEMS:
+    for n, (title, kind, value, show, elig) in enumerate(core.LB_ITEMS):
         ranked = sorted(((value(w), -w.first, uid, w) for uid, w in data.items() if not elig or elig(w)),
                         key=lambda x: (x[0], x[1]), reverse=True)
         ranked = [x for x in ranked if x[0] > 0][:10]
         if not ranked:
             continue
         peak = ranked[0][0] or 1
-        trs = "".join(
-            f'<tr><td class="rank">{core.MEDALS[i] if i < 3 else i + 1}</td><td>{who(uid)}</td>'
-            f'<td style="width:30%"><div class="bar"><i style="width:{v * 100 / peak:.0f}%"></i></div></td>'
-            f'<td class="num">{esc(show(v, w))}</td></tr>' for i, (v, _, uid, w) in enumerate(ranked))
-        cards.append(f'<div class="card lb"><h2>{esc(title)}</h2><table>{trs}</table>'
-                     f'{joke(core.joke_for(kind, ranked[0][0], used), small=True)}</div>')
-    body = "".join(cards) or '<div class="card muted">Поки нема кого рахувати 😴</div>'
-    return (f"<h1>🏁 Лідерборд · {PERIOD_LABEL[p].lower()}</h1>{periods(p, '/leaderboard')}"
-            f'<div class="grid g2">{body}</div>')
+        trs = [f'<tr><td class="rank">{medal(i)}</td><td>{who(uid)}</td><td>{bar(v, peak)}</td>'
+               f'<td class="num">{esc(show(v, w))}</td></tr>' for i, (v, _, uid, w) in enumerate(ranked)]
+        cards.append(f'<section class="card" aria-labelledby="lb{n}"><h2 id="lb{n}">{esc(title)}</h2>'
+                     f'{table(title, ["Місце", "Хто", "", "#Значення"], trs)}'
+                     f'{joke(core.joke_for(kind, ranked[0][0], used), small=True)}</section>')
+    body = "".join(cards) or f'<div class="card">{empty("Поки нема кого рахувати")}</div>'
+    return (head(f"Лідерборд {PERIOD_IN[p]}", "Топ-10 по кожному показнику. Перші місця тижня отримують ролі.",
+                 periods(p, "/leaderboard")) + f'<div class="grid g2">{body}</div>')
 
 
 @app.get("/u/{uid}", response_class=HTMLResponse)
@@ -492,63 +640,79 @@ def profile_html(gid: int, uid: int, p: int) -> str:
     now = core.now_ts()
     since = core.since_for(p, now)
     rows = core.session_rows(gid, since, now, uid)
-    head = (f'<div class="profile"><img src="{esc(dirs.avatar(uid))}" alt=""><div><h1 style="margin:0">'
-            f'{esc(dirs.name(uid))}</h1><div class="muted">{PERIOD_LABEL[p]}</div></div></div>')
+    cur, best = core.user_streak(gid, uid)
+    got = core.earned(gid, uid)
+    ranking = sorted(core.per_user_time(gid, since, now).items(), key=lambda kv: kv[1], reverse=True)
+    place = next((i for i, (u, _) in enumerate(ranking, 1) if u == uid), 0)
+    live = next((r for r in rows if r["live"]), None)
+    chips = []
+    if live:
+        chips.append(f'<span class="chip"><span class="live-dot" aria-hidden="true"></span>'
+                     f'зараз у #{esc(dirs.channel(live["channel_id"]))}</span>')
+    elif rows:
+        chips.append(f'<span class="chip">востаннє {when(max(r["end"] for r in rows))}</span>')
+    if place:
+        chips.append(f'<span class="chip">{core.MEDALS[place - 1] if place <= 3 else "🏅"} {place} місце з {len(ranking)}</span>')
+    if cur >= 1:
+        chips.append(f'<span class="chip">🔥 стрік {esc(core.plural(cur, "день", "дні", "днів"))}</span>')
+    chips.append(f'<span class="chip">🏅 {len(got)} з {len(core.ACHIEVEMENTS)} досягнень</span>')
+    hero = (f'<section class="hero" aria-label="Профіль">{avatar_img(uid, 96)}<div><h1>{esc(dirs.name(uid))}</h1>'
+            f'<div class="chips">{"".join(chips)}</div></div></section>')
+    out = [hero, f'<div class="head"><div><p>Статистика {PERIOD_IN[p]}</p></div>{periods(p, f"/u/{uid}")}</div>']
     if not rows:
-        return head + periods(p, f"/u/{uid}") + '<div class="card muted">У войсі за цей час не з\'являвся(-лась).</div>'
+        return "".join(out) + f'<div class="card">{empty("За цей час у войсі не зʼявлявся(-лась)")}</div>'
     used: set = set()
     total = sum(core.clip(r, since, now) for r in rows)
     visits = core.count_events(gid, since, ("join",), uid=uid) or len(rows)
     longest = max(rows, key=lambda r: r["end"] - r["start"])
     muted = sum(r["muted"] for r in rows)
     stream = sum(r["streaming"] for r in rows)
-    cur, best = core.user_streak(gid, uid)
-    ranking = sorted(core.per_user_time(gid, since, now).items(), key=lambda kv: kv[1], reverse=True)
-    place = next((i for i, (u, _) in enumerate(ranking, 1) if u == uid), len(ranking))
-    live = next((r for r in rows if r["live"]), None)
-    status = (f'<span class="live">● зараз у #{esc(dirs.channel(live["channel_id"]))}</span>' if live
-              else f'<span class="muted">востаннє {when(max(r["end"] for r in rows))}</span>')
-    out = [head, f"<p>{status}</p>", periods(p, f"/u/{uid}")]
-    out.append('<div class="grid g4">'
-               + stat("Загалом", core.fmt_dur(total), f"{core.MEDALS[place - 1] if place <= 3 else '🏅'} {place} місце з {len(ranking)}")
-               + stat("Заходів", str(visits), f"⌀ {core.fmt_dur(total / max(visits, 1))} за раз")
-               + stat("Найдовша сесія", core.fmt_dur(longest["end"] - longest["start"]), when(longest["start"], "%d.%m.%Y"))
-               + stat("З вимкненим мікро", f"{muted * 100 // max(total, 1)}%", core.fmt_dur(muted))
-               + stat("Стрімив(-ла)", core.fmt_dur(stream) if stream else "—")
-               + stat("Стрік", core.plural(cur, "день", "дні", "днів"), f"рекорд: {best}")
-               + "</div>")
+    out.append('<section class="grid kpis" aria-label="Головні цифри">'
+               + kpi("Загалом", esc(core.fmt_dur(total)))
+               + kpi("Заходів", str(visits), f"⌀ {esc(core.fmt_dur(total / max(visits, 1)))} за раз")
+               + kpi("Найдовша сесія", esc(core.fmt_dur(longest["end"] - longest["start"])), when(longest["start"], "%d.%m.%Y"))
+               + kpi("З вимкненим мікро", f"{muted * 100 // max(total, 1)}%", esc(core.fmt_dur(muted)))
+               + kpi("Стрімив(-ла)", esc(core.fmt_dur(stream)) if stream else "—")
+               + kpi("Стрік", esc(core.plural(cur, "день", "дні", "днів")), f"рекорд — {best}")
+               + "</section>")
     facts = [fun.time_joke(total, "total", used), fun.time_joke(longest["end"] - longest["start"], "session", used),
              fun.time_joke(muted, "mute", used) if muted >= 600 else "", fun.count_joke(visits, used)]
     out.append("".join(joke(f) for f in facts if f))
-    out.append(daily_chart(rows, since, now))
-    out.append('<div style="height:16px"></div>' + hours_charts(rows, since, now))
+    out.append('<div class="stack">' + daily_chart(rows, since, now) + hours_charts(rows, since, now) + "</div>")
 
     by_ch: dict[int, int] = {}
     for r in rows:
         by_ch[r["channel_id"]] = by_ch.get(r["channel_id"], 0) + core.clip(r, since, now)
-    chs = "".join(f'<tr><td>#{esc(dirs.channel(c))}</td><td class="num">{core.fmt_dur(t)}</td></tr>'
-                  for c, t in sorted(by_ch.items(), key=lambda kv: kv[1], reverse=True)[:8])
+    ch_peak = max(by_ch.values())
+    chs = [f'<tr><th scope="row">#{esc(dirs.channel(c))}</th><td>{bar(t, ch_peak)}</td><td class="num">{esc(core.fmt_dur(t))}</td></tr>'
+           for c, t in sorted(by_ch.items(), key=lambda kv: kv[1], reverse=True)[:8]]
     pairs = core.overlaps(core.session_rows(gid, since, now), since, now)
     mine = sorted(((b if a == uid else a, t) for (a, b), t in pairs.items() if uid in (a, b)),
                   key=lambda kv: kv[1], reverse=True)[:8]
-    fr = "".join(f'<tr><td>{who(u)}</td><td class="num">{core.fmt_dur(t)}</td></tr>' for u, t in mine)
-    out.append(f'<div style="height:16px"></div><div class="grid g2"><div class="card"><h2>📍 Улюблені канали</h2>'
-               f'<table>{chs}</table></div><div class="card"><h2>🤝 З ким сидить</h2>'
-               f'<table>{fr or "<tr><td class=muted>Сам(а) по собі</td></tr>"}</table></div></div>')
+    fr = [f'<tr><td>{who(u)}</td><td class="num">{esc(core.fmt_dur(t))}</td></tr>' for u, t in mine]
+    out.append(f'<div class="stack"></div><div class="grid g2">'
+               f'<section class="card" aria-labelledby="ch-h"><h2 id="ch-h">📍 Улюблені канали</h2>'
+               f'{table("Канали за часом", ["Канал", "", "#Час"], chs)}</section>'
+               f'<section class="card" aria-labelledby="fr-h"><h2 id="fr-h">🤝 З ким сидить</h2>'
+               f'{table("Люди за спільним часом", ["Хто", "#Разом"], fr) if fr else empty("Сам(а) по собі", "🧍")}</section></div>')
 
-    got = core.earned(gid, uid)
     achs = "".join(
-        f'<div class="ach{"" if a.key in got else " locked"}"><div style="font-size:22px">'
-        f'{esc(a.name.split(" ")[0])}</div><div><b>{esc(" ".join(a.name.split(" ")[1:]))}</b><br>'
+        f'<li class="ach{"" if a.key in got else " locked"}"><span class="ico" aria-hidden="true">{esc(a.name.split(" ")[0])}</span>'
+        f'<div><strong>{esc(" ".join(a.name.split(" ")[1:]))}</strong>'
+        f'<span class="sr-only">{" — отримано" if a.key in got else " — ще не отримано"}</span><br>'
         f'<span class="muted small">{esc("???" if a.secret and a.key not in got else a.desc)}'
-        f'{(" · " + when(got[a.key], "%d.%m.%Y")) if a.key in got else ""}</span></div></div>'
+        f'{(" · " + when(got[a.key], "%d.%m.%Y")) if a.key in got else ""}</span></div></li>'
         for a in core.ACHIEVEMENTS)
-    evs = core.db.q("SELECT * FROM events WHERE guild_id=? AND (user_id=? OR actor_id=?) ORDER BY ts DESC LIMIT 40",
+    evs = core.db.q("SELECT * FROM events WHERE guild_id=? AND (user_id=? OR actor_id=?) ORDER BY ts DESC LIMIT 30",
                     (gid, uid, uid))
-    evh = "".join(f"<tr><td>{when(e['ts'])}</td><td>{event_html(e)}</td></tr>" for e in evs)
-    out.append(f'<div style="height:16px"></div><div class="grid g2"><div class="card"><h2>🏅 Досягнення · '
-               f'{len(got)} з {len(core.ACHIEVEMENTS)}</h2>{achs}</div><div class="card"><h2>🕓 Останні події</h2>'
-               f'<table class="ev">{evh}</table><p><a href="/history?user={uid}">Уся історія →</a></p></div></div>')
+    evh = [f"<tr><td>{when(e['ts'])}</td><td>{event_html(e)}</td></tr>" for e in evs]
+    out.append(f'<div class="stack"></div><div class="grid g2">'
+               f'<section class="card" aria-labelledby="ach-h"><h2 id="ach-h">🏅 Досягнення'
+               f'<span class="hint">{len(got)} з {len(core.ACHIEVEMENTS)}</span></h2>'
+               f'<ul class="ach-list" role="list">{achs}</ul></section>'
+               f'<section class="card" aria-labelledby="ev-h"><h2 id="ev-h">🕓 Останні події</h2>'
+               f'{table("Останні події", ["Коли", "Що"], evh, "ev")}'
+               f'<p><a href="/history?user={uid}">Уся історія {esc(dirs.name(uid))} →</a></p></section></div>')
     return "".join(out)
 
 
@@ -588,14 +752,18 @@ def history_html(gid: int, uid: int, kind: str, pg: int, per: int = 100) -> str:
         f'<option value="{u}"{" selected" if u == uid else ""}>{esc(dirs.name(u))}</option>' for u in people)
     kopts = '<option value="">усі події</option>' + "".join(
         f'<option value="{k}"{" selected" if k == kind else ""}>{v}</option>' for k, v in KIND_NAMES.items())
-    rows = "".join(f"<tr><td>{when(e['ts'])}</td><td>{event_html(e)}</td></tr>" for e in evs[:per])
-    base = f"/history?user={uid or ''}&kind={kind}"
-    pager = ('<div class="pager">' + (f'<a href="{base}&page={pg - 1}">← новіші</a>' if pg > 1 else "")
-             + (f'<a href="{base}&page={pg + 1}">старіші →</a>' if more else "") + "</div>")
-    return (f'<h1>🕓 Історія подій</h1><form class="filters" method="get"><select name="user">{uopts}</select>'
-            f'<select name="kind">{kopts}</select><button>Показати</button></form>'
-            f'<div class="card"><table class="ev">{rows or "<tr><td></td><td class=muted>Подій немає</td></tr>"}'
-            f'</table></div>{pager}')
+    rows = [f"<tr><td>{when(e['ts'])}</td><td>{event_html(e)}</td></tr>" for e in evs[:per]]
+    base = f"/history?user={uid or ''}&amp;kind={kind}"
+    pager = ('<nav class="pager" aria-label="Сторінки">'
+             + (f'<a href="{base}&amp;page={pg - 1}" rel="prev">← Новіші події</a>' if pg > 1 else "")
+             + (f'<a href="{base}&amp;page={pg + 1}" rel="next">Старіші події →</a>' if more else "") + "</nav>")
+    return (head("Історія подій", "Хто куди заходив, хто кого перекидав і глушив")
+            + '<form class="filters" method="get" action="/history" role="search">'
+            f'<label for="f-user">Людина<select id="f-user" name="user">{uopts}</select></label>'
+            f'<label for="f-kind">Подія<select id="f-kind" name="kind">{kopts}</select></label>'
+            '<button type="submit">Показати</button></form>'
+            f'<section class="card flat">{table("Події", ["Коли", "Що сталося"], rows, "ev") if rows else empty("Подій немає", "🗒️")}'
+            f'</section>{pager}')
 
 
 @app.get("/moderation", response_class=HTMLResponse)
@@ -617,23 +785,24 @@ def moderation_html(gid: int, p: int) -> str:
     by_actor: dict[int, dict] = {}
     for r in actors:
         by_actor.setdefault(r["actor_id"] or 0, {})[r["kind"]] = r["n"]
-    icons = {"kick": "👢", "move": "↪️", "server_mute": "🔇", "server_deaf": "🙉"}
-    head = "".join(f"<th class='num'>{icons[k]}</th>" for k in kinds)
-    arows = "".join(
-        f"<tr><td>{who(a) if a else '<span class=muted>хтось</span>'}</td>"
-        + "".join(f"<td class='num'>{d.get(k, 0) or ''}</td>" for k in kinds) + "</tr>"
-        for a, d in sorted(by_actor.items(), key=lambda kv: -sum(kv[1].values())))
-    vrows = "".join(f"<tr><td>{who(r['user_id'])}</td><td class='num'>{r['n']}</td></tr>" for r in victims)
+    labels = {"kick": "#👢 Викинув", "move": "#↪️ Перекинув", "server_mute": "#🔇 Заглушив", "server_deaf": "#🙉 Без звуку"}
+    arows = [f"<tr><td>{who(a) if a else '<span class=muted>невідомо хто</span>'}</td>"
+             + "".join(f"<td class='num'>{d.get(k, 0) or '—'}</td>" for k in kinds) + "</tr>"
+             for a, d in sorted(by_actor.items(), key=lambda kv: -sum(kv[1].values()))]
+    v_peak = victims[0]["n"] if victims else 1
+    vrows = [f"<tr><td class='rank'>{medal(i)}</td><td>{who(r['user_id'])}</td><td>{bar(r['n'], v_peak)}</td>"
+             f"<td class='num'>{r['n']}</td></tr>" for i, r in enumerate(victims)]
     evs = core.db.q(f"SELECT * FROM events WHERE guild_id=? AND ts>=? AND kind IN ({ph}) ORDER BY ts DESC LIMIT 100",
                     (gid, since, *kinds))
-    evh = "".join(f"<tr><td>{when(e['ts'])}</td><td>{event_html(e)}</td></tr>" for e in evs)
-    return (f"<h1>🛡️ Модерація · {PERIOD_LABEL[p].lower()}</h1>{periods(p, '/moderation')}"
-            f'<div class="grid g2"><div class="card"><h2>🩴 Хто модерував</h2><table><tr><th></th>{head}</tr>'
-            f'{arows or "<tr><td class=muted>Тихо й мирно</td></tr>"}</table>'
-            f'<p class="muted small">👢 викинув · ↪️ перекинув · 🔇 заглушив · 🙉 вимкнув звук</p></div>'
-            f'<div class="card"><h2>🥊 Кому найбільше діставалось</h2><table>{vrows or "<tr><td class=muted>Нікому</td></tr>"}'
-            f'</table></div></div><div style="height:16px"></div><div class="card"><h2>Останні дії</h2>'
-            f'<table class="ev">{evh or "<tr><td></td><td class=muted>Немає</td></tr>"}</table></div>')
+    evh = [f"<tr><td>{when(e['ts'])}</td><td>{event_html(e)}</td></tr>" for e in evs]
+    return (head(f"Модерація {PERIOD_IN[p]}", "Хто викидав, перекидав і глушив — дані з журналу аудиту",
+                 periods(p, "/moderation"))
+            + f'<div class="grid g2"><section class="card" aria-labelledby="m1"><h2 id="m1">🩴 Хто модерував</h2>'
+            f'{table("Дії модераторів", ["Модератор"] + [labels[k] for k in kinds], arows) if arows else empty("Тихо й мирно", "🕊️")}</section>'
+            f'<section class="card" aria-labelledby="m2"><h2 id="m2">🥊 Кому найбільше діставалось</h2>'
+            f'{table("Кого модерували", ["Місце", "Хто", "", "#Разів"], vrows) if vrows else empty("Нікому", "🕊️")}</section></div>'
+            f'<div class="stack"></div><section class="card flat" aria-labelledby="m3"><h2 id="m3">Останні дії</h2>'
+            f'{table("Останні дії модераторів", ["Коли", "Що сталося"], evh, "ev") if evh else empty("Немає", "🕊️")}</section>')
 
 
 @app.get("/music", response_class=HTMLResponse)
@@ -647,6 +816,12 @@ async def music(request: Request):
 def music_html(gid: int, p: int) -> str:
     since = core.since_for(p, core.now_ts())
     a = (gid, since)
+    top = head(f"Музика {PERIOD_IN[p]}", "Що грав музичний бот і хто ставив", periods(p, "/music"))
+    tot = core.music_q("SELECT COUNT(*), COALESCE(SUM(played),0), COALESCE(SUM(skipped),0) FROM plays"
+                       " WHERE guild_id=? AND started>=?", a)
+    n, played, skipped = tot[0] if tot else (0, 0, 0)
+    if not n:
+        return top + f'<div class="card">{empty("Музичний бот ще нічого не грав за цей час", "🎵")}</div>'
     tracks = core.music_q("SELECT title, url, uploader, COUNT(*) n FROM plays WHERE guild_id=? AND started>=?"
                           " GROUP BY url ORDER BY n DESC, MAX(started) DESC LIMIT 25", a)
     djs = core.music_q("SELECT user_id, COUNT(*) n, COALESCE(SUM(played),0) t, COALESCE(SUM(skipped),0) s FROM plays"
@@ -654,30 +829,30 @@ def music_html(gid: int, p: int) -> str:
     artists = core.music_q("SELECT uploader, COUNT(*) n FROM plays WHERE guild_id=? AND started>=? AND uploader!=''"
                            " GROUP BY uploader ORDER BY n DESC LIMIT 15", a)
     recent = core.music_q("SELECT * FROM plays WHERE guild_id=? AND started>=? ORDER BY started DESC LIMIT 30", a)
-    tot = core.music_q("SELECT COUNT(*), COALESCE(SUM(played),0), COALESCE(SUM(skipped),0) FROM plays"
-                       " WHERE guild_id=? AND started>=?", a)
-    n, played, skipped = tot[0] if tot else (0, 0, 0)
-    out = [f"<h1>🎵 Музика · {PERIOD_LABEL[p].lower()}</h1>{periods(p, '/music')}"]
-    if not n:
-        return out[0] + '<div class="card muted">Музичний бот ще нічого не грав за цей час.</div>'
-    out.append('<div class="grid g4">' + stat("Треків", str(n)) + stat("Музики", core.fmt_dur(played))
-               + stat("Скіпнуто", str(skipped)) + stat("Діджеїв", str(len(djs))) + "</div>")
-    out.append(joke(fun.time_joke(played, "music")))
-    tr = "".join(f'<tr><td class="rank">{i}</td><td><a href="{esc(t["url"])}" target="_blank" rel="noopener">'
-                 f'{esc(t["title"])}</a><div class="muted small">{esc(t["uploader"] or "")}</div></td>'
-                 f'<td class="num">×{t["n"]}</td></tr>' for i, t in enumerate(tracks, 1))
-    dj = "".join(f'<tr><td class="rank">{core.MEDALS[i] if i < 3 else i + 1}</td><td>{who(d["user_id"])}</td>'
-                 f'<td class="num">{d["n"]}</td><td class="num muted small">{core.fmt_dur(d["t"])} · ⏭️{d["s"]}</td></tr>'
-                 for i, d in enumerate(djs))
-    ar = "".join(f'<tr><td>{esc(x["uploader"])}</td><td class="num">×{x["n"]}</td></tr>' for x in artists)
-    rc = "".join(f'<tr><td>{when(r["started"])}</td><td><a href="{esc(r["url"])}" target="_blank" rel="noopener">'
-                 f'{esc(r["title"])}</a> <span class="muted small">— {esc(dirs.name(r["user_id"]))}'
-                 f'{" · ⏭️" if r["skipped"] else ""}</span></td></tr>' for r in recent)
-    out.append(f'<div class="grid g2"><div class="card"><h2>🔥 Топ треків</h2><table>{tr}</table></div>'
-               f'<div><div class="card"><h2>🎧 Діджеї</h2><table>{dj}</table></div><div style="height:16px"></div>'
-               f'<div class="card"><h2>🎤 Виконавці / канали</h2><table>{ar}</table></div></div></div>'
-               f'<div style="height:16px"></div><div class="card"><h2>🕓 Що грало останнім</h2>'
-               f'<table class="ev">{rc}</table></div>')
+    out = [top, '<section class="grid kpis" aria-label="Головні цифри">' + kpi("Треків", str(n))
+           + kpi("Музики", esc(core.fmt_dur(played))) + kpi("Скіпнуто", str(skipped),
+                                                             f"{skipped * 100 // max(n, 1)}% треків")
+           + kpi("Діджеїв", str(len(djs))) + "</section>", joke(fun.time_joke(played, "music"))]
+
+    def link(url: str, title: str) -> str:
+        safe = url if url.startswith(("https://", "http://")) else "#"
+        return f'<a href="{esc(safe)}" target="_blank" rel="noopener noreferrer">{esc(title)}</a>'
+    t_peak = tracks[0]["n"] if tracks else 1
+    tr = [f'<tr><td class="rank">{i}</td><td>{link(t["url"], t["title"])}<div class="muted small">{esc(t["uploader"] or "")}</div></td>'
+          f'<td>{bar(t["n"], t_peak)}</td><td class="num">×{t["n"]}</td></tr>' for i, t in enumerate(tracks, 1)]
+    dj = [f'<tr><td class="rank">{medal(i)}</td><td>{who(d["user_id"])}</td><td class="num">{d["n"]}</td>'
+          f'<td class="num muted small">{esc(core.fmt_dur(d["t"]))} · скіпів {d["s"]}</td></tr>' for i, d in enumerate(djs)]
+    ar = [f'<tr><th scope="row">{esc(x["uploader"])}</th><td class="num">×{x["n"]}</td></tr>' for x in artists]
+    rc = [f'<tr><td>{when(r["started"])}</td><td>{link(r["url"], r["title"])} <span class="muted small">— '
+          f'{esc(dirs.name(r["user_id"]))}{" · скіпнули" if r["skipped"] else ""}</span></td></tr>' for r in recent]
+    out.append(f'<div class="grid g2"><section class="card" aria-labelledby="mu1"><h2 id="mu1">🔥 Топ треків</h2>'
+               f'{table("Найчастіші треки", ["№", "Трек", "", "#Разів"], tr)}</section><div class="stack">'
+               f'<section class="card" aria-labelledby="mu2"><h2 id="mu2">🎧 Діджеї</h2>'
+               f'{table("Хто ставить найбільше", ["Місце", "Хто", "#Треків", "#Деталі"], dj)}</section>'
+               f'<section class="card" aria-labelledby="mu3"><h2 id="mu3">🎤 Виконавці / канали</h2>'
+               f'{table("Виконавці", ["Виконавець", "#Разів"], ar) if ar else empty("Невідомо")}</section></div></div>'
+               f'<div class="stack"></div><section class="card flat" aria-labelledby="mu4"><h2 id="mu4">🕓 Що грало останнім</h2>'
+               f'{table("Останні треки", ["Коли", "Трек"], rc, "ev")}</section>')
     return "".join(out)
 
 
@@ -697,19 +872,18 @@ def records_html(gid: int) -> str:
         val = esc(fmt(r["value"])) if r else "—"
         sub = (f'{esc(dirs.name(r["user_id"])) + " · " if r and r["user_id"] else ""}{when(r["ts"], "%d.%m.%Y")}'
                if r else "ще не встановлено")
-        cards += stat(title, val, sub)
+        cards += kpi(title, val, sub)
     ach = core.db.q("SELECT user_id, COUNT(*) n FROM achievements WHERE guild_id=? GROUP BY user_id ORDER BY n DESC", (gid,))
     total_a = len(core.ACHIEVEMENTS)
-    ar = "".join(f'<tr><td class="rank">{core.MEDALS[i] if i < 3 else i + 1}</td><td>{who(r["user_id"])}</td>'
-                 f'<td style="width:35%"><div class="bar"><i style="width:{r["n"] * 100 / total_a:.0f}%"></i></div></td>'
-                 f'<td class="num">{r["n"]} з {total_a}</td></tr>' for i, r in enumerate(ach))
-    rare = core.db.q("SELECT key, COUNT(*) n FROM achievements WHERE guild_id=? GROUP BY key", (gid,))
-    cnt = {r["key"]: r["n"] for r in rare}
-    rl = "".join(f'<tr><td>{esc(a.name)}</td><td class="muted small">{esc("???" if a.secret and not cnt.get(a.key) else a.desc)}'
-                 f'</td><td class="num">{cnt.get(a.key, 0)}</td></tr>'
-                 for a in sorted(core.ACHIEVEMENTS, key=lambda a: cnt.get(a.key, 0)))
-    return (f'<h1>🏆 Рекорди сервера</h1><div class="grid g4">{cards}</div><div style="height:16px"></div>'
-            f'<div class="grid g2"><div class="card"><h2>🏅 Мисливці за досягненнями</h2><table>'
-            f'{ar or "<tr><td class=muted>Поки ні в кого</td></tr>"}</table></div>'
-            f'<div class="card"><h2>💎 Від найрідкісніших</h2><table><tr><th>Досягнення</th><th></th>'
-            f'<th class="num">у скількох</th></tr>{rl}</table></div></div>')
+    ar = [f'<tr><td class="rank">{medal(i)}</td><td>{who(r["user_id"])}</td><td>{bar(r["n"], total_a)}</td>'
+          f'<td class="num">{r["n"]} з {total_a}</td></tr>' for i, r in enumerate(ach)]
+    cnt = {r["key"]: r["n"] for r in core.db.q("SELECT key, COUNT(*) n FROM achievements WHERE guild_id=? GROUP BY key", (gid,))}
+    rl = [f'<tr><th scope="row">{esc(a.name)}</th><td class="muted small">{esc("???" if a.secret and not cnt.get(a.key) else a.desc)}'
+          f'</td><td class="num">{cnt.get(a.key, 0)}</td></tr>'
+          for a in sorted(core.ACHIEVEMENTS, key=lambda a: cnt.get(a.key, 0))]
+    return (head("Рекорди сервера", "Найкращі результати за весь час і хто збирає досягнення")
+            + f'<section class="grid kpis" aria-label="Рекорди">{cards}</section><div class="stack"></div>'
+            f'<div class="grid g2"><section class="card" aria-labelledby="r1"><h2 id="r1">🏅 Мисливці за досягненнями</h2>'
+            f'{table("Хто має найбільше досягнень", ["Місце", "Хто", "", "#Досягнень"], ar) if ar else empty("Поки ні в кого", "🥚")}</section>'
+            f'<section class="card" aria-labelledby="r2"><h2 id="r2">💎 Від найрідкісніших</h2>'
+            f'{table("Досягнення за рідкісністю", ["Досягнення", "Умова", "#У скількох"], rl)}</section></div>')
