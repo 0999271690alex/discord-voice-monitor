@@ -2791,6 +2791,15 @@ async def _bday_wait():
 STATHAM_COOLDOWN = 60          # с між викликами від однієї людини
 STATHAM_NAME = "💪・стейтем"
 _statham_last: dict[tuple[int, int], float] = {}
+_statham_prev: dict[tuple[int, int], str] = {}   # остання цитата для людини — щоб не повторювати двічі поспіль
+db.c.executescript("""
+CREATE TABLE IF NOT EXISTS statham_quotes(id INTEGER PRIMARY KEY, guild_id INTEGER, user_id INTEGER, text TEXT,
+    added_by INTEGER, ts INTEGER);
+""")
+
+
+def personal_quotes(gid: int, uid: int) -> list[str]:
+    return [r["text"] for r in db.q("SELECT text FROM statham_quotes WHERE guild_id=? AND user_id=? ORDER BY id", (gid, uid))]
 STATHAM_INTRO = [
     "{who} передає тобі мудрість",
     "{who} вважає, що тобі зараз це потрібно",
@@ -2841,7 +2850,10 @@ async def statham_cmd(inter: discord.Interaction, user: discord.Member | None = 
     ch = statham_channel(inter.guild) or inter.channel
     elsewhere = ch.id != inter.channel_id
     await inter.response.defer(ephemeral=elsewhere, thinking=True)
-    png, _ = await asyncio.to_thread(statham.random_meme)
+    pk = (inter.guild_id, target.id)
+    png, q = await asyncio.to_thread(statham.random_meme, _statham_prev.get(pk),
+                                     personal_quotes(inter.guild_id, target.id) or None)
+    _statham_prev[pk] = q
     text = (f"{target.mention}, " + random.choice(STATHAM_INTRO).format(who=f"**{inter.user.display_name}**") + " 💪"
             if target.id != inter.user.id else f"{target.mention}, твоя мудрість на сьогодні 💪")
     file = discord.File(io.BytesIO(png), filename="statham.png")
@@ -2868,6 +2880,34 @@ async def setup_statham_channel(inter: discord.Interaction, channel: discord.Tex
     ch = await ensure_statham_channel(inter.guild, channel, by=inter.user)
     await inter.response.send_message(f"✅ Мемна мудрість тепер летить у {ch.mention}." if ch
                                       else "Не вийшло створити канал — глянь мої права.", ephemeral=True)
+
+
+@setup_group.command(name="statham-quote",
+                     description="Особиста цитата: коли /statham кидають на цю людину — бот бере її цитати")
+@app_commands.describe(user="Для кого", text="Цитата (без тексту — показати список; «-N» — видалити N-ту)")
+@app_commands.check(_need_manage)
+async def setup_statham_quote(inter: discord.Interaction, user: discord.Member, text: str | None = None):
+    gid = inter.guild_id
+    rows = db.q("SELECT id, text FROM statham_quotes WHERE guild_id=? AND user_id=? ORDER BY id", (gid, user.id))
+    if text and text.strip().startswith("-") and text.strip()[1:].isdigit():
+        n = int(text.strip()[1:])
+        if not 1 <= n <= len(rows):
+            return await inter.response.send_message(f"Немає цитати №{n}.", ephemeral=True)
+        db.x("DELETE FROM statham_quotes WHERE id=?", (rows[n - 1]["id"],))
+        return await inter.response.send_message(f"🗑️ Видалив: «{rows[n - 1]['text']}»", ephemeral=True)
+    if text:
+        text = " ".join(text.split())[:200]
+        db.x("INSERT INTO statham_quotes(guild_id, user_id, text, added_by, ts) VALUES(?,?,?,?,?)",
+             (gid, user.id, text, inter.user.id, now_ts()))
+        await inter.response.defer(ephemeral=True, thinking=True)
+        ph = statham.photos()
+        png = await asyncio.to_thread(statham.render, text, random.choice(ph) if ph else None)
+        return await inter.followup.send(f"✅ Тепер для {user.mention} цитат: **{len(rows) + 1}**. Ось як виглядає:",
+                                         file=discord.File(io.BytesIO(png), filename="statham.png"), ephemeral=True,
+                                         allowed_mentions=discord.AllowedMentions.none())
+    lst = "\n".join(f"{i}. {r['text']}" for i, r in enumerate(rows, 1)) or "поки немає — бот бере загальні"
+    await inter.response.send_message(f"Особисті цитати для {user.mention}:\n{lst}", ephemeral=True,
+                                      allowed_mentions=discord.AllowedMentions.none())
 
 
 @setup_group.command(name="statham-photo", description="Додати фото для мемів /statham (краще — вирізане на білому тлі)")
@@ -4405,7 +4445,8 @@ HELP_SETUP = (
     "`/setup role-remove @роль` — забрати доступ\n"
     "`/setup summary-channel [#канал]` — публічний канал для підсумку, ролей і досягнень; без каналу бот створить **#статистика**\n"
     "`/setup achievements-channel [#канал]` — досягнення й рекорди окремо; без каналу бот створить **#досягнення**\n"
-    "`/setup statham-channel [#канал]` — канал для `/statham`; `/setup statham-photo` — додати фото для мемів\n"
+    "`/setup statham-channel [#канал]` — канал для `/statham`; `/setup statham-photo` — додати фото для мемів; "
+    "`/setup statham-quote @людина текст` — особисті цитати саме для неї\n"
     "`/setup show` — поточні налаштування й чи вистачає ботові прав"
 )
 HELP_ROLES = (
