@@ -148,6 +148,10 @@ CREATE TABLE IF NOT EXISTS presence(id INTEGER PRIMARY KEY, guild_id INTEGER, us
 CREATE INDEX IF NOT EXISTS presence_time ON presence(guild_id, start);
 CREATE TABLE IF NOT EXISTS auto_roles(guild_id INTEGER, key TEXT, role_id INTEGER, PRIMARY KEY(guild_id, key));
 CREATE TABLE IF NOT EXISTS role_optout(guild_id INTEGER, user_id INTEGER, PRIMARY KEY(guild_id, user_id));
+CREATE TABLE IF NOT EXISTS achievements(guild_id INTEGER, user_id INTEGER, key TEXT, ts INTEGER,
+    PRIMARY KEY(guild_id, user_id, key));
+CREATE TABLE IF NOT EXISTS records(guild_id INTEGER, key TEXT, value REAL, user_id INTEGER, ts INTEGER,
+    PRIMARY KEY(guild_id, key));
 """
 
 
@@ -205,6 +209,7 @@ class Seg:
     start: int
     since: dict = field(default_factory=dict)    # прапорець → коли увімкнувся
     total: dict = field(default_factory=lambda: {"muted": 0, "deafened": 0, "streaming": 0})
+    mute_since: int | None = None                # з якого моменту безперервно в муті (для досягнення)
     talk_since: int | None = None                # з якого моменту без муту й без вимкненого звуку
     best_talk: int = 0                           # найдовший такий відрізок у цій сесії
 
@@ -237,6 +242,7 @@ class Tracker:
         seg = Seg(row, channel_id, ts)
         seg.since = {k: ts for k, on in flags(state).items() if on}
         seg.talk_since = ts if talking(state) else None
+        seg.mute_since = None if talking(state) else ts
         self.open[(gid, uid)] = seg
 
     def update(self, key, state: discord.VoiceState, ts: int) -> None:
@@ -249,11 +255,15 @@ class Tracker:
             elif not on and k in seg.since:
                 seg.total[k] += ts - seg.since.pop(k)
         if talking(state):
+            seg.mute_since = None
             if seg.talk_since is None:
                 seg.talk_since = ts
-        elif seg.talk_since is not None:
-            seg.best_talk = seg.talk_until(ts)
-            seg.talk_since = None
+        else:
+            if seg.mute_since is None:
+                seg.mute_since = ts
+            if seg.talk_since is not None:
+                seg.best_talk = seg.talk_until(ts)
+                seg.talk_since = None
 
     def live(self, key, ts: int) -> dict[str, int]:
         seg = self.open.get(key)
@@ -319,6 +329,8 @@ class MonitorBot(commands.Bot):
         )
         self.booted = False
         self.pending: dict[int, list[str]] = {}            # guild → рядки для лог-каналу
+        self.announce: dict[int, list[str]] = {}           # guild → оголошення (досягнення, рекорди)
+        self.last_left: dict[tuple[int, int], int] = {}    # (guild, user) → коли вийшов з войсу
         self.audit_seen: dict[int, dict[int, int]] = {}    # guild → {id запису аудиту: врахована к-сть}
         self.audit_lock: dict[int, asyncio.Lock] = {}
 
@@ -330,6 +342,7 @@ class MonitorBot(commands.Bot):
         flush_logs.start()
         heartbeat.start()
         weekly_summary.start()
+        progress_loop.start()
 
 
 bot = MonitorBot()
@@ -509,6 +522,10 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
             spawn(resolve_leave(member, before.channel, ts, dur))
         else:
             spawn(resolve_switch(member, before.channel, after.channel, ts))
+        try:
+            after_voice_change(g, member.id, before.channel, after.channel, dur, ts)
+        except Exception:  # noqa: BLE001 — досягнення не мають ламати журнал
+            log.exception("achievements/records failed")
     else:
         tracker.update(key, after, ts)
 
@@ -533,6 +550,13 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
 
 @tasks.loop(seconds=LOG_FLUSH)
 async def flush_logs():
+    for gid in list(bot.announce):  # досягнення й рекорди — у публічний канал
+        lines = bot.announce.pop(gid)
+        guild = bot.get_guild(gid)
+        channel = announce_channel(guild) if guild else None
+        if channel:
+            for i in range(0, len(lines), 10):
+                await _send(channel, "\n".join(lines[i:i + 10]))
     for gid in list(bot.pending):
         lines = bot.pending.pop(gid)
         s = db.settings(gid)
@@ -591,6 +615,27 @@ async def weekly_summary():
             log.exception("role rotation failed in %s", g.id)
 
 
+@tasks.loop(minutes=5)
+async def progress_loop():
+    """Досягнення, що «дозрівають» під час сесії (марафон, мовчання, години), і щоденні рекорди."""
+    for (gid, uid) in list(tracker.open):
+        guild = bot.get_guild(gid)
+        if guild:
+            try:
+                check_achievements(guild, uid)
+            except Exception:  # noqa: BLE001
+                log.exception("achievement check failed")
+    today = dt.datetime.now(TZ).date().isoformat()
+    for g in bot.guilds:
+        if db.meta(f"daily:{g.id}") != today:
+            db.set_meta(f"daily:{g.id}", today)
+            try:
+                daily_records(g)
+            except Exception:  # noqa: BLE001
+                log.exception("daily records failed")
+
+
+@progress_loop.before_loop
 @weekly_summary.before_loop
 @heartbeat.before_loop
 @flush_logs.before_loop
@@ -633,21 +678,61 @@ def count_events(gid: int, since: int, kinds: tuple, uid: int | None = None, act
     return db.q(sql, params)[0][0]
 
 
+def hour_chunks(start: float, end: float):
+    """(місцевий час початку шматка, секунд) — інтервал, порізаний по межах годин."""
+    t = start
+    while t < end:
+        d = dt.datetime.fromtimestamp(t, TZ)
+        nxt = (d.replace(minute=0, second=0, microsecond=0) + dt.timedelta(hours=1)).timestamp()
+        if nxt <= t:
+            nxt = t + 3600
+        step = min(end, nxt) - t
+        yield d, step
+        t += step
+
+
 def spread(rows, since: int, now: int) -> tuple[list[float], list[float]]:
     """Розкласти час сесій по годинах доби й днях тижня (місцевий час)."""
     hours, days = [0.0] * 24, [0.0] * 7
     for r in rows:
-        t, end = max(r["start"], since), min(r["end"], now)
-        while t < end:
-            d = dt.datetime.fromtimestamp(t, TZ)
-            nxt = (d.replace(minute=0, second=0, microsecond=0) + dt.timedelta(hours=1)).timestamp()
-            if nxt <= t:
-                nxt = t + 3600
-            step = min(end, nxt) - t
+        for d, step in hour_chunks(max(r["start"], since), min(r["end"], now)):
             hours[d.hour] += step
             days[d.weekday()] += step
-            t += step
     return hours, days
+
+
+def per_day(rows, since: int = 0, now: int | None = None) -> dict[dt.date, float]:
+    """Секунди у войсі по місцевих датах."""
+    now = now or now_ts()
+    out: dict[dt.date, float] = {}
+    for r in rows:
+        for d, step in hour_chunks(max(r["start"], since), min(r["end"], now)):
+            out[d.date()] = out.get(d.date(), 0) + step
+    return out
+
+
+def streaks(days: set[dt.date], today: dt.date | None = None) -> tuple[int, int]:
+    """(поточний стрік, найдовший) — днів поспіль у войсі. Поточний живий, якщо був сьогодні або вчора."""
+    if not days:
+        return 0, 0
+    today = today or dt.datetime.now(TZ).date()
+    best = run = 0
+    prev = None
+    for d in sorted(days):
+        run = run + 1 if prev and (d - prev).days == 1 else 1
+        best = max(best, run)
+        prev = d
+    cur = 0
+    d = today if today in days else today - dt.timedelta(days=1)
+    while d in days:
+        cur += 1
+        d -= dt.timedelta(days=1)
+    return cur, best
+
+
+def user_streak(gid: int, uid: int) -> tuple[int, int]:
+    rows = session_rows(gid, 0, now_ts(), uid)
+    return streaks({d for d, s in per_day(rows).items() if s >= 60})
 
 
 def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
@@ -763,6 +848,9 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
     e.add_field(name="🏆 Найдовше", value=f"{fmt_dur(longest['end'] - longest['start'])}\n-# <t:{longest['start']}:d>")
     e.add_field(name="🔇 З вимкненим мікро", value=f"{fmt_dur(muted)} ({muted * 100 // max(total, 1)}%)")
     e.add_field(name="📺 Стрімив", value=fmt_dur(stream) if stream else "—")
+    cur, best = user_streak(gid, user.id)
+    e.add_field(name="🔥 Стрік", value=f"{plural(cur, 'день', 'дні', 'днів')}\n-# рекорд: {best}")
+    e.add_field(name="🏅 Досягнення", value=f"{len(earned(gid, user.id))} з {len(ACHIEVEMENTS)}")
     e.add_field(name="📍 Улюблені канали", inline=False,
                 value="\n".join(f"<#{c}> — {fmt_dur(t)}" for c, t in fav))
 
@@ -797,6 +885,9 @@ async def top_cmd(inter: discord.Interaction, period: int = 7):
         lines = []
         for i, (u, t) in enumerate(times, 1):
             mark = " 🟢" if (gid, u) in tracker.open else ""
+            streak = user_streak(gid, u)[0]
+            if streak >= 2:
+                mark += f" 🔥{streak}"
             lines.append(f"`{i:>2}.` <@{u}>{mark}\n`{bar(t, peak, 14)}` {fmt_dur(t)}")
         e.description = "\n".join(lines)
         e.set_footer(text="🟢 — зараз у голосовому")
@@ -1396,6 +1487,215 @@ async def roles_optout(inter: discord.Interaction):
         ephemeral=True)
 
 
+# ─── Досягнення й рекорди ───────────────────────────────────────────────────
+
+HOUR = 3600
+DAY = 86400
+
+
+@dataclass
+class Ach:
+    key: str
+    name: str
+    desc: str
+    test: object            # профіль → bool
+    secret: bool = False    # умову не видно, поки не отримаєш
+
+
+ACHIEVEMENTS = [
+    Ach("first", "🐣 Перший раз", "вперше зайти у войс", lambda p: p["sessions"] > 0),
+    Ach("h10", "⏳ Десятка", "10 годин у войсі загалом", lambda p: p["total"] >= 10 * HOUR),
+    Ach("h100", "💯 Сотка", "100 годин у войсі загалом", lambda p: p["total"] >= 100 * HOUR),
+    Ach("h1000", "🗿 Тисячник", "1000 годин у войсі загалом", lambda p: p["total"] >= 1000 * HOUR),
+    Ach("marathon", "🏃 Марафон", "10 годин підряд, не виходячи з каналу", lambda p: p["longest"] >= 10 * HOUR),
+    Ach("silence", "🤐 Обітниця мовчання", "5 годин підряд у муті", lambda p: p["mute_stretch"] >= 5 * HOUR),
+    Ach("night10", "🦉 Нічний житель", "сидіти у войсі після опівночі в 10 різних ночей", lambda p: p["nights"] >= 10),
+    Ach("streak7", "🔥 Тиждень у вогні", "заходити у войс 7 днів поспіль", lambda p: p["streak_best"] >= 7),
+    Ach("streak30", "🌋 Місяць у вогні", "заходити у войс 30 днів поспіль", lambda p: p["streak_best"] >= 30),
+    Ach("tourist", "🧭 Турист", "посидіти в 10 різних голосових каналах", lambda p: p["channels"] >= 10),
+    Ach("soul", "🤝 Душа сервера", "посидіти хоча б 5 хв з 20 різними людьми", lambda p: p["friends"] >= 20),
+    Ach("tv", "📺 Свій телеканал", "10 годин стріму загалом", lambda p: p["stream"] >= 10 * HOUR),
+    Ach("clicker", "🎛️ Клацач", "вимкнути мікрофон 100 разів", lambda p: p["mutes"] >= 100),
+    Ach("kicked", "👢 Літаюча тапка", "бути викинутим з войсу 10 разів", lambda p: p["kicked"] >= 10),
+    Ach("sheriff", "🩴 Шериф", "25 дій модерації: викинути, перекинути, заглушити", lambda p: p["did_mod"] >= 25),
+    Ach("oldtimer", "🎂 Старожил", "перша сесія — понад 30 днів тому",
+        lambda p: p["first"] is not None and p["now"] - p["first"] >= 30 * DAY),
+    Ach("party", "🎉 Вечірка", "бути в каналі, де одночасно 8+ людей", lambda p: p.get("party", False)),
+    Ach("t444", "👻 4:44", "зайти у войс рівно о 4:44", lambda p: p.get("at444", False), secret=True),
+    Ach("dawn", "🌅 Ранок, кава, войс", "зайти у войс між 5:00 і 6:00 ранку", lambda p: p.get("dawn", False), secret=True),
+    Ach("boomerang", "🪃 Бумеранг", "повернутись у войс менш ніж за 30 секунд після виходу",
+        lambda p: p.get("boomerang", False), secret=True),
+]
+ACH_BY_KEY = {a.key: a for a in ACHIEVEMENTS}
+
+
+def user_profile(gid: int, uid: int, now: int) -> dict:
+    """Усе, що потрібно для перевірки досягнень, за весь час."""
+    rows = session_rows(gid, 0, now, uid)
+    seg = tracker.open.get((gid, uid))
+    live = tracker.live((gid, uid), now)
+    nights: dict[dt.date, float] = {}
+    for r in rows:
+        for d, step in hour_chunks(r["start"], r["end"]):
+            if d.hour < 5:
+                nights[d.date()] = nights.get(d.date(), 0) + step
+    days = {d for d, s in per_day(rows, 0, now).items() if s >= 60}
+    _, best = streaks(days)
+
+    def cnt(sql: str, *params) -> int:
+        return db.q(sql, (gid, uid, *params))[0][0]
+
+    mod = ",".join("?" * len(MOD_KINDS))
+    return {
+        "now": now,
+        "sessions": len(rows),
+        "total": sum(r["end"] - r["start"] for r in rows),
+        "longest": max((r["end"] - r["start"] for r in rows), default=0),
+        "channels": len({r["channel_id"] for r in rows}),
+        "stream": sum(r["streaming"] for r in rows) + live["streaming"],
+        "first": min((r["start"] for r in rows), default=None),
+        "nights": sum(1 for s in nights.values() if s >= 60),
+        "streak_best": best,
+        "mute_stretch": now - seg.mute_since if seg and seg.mute_since is not None else 0,
+        "mutes": cnt("SELECT COUNT(*) FROM events WHERE guild_id=? AND user_id=? AND kind='self_mute'"),
+        "kicked": cnt("SELECT COUNT(*) FROM events WHERE guild_id=? AND user_id=? AND kind='kick'"),
+        "did_mod": cnt(f"SELECT COUNT(*) FROM events WHERE guild_id=? AND actor_id=? AND kind IN ({mod})", *MOD_KINDS),
+        "friends": cnt(
+            "SELECT COUNT(DISTINCT b.user_id) FROM sessions a JOIN sessions b"
+            " ON b.guild_id = a.guild_id AND b.channel_id = a.channel_id AND b.user_id != a.user_id"
+            " WHERE a.guild_id=? AND a.user_id=?"
+            " AND MIN(COALESCE(a.end, ?), COALESCE(b.end, ?)) - MAX(a.start, b.start) >= 300", now, now),
+    }
+
+
+def earned(gid: int, uid: int) -> dict[str, int]:
+    return {r["key"]: r["ts"] for r in db.q("SELECT key, ts FROM achievements WHERE guild_id=? AND user_id=?", (gid, uid))}
+
+
+def check_achievements(guild: discord.Guild, uid: int, **flags) -> list[Ach]:
+    have = earned(guild.id, uid)
+    todo = [a for a in ACHIEVEMENTS if a.key not in have]
+    if not todo:
+        return []
+    now = now_ts()
+    p = user_profile(guild.id, uid, now)
+    p.update(flags)
+    new = [a for a in todo if a.test(p)]
+    for a in new:
+        db.x("INSERT OR IGNORE INTO achievements(guild_id, user_id, key, ts) VALUES(?, ?, ?, ?)", (guild.id, uid, a.key, now))
+        bot.announce.setdefault(guild.id, []).append(
+            f"🏅 <@{uid}> отримує досягнення **{a.name}**\n-# {a.desc}")
+    return new
+
+
+RECORD_INFO = {   # ключ → (назва, формат, з якого значення вже варто оголошувати)
+    "longest_session": ("🕐 Найдовша сесія", fmt_dur, HOUR),
+    "max_concurrent": ("👥 Найбільше людей у войсі одночасно",
+                       lambda v: plural(v, "людина", "людини", "людей"), 5),
+    "busiest_day": ("📅 Найактивніший день сервера", fmt_dur, 2 * HOUR),
+    "longest_streak": ("🔥 Найдовший стрік", lambda v: plural(v, "день", "дні", "днів") + " поспіль", 3),
+}
+
+
+def update_record(guild: discord.Guild, key: str, value: float, uid: int | None, ts: int) -> None:
+    cur = db.q("SELECT value, user_id FROM records WHERE guild_id=? AND key=?", (guild.id, key))
+    if cur and value <= cur[0]["value"]:
+        return
+    db.x("INSERT OR REPLACE INTO records(guild_id, key, value, user_id, ts) VALUES(?, ?, ?, ?, ?)",
+         (guild.id, key, value, uid, ts))
+    title, fmt, worth = RECORD_INFO[key]
+    if cur and value >= worth:  # перший запис ставимо мовчки — це ще не «рекорд», а старт
+        who = f" — <@{uid}>" if uid else ""
+        prev = fmt(cur[0]["value"]) + (f", <@{cur[0]['user_id']}>" if cur[0]["user_id"] else "")
+        bot.announce.setdefault(guild.id, []).append(
+            f"🏆 **Новий рекорд сервера!** {title}{who}: **{fmt(value)}**\n-# попередній: {prev}")
+
+
+def after_voice_change(g: discord.Guild, uid: int, before_ch, after_ch, dur: int | None, ts: int) -> None:
+    key = (g.id, uid)
+    if before_ch and dur is not None:
+        update_record(g, "longest_session", dur, uid, ts)
+    if before_ch and not after_ch:
+        bot.last_left[key] = ts
+    flags: dict = {}
+    if after_ch:
+        if before_ch is None:
+            lt = dt.datetime.fromtimestamp(ts, TZ)
+            flags["at444"] = lt.hour == 4 and lt.minute == 44
+            flags["dawn"] = lt.hour == 5
+            left = bot.last_left.get(key)
+            flags["boomerang"] = left is not None and ts - left <= 30
+        in_guild = [(u, seg) for (gid, u), seg in tracker.open.items() if gid == g.id]
+        update_record(g, "max_concurrent", len(in_guild), None, ts)
+        here = [u for u, seg in in_guild if seg.channel_id == after_ch.id]
+        if len(here) >= 8:
+            flags["party"] = True
+            for u in here:
+                if u != uid:
+                    check_achievements(g, u, party=True)
+    check_achievements(g, uid, **flags)
+
+
+def daily_records(g: discord.Guild) -> None:
+    """Раз на добу: учорашній день і стріки."""
+    today0 = dt.datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    y0, y1 = int((today0 - dt.timedelta(days=1)).timestamp()), int(today0.timestamp())
+    total = sum(clip(r, y0, y1) for r in session_rows(g.id, y0, y1))
+    if total:
+        update_record(g, "busiest_day", total, None, y0)
+    recent = {r["user_id"] for r in session_rows(g.id, y0 - DAY, now_ts())}
+    for uid in recent:
+        _, best = user_streak(g.id, uid)
+        if best:
+            update_record(g, "longest_streak", best, uid, y0)
+
+
+@bot.tree.command(name="achievements", description="Досягнення — свої або чужі")
+@app_commands.describe(user="Чиї досягнення (за замовчуванням — твої)")
+@app_commands.guild_only()
+async def achievements_cmd(inter: discord.Interaction, user: discord.Member | None = None):
+    user = user or inter.user
+    have = earned(inter.guild_id, user.id)
+    e = discord.Embed(color=ACCENT, title=f"🏅 Досягнення — {user.display_name} ({len(have)}/{len(ACHIEVEMENTS)})")
+    e.set_thumbnail(url=user.display_avatar.url)
+    got, locked = [], []
+    for a in sorted(ACHIEVEMENTS, key=lambda a: have.get(a.key, 1 << 62)):
+        if a.key in have:
+            got.append(f"**{a.name}** · <t:{have[a.key]}:d>\n-# {a.desc}")
+        elif a.secret:
+            locked.append("🔒 ??? — секретне")
+        else:
+            locked.append(f"🔒 {a.name} — {a.desc}")
+    e.description = "\n".join(got) or "Поки жодного. Час заходити у войс 🎧"
+    e.add_field(name="Ще попереду", value="\n".join(locked)[:1024] or "Зібрано все! 🤯", inline=False)
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="records", description="Рекорди сервера")
+@app_commands.guild_only()
+async def records_cmd(inter: discord.Interaction):
+    gid, now = inter.guild_id, now_ts()
+    e = discord.Embed(color=ACCENT, title="🏆 Рекорди сервера")
+    stored = {r["key"]: r for r in db.q("SELECT * FROM records WHERE guild_id=?", (gid,))}
+    lines = []
+    for key, (title, fmt, _) in RECORD_INFO.items():
+        r = stored.get(key)
+        if r:
+            who = f" — <@{r['user_id']}>" if r["user_id"] else ""
+            lines.append(f"{title}{who}\n**{fmt(r['value'])}** · <t:{r['ts']}:D>")
+        else:
+            lines.append(f"{title}\n-# ще не встановлено")
+    times = per_user_time(gid, 0, now)
+    if times:
+        uid, t = max(times.items(), key=lambda kv: kv[1])
+        lines.append(f"⏱️ Найбільше часу у войсі загалом — <@{uid}>\n**{fmt_dur(t)}**")
+    top_ach = db.q("SELECT user_id, COUNT(*) n FROM achievements WHERE guild_id=? GROUP BY user_id ORDER BY n DESC LIMIT 1", (gid,))
+    if top_ach:
+        lines.append(f"🏅 Найбільше досягнень — <@{top_ach[0]['user_id']}>\n**{top_ach[0]['n']} з {len(ACHIEVEMENTS)}**")
+    e.description = "\n\n".join(lines)
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
 # ─── /help ──────────────────────────────────────────────────────────────────
 
 HELP_INTRO = (
@@ -1448,6 +1748,12 @@ HELP_ROLES = (
     "`/roles list` — хто що носить і за що · `/roles optout` — не брати участь\n"
     "`/roles enable` · `/roles disable` · `/roles refresh` — для адмінів"
 )
+HELP_ACH = (
+    "### 🏅 Досягнення · 🔥 стріки · 🏆 рекорди\n"
+    "20 досягнень назавжди (3 секретні) — бот оголошує їх у каналі статистики. "
+    "Стрік — скільки днів поспіль ти заходиш у войс. Рекорди сервера оголошуються, коли їх побито.\n"
+    "`/achievements [@людина]` · `/records` — бачать усі"
+)
 HELP_ACCESS = (
     "-# 🔒 Статистику бачать адміни, люди з правом «Керувати сервером» і ролі з `/setup role-add`. "
     "Відповіді на команди бачиш лише ти."
@@ -1464,6 +1770,7 @@ class MonHelpLayout(discord.ui.LayoutView):
             discord.ui.TextDisplay(HELP_HOW), sep(),
             discord.ui.TextDisplay(HELP_STATS), sep(),
             discord.ui.TextDisplay(HELP_ROLES), sep(),
+            discord.ui.TextDisplay(HELP_ACH), sep(),
             discord.ui.TextDisplay(HELP_SETUP), sep(),
             discord.ui.TextDisplay(HELP_ACCESS),
             accent_color=ACCENT,
