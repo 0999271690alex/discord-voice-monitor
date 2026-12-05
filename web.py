@@ -1,4 +1,4 @@
-"""Сайт статистики голосових: вхід через Discord, доступ — як у бота (адміни + ролі з /setup role-add).
+"""Сайт статистики серверу: вхід через Discord, доступ — як у бота (адміни + ролі з /setup role-add).
 
 Запуск: venv/bin/uvicorn web:app --host 127.0.0.1 --port 8080
 Назовні його виставляє Tailscale Funnel (HTTPS), порт на роутері відкривати не треба.
@@ -239,7 +239,7 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)} · {esc(dirs.guild_name)}</title>
 <meta name="robots" content="noindex, nofollow">
-<meta name="description" content="Статистика голосових каналів Discord-сервера: час у войсі, лідерборди, рекорди.">
+<meta name="description" content="Статистика Discord-серверу: час у войсі, лідерборди, рекорди.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#111214">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%8A%3C/text%3E%3C/svg%3E">
@@ -250,7 +250,7 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
 <body>
 <a class="skip" href="#main">Перейти до вмісту</a>
 <header class="top"><div class="top-in">
-<a class="brand" href="/">{logo}<span>{esc(dirs.guild_name)}<small>статистика голосових</small></span></a>
+<a class="brand" href="/">{logo}<span>{esc(dirs.guild_name)}<small>статистика серверу</small></span></a>
 {nav}{me}
 </div></header>
 <main id="main" tabindex="-1">
@@ -448,7 +448,7 @@ async def login_page(request: Request):
     except Exception:  # noqa: BLE001 — сторінка входу має відкриватись завжди
         pass
     return page("Вхід", f"""<div class="card center-card"><span class="big" aria-hidden="true">🎧</span>
-<h1>Статистика голосових</h1>
+<h1>Статистика серверу</h1>
 <p>Хто, коли і скільки сидів у войсі, лідерборди, рекорди й музика. Вхід — для адмінів і ролей з доступом.</p>
 <p><a class="btn" href="/login">{DISCORD_SVG}Увійти через Discord</a></p>
 <p class="muted small">Бот бачить лише твоє ім'я та аватарку — більше нічого.</p></div>""")
