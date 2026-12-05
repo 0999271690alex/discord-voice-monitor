@@ -96,7 +96,7 @@ def asset(name: str) -> str:
     return f"/static/{name}?v={ASSETS[name][2]}"
 
 
-CSP = ("default-src 'self'; img-src 'self' https://cdn.discordapp.com https://*.steamstatic.com https://*.wgcdn.co data:; script-src 'self'; "
+CSP = ("default-src 'self'; img-src 'self' https://cdn.discordapp.com https://*.steamstatic.com https://*.wgcdn.co https://api.worldoftanks.eu https://api.worldoftanks.com https://api.worldoftanks.asia data:; script-src 'self'; "
        "style-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'; object-src 'none'")
 
@@ -772,19 +772,28 @@ def steam_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
               for a, (n, t) in period]
     lib = core.steam_library_of(gid, uid)
     total = sum(r["forever"] for r in lib) * 60
-    rows_l = [f'<tr><td>{game_cell(r["appid"], r["name"])}</td><td class="num">{esc(core.fmt_hours(r["forever"]))}</td>'
-              f'<td class="num muted">{esc(core.fmt_hours(r["two_weeks"])) if r["two_weeks"] else "—"}</td></tr>'
-              for r in lib[:8]]
-    left = (table(f"Ігри {PERIOD_IN[p]}", ["Гра", "", "#Час"], rows_p) if rows_p
-            else empty(("За цей період бот не бачив ігор. Steam не віддає історію — бот рахує з моменту прив'язки акаунта"
-                   if link["public"] else "Профіль Steam закритий — Steam не каже, у що людина грає"), "🎮"))
-    right = (table("Бібліотека Steam за годинами", ["Гра", "#Усього", "#2 тижні"], rows_l)
+    lpeak = lib[0]["forever"] if lib else 1
+    rows_l = [f'<tr><td>{game_cell(r["appid"], r["name"])}</td><td>{bar(r["forever"], lpeak)}</td>'
+              f'<td class="num">{esc(core.fmt_hours(r["forever"]))}</td></tr>' for r in lib[:10]]
+    recent = sorted((r for r in lib if r["two_weeks"]), key=lambda r: -r["two_weeks"])[:10]
+    rpeak = recent[0]["two_weeks"] if recent else 1
+    rows_r = [f'<tr><td>{game_cell(r["appid"], r["name"])}</td><td>{bar(r["two_weeks"], rpeak)}</td>'
+              f'<td class="num">{esc(core.fmt_hours(r["two_weeks"]))}</td></tr>' for r in recent]
+    left = (table("Ігри за останні 2 тижні", ["Гра", "", "#Час"], rows_r)
+            + f'<p class="muted small">Разом {esc(core.fmt_hours(sum(r["two_weeks"] for r in recent)))} — дані Steam</p>'
+            if rows_r else empty("За останні 2 тижні Steam не бачив ігор" if lib
+                                 else "Бібліотека прихована або ще завантажується", "🎮"))
+    if rows_p:
+        left += f'<h3>Бот бачив {PERIOD_IN[p]}</h3>' + table(f"Ігри {PERIOD_IN[p]}", ["Гра", "", "#Час"], rows_p)
+    elif not link["public"]:
+        left += '<p class="muted small">Профіль Steam закритий — Steam не каже, у що людина грає.</p>'
+    right = (table("Бібліотека Steam за годинами", ["Гра", "", "#Усього"], rows_l)
              + joke(fun.time_joke(total, "total", set()), small=True) if rows_l
              else empty("Бібліотека прихована або ще завантажується", "🔒"))
     return (f'<div class="stack"></div><section class="card" aria-labelledby="st-h"><h2 id="st-h">🎮 Steam · {head_}'
             f'<span class="hint">{esc(core.fmt_hours(total // 60)) + " у Steam за весь час" if total else ""}</span></h2>'
             + "".join(parts)
-            + f'<div class="grid g2"><div><h3>Що грав(-ла) {PERIOD_IN[p]}</h3>{left}</div>'
+            + f'<div class="grid g2"><div><h3>🔥 Останні 2 тижні</h3>{left}</div>'
               f'<div><h3>Найбільше годин у Steam</h3>{right}</div></div></section>')
 
 
@@ -816,9 +825,25 @@ def games_html(gid: int, p: int) -> str:
         out.append(f'<section class="card" aria-labelledby="gl-h"><h2 id="gl-h"><span class="live-dot" aria-hidden="true">'
                    f'</span>Зараз грають<span class="hint">{len(live)}</span></h2><ul class="chips" role="list">{chips}</ul></section>'
                    '<div class="stack"></div>')
+    recent = core.db.q("SELECT appid, MAX(name) name, SUM(two_weeks) t, COUNT(DISTINCT user_id) n FROM steam_library "
+                       "WHERE guild_id=? AND two_weeks>0 GROUP BY appid ORDER BY t DESC LIMIT 15", (gid,))
+    if recent:
+        rpeak = recent[0]["t"]
+        rtr = [f'<tr><td class="rank">{medal(i)}</td><td>{game_cell(r["appid"], r["name"])}</td><td>{bar(r["t"], rpeak)}</td>'
+               f'<td class="num">{esc(core.fmt_hours(r["t"]))}</td><td class="num">{r["n"]}</td></tr>' for i, r in enumerate(recent)]
+        rpl = core.db.q("SELECT user_id, SUM(two_weeks) t FROM steam_library WHERE guild_id=? AND two_weeks>0 "
+                        "GROUP BY user_id ORDER BY t DESC LIMIT 15", (gid,))
+        ppeak = rpl[0]["t"] if rpl else 1
+        rpr = [f'<tr><td class="rank">{medal(i)}</td><td>{who(r["user_id"])}</td><td>{bar(r["t"], ppeak)}</td>'
+               f'<td class="num">{esc(core.fmt_hours(r["t"]))}</td></tr>' for i, r in enumerate(rpl)]
+        out.append('<div class="grid g2"><section class="card" aria-labelledby="g2-h"><h2 id="g2-h">🔥 Ігри за останні 2 тижні'
+                   '<span class="hint">дані Steam</span></h2>'
+                   + table("Ігри за 2 тижні", ["Місце", "Гра", "", "#Час", "#Гравців"], rtr) + '</section>'
+                   '<section class="card" aria-labelledby="g2p-h"><h2 id="g2p-h">🕹️ Хто найбільше грав за 2 тижні</h2>'
+                   + table("Гравці за 2 тижні", ["Місце", "Хто", "", "#Час"], rpr) + '</section></div><div class="stack"></div>')
     games = sorted(core.per_game_time(gid, since, now).items(), key=lambda kv: -kv[1][1])
     if not games:
-        out.append(f'<section class="card">{empty("За цей період ніхто не грав (або профілі Steam закриті)", "🎮")}</section>')
+        out.append(f'<section class="card">{empty(f"Бот рахує ігри з моменту привʼязки акаунтів — {PERIOD_IN[p]} поки нічого", "🎮")}</section>')
     else:
         total = sum(t for _, (_, t) in games)
         out.append(joke(f"Разом {core.fmt_dur(total)} в іграх — " + fun.time_joke(total, "total", set())))
@@ -862,7 +887,8 @@ def games_html(gid: int, p: int) -> str:
 
 def tank_cell(tank_id: int) -> str:
     v = core.vehicle(tank_id)
-    icon = v["icon"] if v and str(v.get("icon") or "").startswith("https://") else ""
+    icon = str(v.get("icon") or "").replace("http://", "https://", 1) if v else ""
+    icon = icon if icon.startswith("https://") else ""
     img = (f'<img class="tank" src="{esc(icon)}" alt="" width="60" height="36" loading="lazy" decoding="async">'
            if icon else '<span class="tank tank-none" aria-hidden="true">🪖</span>')
     return f'<span class="game">{img}<span>{esc(wot.tank_label(v, tank_id))}</span></span>'
