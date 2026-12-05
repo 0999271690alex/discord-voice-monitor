@@ -394,6 +394,24 @@ def record(gid: int, ts: int, kind: str, user: int, actor: int | None = None,
         (ts, next(bot.seq) if seq is None else seq, f"-# <t:{ts}:T>{note}\n{describe(kind, user, actor, ch, other, dur)}"))
 
 
+WEB_URL = os.getenv("WEB_URL", "").rstrip("/")
+
+
+def site_view(path: str = "/", label: str = "📊 Відкрити на сайті") -> discord.ui.View | None:
+    """Кнопка-посилання на сайт статистики (якщо сайт налаштований)."""
+    if not WEB_URL.startswith("https://"):
+        return None
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label=label, url=WEB_URL + path))
+    return view
+
+
+def site(path: str = "/", label: str = "📊 Відкрити на сайті") -> dict:
+    """{"view": кнопка} для send/send_message, або {} якщо сайту немає."""
+    view = site_view(path, label)
+    return {"view": view} if view else {}
+
+
 # — журнал аудиту: хто це зробив —
 
 async def seed_audit(guild: discord.Guild) -> None:
@@ -700,7 +718,7 @@ async def weekly_summary():
                 e.set_image(url=None)
                 f = None
             extra = {"file": f} if f else {}
-            await channel.send(embed=e, allowed_mentions=discord.AllowedMentions.none(), **extra)
+            await channel.send(embed=e, allowed_mentions=discord.AllowedMentions.none(), **site("/?p=7", "📊 Уся статистика тижня"), **extra)
             await send_leaderboard(channel, g, 7)
         except discord.HTTPException as e:
             log.warning("summary send failed: %s", e)
@@ -1105,8 +1123,8 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
                      user.display_name)
     if f:
         e.set_image(url="attachment://chart.png")
-        return await inter.response.send_message(embed=e, file=f, ephemeral=True)
-    await inter.response.send_message(embed=e, ephemeral=True)
+        return await inter.response.send_message(embed=e, file=f, ephemeral=True, **site(f"/u/{user.id}?p={period}", "📊 Профіль на сайті"))
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/u/{user.id}?p={period}", "📊 Профіль на сайті"))
 
 
 @bot.tree.command(name="top", description="Хто найбільше сидить у голосових")
@@ -1134,7 +1152,7 @@ async def top_cmd(inter: discord.Interaction, period: int = 7):
         joke = fun.time_joke(peak, "total")
         e.description = "\n".join(lines) + (f"\n\n> {joke}" if joke else "")
         e.set_footer(text="🟢 — зараз у голосовому · 🔥 — стрік днів поспіль")
-    await inter.response.send_message(embed=e, ephemeral=True)
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/?p={period}"))
 
 
 @bot.tree.command(name="online", description="Хто зараз у голосових і скільки сидить")
@@ -1158,7 +1176,7 @@ async def online_cmd(inter: discord.Interaction):
             lines.append(f"<@{u}> {icons} · з <t:{seg.start}:R>")
         channel = inter.guild.get_channel(ch)
         e.add_field(name=f"🔊 {channel.name if channel else ch} ({len(people)})", value="\n".join(lines), inline=False)
-    await inter.response.send_message(embed=e, ephemeral=True)
+    await inter.response.send_message(embed=e, ephemeral=True, **site("/"))
 
 
 @bot.tree.command(name="history", description="Останні події в голосових (вхід, вихід, хто кого викинув…)")
@@ -1184,7 +1202,7 @@ async def history_cmd(inter: discord.Interaction, user: discord.Member | None = 
             break
         text = line + "\n" + text
     e.description = text or "Подій ще немає."
-    await inter.response.send_message(embed=e, ephemeral=True)
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/history?user={user.id}" if user else "/history", "📜 Уся історія на сайті"))
 
 
 @bot.tree.command(name="activity", description="Коли сервер найактивніший: години доби й дні тижня")
@@ -1209,8 +1227,8 @@ async def activity_cmd(inter: discord.Interaction, period: int = 7, user: discor
     f = await render(chart_activity, hours, wdays, f"Активність {PERIOD_NAME[period]}{who}")
     if f:
         e.set_image(url="attachment://chart.png")
-        return await inter.response.send_message(embed=e, file=f, ephemeral=True)
-    await inter.response.send_message(embed=e, ephemeral=True)
+        return await inter.response.send_message(embed=e, file=f, ephemeral=True, **site(f"/u/{user.id}?p={period}" if user else f"/?p={period}"))
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/u/{user.id}?p={period}" if user else f"/?p={period}"))
 
 
 @bot.tree.command(name="moderation", description="Хто кого викидав, перекидав і глушив")
@@ -1247,7 +1265,7 @@ async def moderation_cmd(inter: discord.Interaction, period: int = 7):
             for r in recent
         )[:1024])
         e.set_footer(text="👢 викинув(-ла) з каналу · ↪️ перекинув(-ла) · 🔇 серверний мут · 🙉 вимкнув(-ла) звук")
-    await inter.response.send_message(embed=e, ephemeral=True)
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/moderation?p={period}"))
 
 
 @bot.tree.command(name="summary", description="Підсумок по серверу (як щотижневий)")
@@ -1258,8 +1276,8 @@ async def moderation_cmd(inter: discord.Interaction, period: int = 7):
 async def summary_cmd(inter: discord.Interaction, period: int = 7):
     e, f = await summary_with_chart(inter.guild, period)
     if f:
-        return await inter.response.send_message(embed=e, file=f, ephemeral=True)
-    await inter.response.send_message(embed=e, ephemeral=True)
+        return await inter.response.send_message(embed=e, file=f, ephemeral=True, **site(f"/?p={period}"))
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/?p={period}"))
 
 
 async def summary_with_chart(guild: discord.Guild, days: int) -> tuple[discord.Embed, discord.File | None]:
@@ -1645,8 +1663,10 @@ def leaderboard_embeds(guild: discord.Guild, days: int = 7) -> list[discord.Embe
 
 
 async def send_leaderboard(channel, guild: discord.Guild, days: int = 7) -> None:
-    for e in leaderboard_embeds(guild, days):
-        await channel.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+    embeds = leaderboard_embeds(guild, days)
+    for i, e in enumerate(embeds):
+        extra = site(f"/leaderboard?p={days}", "🏆 Лідерборд на сайті") if i == len(embeds) - 1 else {}
+        await channel.send(embed=e, allowed_mentions=discord.AllowedMentions.none(), **extra)
 
 
 @bot.tree.command(name="leaderboard", description="Лідерборд по кожному показнику — з приколами")
@@ -1658,9 +1678,10 @@ async def leaderboard_cmd(inter: discord.Interaction, period: int = 7):
     if not embeds:
         return await inter.response.send_message("Поки нема кого рахувати 😴", ephemeral=True)
     none = discord.AllowedMentions.none()
-    await inter.response.send_message(embed=embeds[0], allowed_mentions=none)
-    for e in embeds[1:]:
-        await inter.followup.send(embed=e, allowed_mentions=none)
+    link = site(f"/leaderboard?p={period}", "🏆 Лідерборд на сайті")
+    await inter.response.send_message(embed=embeds[0], allowed_mentions=none, **(link if len(embeds) == 1 else {}))
+    for i, e in enumerate(embeds[1:], 2):
+        await inter.followup.send(embed=e, allowed_mentions=none, **(link if i == len(embeds) else {}))
 
 
 def pick_winner(data: dict[int, Week], d: RoleDef) -> tuple[int, float] | None:
@@ -2084,7 +2105,7 @@ async def achievements_cmd(inter: discord.Interaction, user: discord.Member | No
             locked.append(f"🔒 {ach_label(a)} — {a.desc}")
     e.description = (f"{tier_counts(have)}\n\n" + "\n".join(got)) if got else "Поки жодного. Час заходити у войс 🎧"
     e.add_field(name="Ще попереду", value="\n".join(locked)[:1024] or "Зібрано все! 🤯", inline=False)
-    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none(), **site(f"/u/{user.id}", "🏅 Усі досягнення на сайті"))
 
 
 @bot.tree.command(name="records", description="Рекорди сервера")
@@ -2109,7 +2130,7 @@ async def records_cmd(inter: discord.Interaction):
     if top_ach:
         lines.append(f"🏅 Найбільше досягнень — <@{top_ach[0]['user_id']}>\n**{top_ach[0]['n']} з {len(ACHIEVEMENTS)}**")
     e.description = "\n\n".join(lines)
-    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none(), **site("/records", "🏆 Рекорди на сайті"))
 
 
 # ─── Музика (дані пише музичний бот) ────────────────────────────────────────
@@ -2180,7 +2201,7 @@ async def music_top(inter: discord.Interaction, period: int = 30):
     if artists:
         e.add_field(name="🎤 Виконавці / канали", inline=False, value="\n".join(
             f"{clean_md(r['uploader'], 40)} · ×{r['n']}" for r in artists))
-    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none(), **site("/music", "🎵 Музика на сайті"))
 
 
 @music_group.command(name="dj", description="Хто головний діджей сервера")
@@ -2201,7 +2222,7 @@ async def music_dj(inter: discord.Interaction, period: int = 30):
             + (f" · скіпнули {r['s']}" if r["s"] else "")
             for i, r in enumerate(rows))
         e.set_footer(text="«скіпнули» — скільки його треків вимкнули до кінця")
-    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none(), **site("/music", "🎵 Музика на сайті"))
 
 
 # ─── /vs і /wrapped ─────────────────────────────────────────────────────────
