@@ -27,6 +27,7 @@ import steam
 import wot
 
 log = logging.getLogger("voicemon")
+logging.getLogger("httpx").setLevel(logging.WARNING)   # інакше в журнал летять URL разом із ключами API
 BASE = os.path.dirname(os.path.abspath(__file__))
 
 
