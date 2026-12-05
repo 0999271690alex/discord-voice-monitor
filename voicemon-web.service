@@ -1,0 +1,20 @@
+[Unit]
+Description=Voice Monitor stats website
+After=network-online.target voicemon.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=voicemon
+WorkingDirectory=/opt/voice-monitor
+EnvironmentFile=/opt/voice-monitor/.env
+ExecStart=/opt/voice-monitor/venv/bin/uvicorn web:app --host 127.0.0.1 --port 8080 --proxy-headers --no-server-header
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/voice-monitor/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

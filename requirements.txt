@@ -1,3 +1,7 @@
 discord.py>=2.6
 tzdata  # часові пояси на системах без /usr/share/zoneinfo (Windows)
 matplotlib
+fastapi
+uvicorn
+httpx
+itsdangerous
