@@ -1147,7 +1147,7 @@ async def cs_page(request: Request):
 def cs_html(gid: int, p: int) -> str:
     now = core.now_ts()
     since = core.since_for(p, now)
-    out = [head(f"CS2 {PERIOD_IN[p]}", "Counter-Strike 2: статистика зі Steam і рейтинг FACEIT", periods(p, "/cs"))]
+    out = [head(f"CS2 {PERIOD_IN[p]}", "Counter-Strike 2: статистика зі Steam" + (" і рейтинг FACEIT" if cs.FACEIT_KEY else ""), periods(p, "/cs"))]
     users = sorted({r["user_id"] for r in core.db.q("SELECT user_id FROM steam_links WHERE guild_id=?", (gid,))})
     data = {u: s for u in users if (s := core.cs_period(gid, u, since, now))}
     if not data:
@@ -1163,10 +1163,6 @@ def cs_html(gid: int, p: int) -> str:
         out.append('<section class="card" aria-labelledby="fc-h"><h2 id="fc-h">🏆 FACEIT</h2>'
                    + table("Рейтинг FACEIT", ["Місце", "Хто", "ELO", f"#Зміна {PERIOD_IN[p]}", "#Матчів", "#Перемог", "#K/D", "#HS"], trs)
                    + "</section><div class=\"stack\"></div>")
-    elif not cs.FACEIT_KEY:
-        out.append('<section class="card"><p class="muted">FACEIT ще не підключений: адмін має вписати <code>FACEIT_API_KEY</code> '
-                   'у <code>.env</code> бота (безкоштовно: <a href="https://developers.faceit.com" rel="noopener noreferrer">'
-                   "developers.faceit.com</a>). Акаунти бот знайде сам за Steam.</p></section><div class=\"stack\"></div>")
     cols = ["Місце", "Хто", "", "#Матчів", "#Перемог", "#K/D", "#HS", "#MVP"]
 
     def rows_for(items):
@@ -1183,7 +1179,8 @@ def cs_html(gid: int, p: int) -> str:
         out.append('<div class="stack"></div><section class="card" aria-labelledby="cc-h"><h2 id="cc-h">📜 За весь час'
                    '<span class="hint">дані Steam</span></h2>' + table("CS2 за весь час", cols, rows_for(career)) + "</section>")
     out.append('<p class="muted small">Статистику CS2 у Steam Valve оновлює не для всіх режимів, тож вона може відрізнятися від '
-               "внутрішньоігрової. Профілі із закритою «Інформацією про ігри» тут не видно.</p>")
+               "внутрішньоігрової. Когось немає? У Steam: Профіль → Редагувати → Приватність → «Інформація про ігри» — "
+               "<b>Відкрита</b>; бот підхопить за пів години." + ("" if cs.FACEIT_KEY else " FACEIT не підключений.") + "</p>")
     return "".join(out)
 
 
