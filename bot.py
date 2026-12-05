@@ -30,6 +30,7 @@ import fun
 import cs
 import freegames
 import pubg
+import statham
 import steam
 import wot
 
@@ -654,6 +655,8 @@ async def on_ready():
         reconcile(g)
         reconcile_presence(g)
         await seed_audit(g)
+        if first:
+            await ensure_statham_channel(g)
     log.info("logged in as %s (%d guilds, %d in voice, %d online)",
              bot.user, len(bot.guilds), len(tracker.open), len(presence.open))
 
@@ -2783,6 +2786,106 @@ async def _bday_wait():
     await bot.wait_until_ready()
 
 
+# ─── Стейтем: мемна мудрість на замовлення ──────────────────────────────────
+
+STATHAM_COOLDOWN = 60          # с між викликами від однієї людини
+STATHAM_NAME = "💪・стейтем"
+_statham_last: dict[tuple[int, int], float] = {}
+STATHAM_INTRO = [
+    "{who} передає тобі мудрість",
+    "{who} вважає, що тобі зараз це потрібно",
+    "{who} просив переказати",
+    "тримай, це від {who}",
+    "{who} каже: слухай сюди",
+]
+
+
+def statham_channel(g: discord.Guild):
+    cid = db.meta(f"statham_ch:{g.id}")
+    return g.get_channel(int(cid)) if cid else None
+
+
+async def ensure_statham_channel(g: discord.Guild, channel: discord.TextChannel | None = None, by=None):
+    """Окремий канал для мемів. Сам створює лише раз (якщо видалили — не відновлює без команди)."""
+    if channel is None:
+        if statham_channel(g) or (by is None and db.meta(f"statham_made:{g.id}")):
+            return statham_channel(g)
+        if not g.me.guild_permissions.manage_channels:
+            log.info("statham: no manage_channels in %s — use /setup statham-channel", g.id)
+            return None
+        anchor = announce_channel(g)
+        try:
+            channel = await g.create_text_channel(
+                STATHAM_NAME, category=getattr(anchor, "category", None),
+                topic="Мемна мудрість на замовлення: /statham @людина (бот-монітор)",
+                reason=f"канал для /statham{f' від {by}' if by else ''}")
+        except discord.HTTPException:
+            log.exception("statham: can't create channel in %s", g.id)
+            return None
+    db.set_meta(f"statham_ch:{g.id}", channel.id)
+    db.set_meta(f"statham_made:{g.id}", 1)
+    return channel
+
+
+@bot.tree.command(name="statham", description="Підбадьорити когось мемною мудрістю від (не) Джейсона Стейтема")
+@app_commands.describe(user="Кого підбадьорити (за замовчуванням — тебе)")
+@app_commands.guild_only()
+async def statham_cmd(inter: discord.Interaction, user: discord.Member | None = None):
+    target = user or inter.user
+    key = (inter.guild_id, inter.user.id)
+    wait = STATHAM_COOLDOWN - (time.time() - _statham_last.get(key, 0))
+    if wait > 0:
+        return await inter.response.send_message(
+            f"⏳ Стейтем ще обдумує попередню мудрість. Спробуй за {int(wait) + 1} с.", ephemeral=True)
+    _statham_last[key] = time.time()
+    ch = statham_channel(inter.guild) or inter.channel
+    elsewhere = ch.id != inter.channel_id
+    await inter.response.defer(ephemeral=elsewhere, thinking=True)
+    png, _ = await asyncio.to_thread(statham.random_meme)
+    text = (f"{target.mention}, " + random.choice(STATHAM_INTRO).format(who=f"**{inter.user.display_name}**") + " 💪"
+            if target.id != inter.user.id else f"{target.mention}, твоя мудрість на сьогодні 💪")
+    file = discord.File(io.BytesIO(png), filename="statham.png")
+    mentions = discord.AllowedMentions(users=[target], everyone=False, roles=False)
+    if elsewhere:
+        try:
+            msg = await ch.send(text, file=file, allowed_mentions=mentions)
+        except discord.HTTPException:
+            return await inter.followup.send("Не можу писати в канал Стейтема — перевір мої права там.", ephemeral=True)
+        await inter.followup.send(f"Кинув у {ch.mention}: {msg.jump_url}", ephemeral=True)
+    else:
+        await inter.followup.send(text, file=file, allowed_mentions=mentions)
+
+
+@setup_group.command(name="statham-channel", description="Канал для /statham. Без каналу — створю #💪・стейтем")
+@app_commands.describe(channel="Готовий канал (якщо не вказати — бот створить новий)")
+@app_commands.check(_need_manage)
+async def setup_statham_channel(inter: discord.Interaction, channel: discord.TextChannel | None = None):
+    if channel is None and not inter.guild.me.guild_permissions.manage_channels:
+        return await inter.response.send_message(
+            "Мені бракує права «Керувати каналами». Створи канал сам і вкажи його в цій команді.", ephemeral=True)
+    if channel is None:
+        db.set_meta(f"statham_ch:{inter.guild_id}", "")
+    ch = await ensure_statham_channel(inter.guild, channel, by=inter.user)
+    await inter.response.send_message(f"✅ Мемна мудрість тепер летить у {ch.mention}." if ch
+                                      else "Не вийшло створити канал — глянь мої права.", ephemeral=True)
+
+
+@setup_group.command(name="statham-photo", description="Додати фото для мемів /statham (краще — вирізане на білому тлі)")
+@app_commands.describe(image="Картинка PNG / JPG / WEBP до 8 МБ")
+@app_commands.check(_need_manage)
+async def setup_statham_photo(inter: discord.Interaction, image: discord.Attachment):
+    if not (image.content_type or "").startswith("image/") or image.size > 8 * 1024 * 1024:
+        return await inter.response.send_message("Потрібна картинка PNG / JPG / WEBP до 8 МБ.", ephemeral=True)
+    await inter.response.defer(ephemeral=True, thinking=True)
+    try:
+        path = await asyncio.to_thread(statham.add_photo, await image.read(), image.filename)
+    except Exception:  # noqa: BLE001 — бита картинка
+        return await inter.followup.send("Не схоже на картинку, яку я можу відкрити 🤔", ephemeral=True)
+    png = await asyncio.to_thread(statham.render, random.choice(statham.QUOTES), path)
+    await inter.followup.send(f"✅ Додав. Фото в колекції: **{len(statham.photos())}**. Ось як виглядає:",
+                              file=discord.File(io.BytesIO(png), filename="statham.png"), ephemeral=True)
+
+
 birthday_group = app_commands.Group(name="birthday", description="Дні народження", guild_only=True)
 
 
@@ -4302,6 +4405,7 @@ HELP_SETUP = (
     "`/setup role-remove @роль` — забрати доступ\n"
     "`/setup summary-channel [#канал]` — публічний канал для підсумку, ролей і досягнень; без каналу бот створить **#статистика**\n"
     "`/setup achievements-channel [#канал]` — досягнення й рекорди окремо; без каналу бот створить **#досягнення**\n"
+    "`/setup statham-channel [#канал]` — канал для `/statham`; `/setup statham-photo` — додати фото для мемів\n"
     "`/setup show` — поточні налаштування й чи вистачає ботові прав"
 )
 HELP_ROLES = (
@@ -4330,6 +4434,7 @@ HELP_FUN = (
     "`/pubg link нік` — прив'язати PUBG; `/pubg stats` · `/pubg top` — матчі, перемоги, K/D, рейтинг сезону\n"
     "`/cs stats` · `/cs top` — CS2 зі Steam (K/D, HS, матчі) і FACEIT (ELO, рівень) — береться з прив'язаного Steam\n"
     "`/freegames` — що зараз роздають безкоштовно в Epic Games і Steam (нові роздачі бот постить сам)\n"
+    "`/statham [@людина]` — підбадьорити мемною мудрістю від (не) Джейсона Стейтема (у каналі #💪・стейтем)\n"
     "`/birthday set` — твій день народження: у цей день бот привітає, розкаже, хто ще народився цього дня "
     "і що тоді сталося; `/birthday list` — найближчі, `/birthday facts` — факти про будь-який день\n"
     "-# У тижневому підсумку — 💞 пара тижня, а `/stats`, `/activity`, `/summary` показують графіки."
