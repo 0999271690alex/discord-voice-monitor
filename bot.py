@@ -19,6 +19,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+import fun
+
 log = logging.getLogger("voicemon")
 BASE = os.path.dirname(os.path.abspath(__file__))
 
@@ -608,6 +610,7 @@ async def weekly_summary():
                 f = None
             extra = {"file": f} if f else {}
             await channel.send(embed=e, allowed_mentions=discord.AllowedMentions.none(), **extra)
+            await send_leaderboard(channel, g, 7)
         except discord.HTTPException as e:
             log.warning("summary send failed: %s", e)
     # ротація ролей — у той самий час, після підсумку
@@ -825,14 +828,19 @@ def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
     top = sorted(times.items(), key=lambda kv: kv[1], reverse=True)[:5]
     hours, wdays = spread(session_rows(guild.id, since, now), since, now)
     e = discord.Embed(title=f"📊 Підсумок голосових {PERIOD_NAME.get(days, '')}", color=ACCENT)
+    used: set = set()
     e.description = (
         f"**{fmt_dur(total)}** у голосових · **{len(times)}** людей · "
         f"**{count_events(guild.id, since, ('join',))}** заходів"
     )
+    if total:
+        e.description += f"\n> {fun.time_joke(total, 'server', used)}"
     if top:
         medals = ["🥇", "🥈", "🥉", "4.", "5."]
+        lead = fun.time_joke(top[0][1], "total", used)
         e.add_field(name="Найбільше сиділи", inline=False,
-                    value="\n".join(f"{medals[i]} <@{u}> — {fmt_dur(t)}" for i, (u, t) in enumerate(top)))
+                    value="\n".join(f"{medals[i]} <@{u}> — {fmt_dur(t)}" for i, (u, t) in enumerate(top))
+                    + (f"\n-# {lead}" if lead else ""))
     if total:
         e.add_field(name="Найактивніший день", value=WEEKDAYS[max(range(7), key=wdays.__getitem__)])
         h = max(range(24), key=hours.__getitem__)
@@ -931,10 +939,11 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
     gid, now = inter.guild_id, now_ts()
     since = since_for(period, now)
     rows = session_rows(gid, since, now, user.id)
-    e = discord.Embed(color=ACCENT, title=f"🎧 {user.display_name} — {PERIOD_NAME[period]}")
+    color = user.color.value if isinstance(user, discord.Member) and user.color.value else ACCENT
+    e = discord.Embed(color=color, title=f"🎧 {user.display_name} — {PERIOD_NAME[period]}")
     e.set_thumbnail(url=user.display_avatar.url)
     if not rows:
-        e.description = "У голосових не помічений."
+        e.description = "У голосових ще не з'являвся(-лась)."
         return await inter.response.send_message(embed=e, ephemeral=True)
 
     total = sum(clip(r, since, now) for r in rows)
@@ -956,7 +965,20 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
         last = db.q("SELECT MAX(end) FROM sessions WHERE guild_id=? AND user_id=?", (gid, user.id))[0][0]
         status = f"⚫ востаннє <t:{last}:R>" if last else "⚫ —"
 
-    e.description = f"{status}\n-# у базі з <t:{first}:D>"
+    ranking = sorted(per_user_time(gid, since, now).items(), key=lambda kv: kv[1], reverse=True)
+    place = next((i for i, (u, _) in enumerate(ranking, 1) if u == user.id), len(ranking))
+    lead = ranking[0][1] if ranking else total
+    medal = MEDALS[place - 1] if place <= 3 else "🏅"
+    filled = round(total / max(lead, 1) * 12)
+    used: set = set()
+    e.description = (
+        f"{status}\n"
+        f"## ⏱️ {fmt_dur(total)}\n"
+        f"{medal} **{place} місце** з {len(ranking)} · `{'▰' * filled}{'▱' * (12 - filled)}` "
+        f"{round(total * 100 / max(lead, 1))}% від лідера\n"
+        f"> {fun.time_joke(total, 'total', used)}\n"
+        f"-# у базі з <t:{first}:D>"
+    )
     e.add_field(name="⏱️ Загалом", value=fmt_dur(total))
     e.add_field(name="🚪 Заходів", value=str(visits))
     e.add_field(name="⌀ За раз", value=fmt_dur(total / max(visits, 1)))
@@ -968,6 +990,12 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
     e.add_field(name="🏅 Досягнення", value=f"{len(earned(gid, user.id))} з {len(ACHIEVEMENTS)}")
     e.add_field(name="📍 Улюблені канали", inline=False,
                 value="\n".join(f"<#{c}> — {fmt_dur(t)}" for c, t in fav))
+    facts = [fun.time_joke(longest["end"] - longest["start"], "session", used),
+             fun.time_joke(muted, "mute", used) if muted >= 600 else "",
+             fun.count_joke(visits, used)]
+    facts = [f for f in facts if f]
+    if facts:
+        e.add_field(name="🎲 У перерахунку", inline=False, value="\n".join(facts))
 
     got = {k: count_events(gid, since, (k,), uid=user.id) for k in MOD_KINDS}
     did = {k: count_events(gid, since, (k,), actor=user.id) for k in MOD_KINDS}
@@ -1009,9 +1037,11 @@ async def top_cmd(inter: discord.Interaction, period: int = 7):
             streak = user_streak(gid, u)[0]
             if streak >= 2:
                 mark += f" 🔥{streak}"
-            lines.append(f"`{i:>2}.` <@{u}>{mark}\n`{bar(t, peak, 14)}` {fmt_dur(t)}")
-        e.description = "\n".join(lines)
-        e.set_footer(text="🟢 — зараз у голосовому")
+            place = MEDALS[i - 1] if i <= 3 else f"`{i:>2}.`"
+            lines.append(f"{place} <@{u}>{mark}\n`{bar(t, peak, 14)}` **{fmt_dur(t)}**")
+        joke = fun.time_joke(peak, "total")
+        e.description = "\n".join(lines) + (f"\n\n> {joke}" if joke else "")
+        e.set_footer(text="🟢 — зараз у голосовому · 🔥 — стрік днів поспіль")
     await inter.response.send_message(embed=e, ephemeral=True)
 
 
@@ -1303,6 +1333,7 @@ class Week:
     first: int = 0          # коли вперше з'явився у вікні — нічию виграє той, хто раніше
     longest: int = 0        # найдовша сесія у вікні
     tracks: int = 0         # скільки треків увімкнув у музичному боті
+    silent: float = 0.0     # с у муті, поки в каналі був ще хтось
 
 
 def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[int, Week]:
@@ -1369,6 +1400,26 @@ def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[i
                 if a["user_id"] != b["user_id"] and min(a["end"], b["end"]) - max(a["start"], b["start"]) >= 300:
                     out[a["user_id"]].friends.add(b["user_id"])
                     out[b["user_id"]].friends.add(a["user_id"])
+
+    # мовчки серед людей: мут сесії × частка часу, коли в каналі був ще хтось
+    for rs in by_ch.values():
+        for a in rs:
+            if not a["muted"]:
+                continue
+            s0, e0 = max(a["start"], since), min(a["end"], now)
+            iv = sorted((max(b["start"], s0), min(b["end"], e0)) for b in rs
+                        if b["user_id"] != a["user_id"] and min(b["end"], e0) > max(b["start"], s0))
+            covered, cs, ce = 0, 0, None
+            for x, y in iv:
+                if ce is None or x > ce:
+                    if ce is not None:
+                        covered += ce - cs
+                    cs, ce = x, y
+                else:
+                    ce = max(ce, y)
+            if ce is not None:
+                covered += ce - cs
+            out[a["user_id"]].silent += a["muted"] * covered / max(a["end"] - a["start"], 1)
     return out
 
 
@@ -1410,6 +1461,10 @@ ROLE_DEFS = [
             "Присутній. Мовчить. Дихає. Мабуть.",
             lambda w: w.muted / w.total if w.total else 0, 0.5,
             lambda v, w: f"{round(v * 100)}% часу в муті", eligible=lambda w: w.total >= 2 * 3600),
+    RoleDef("cuck", "🫣 Куколд", 0x6C5CE7,
+            "найбільше часу з вимкненим мікро, поки в каналі сидять інші (від 1 год)",
+            "Сидить у куточку з вимкненим мікро й мовчки дивиться, як спілкуються інші.",
+            lambda w: w.silent, 3600, lambda v, w: f"{fmt_dur(v)} мовчки серед людей"),
     RoleDef("monitor", "📺 Общий монітор", 0x3498DB, "найбільше часу стріму (від 30 хв)",
             "Стрімить більше, ніж Netflix. Глядачі не заплатили, але дивляться.",
             lambda w: w.stream, 1800, lambda v, w: f"{fmt_dur(v)} стріму"),
@@ -1433,6 +1488,87 @@ ROLE_DEFS = [
             "Його плейлист знає весь район. Навіть ті, хто не хотів.",
             lambda w: w.tracks, 10, lambda v, w: plural(v, "трек", "треки", "треків")),
 ]
+
+
+MEDALS = ["🥇", "🥈", "🥉"]
+_ROLE = {d.key: d for d in ROLE_DEFS}
+
+# (назва, тип приколу, значення, як показати, додаткова умова)
+LB_ITEMS = [
+    ("⏱️ Час у войсі", "total", lambda w: w.total, lambda v, w: fmt_dur(v), None),
+    ("🟢 Онлайн у Discord", "online", lambda w: w.online, lambda v, w: fmt_dur(v), None),
+    ("🏃 Найдовша сесія", "session", lambda w: w.longest, lambda v, w: fmt_dur(v), None),
+    ("🚽 Найдовше без перерви й без муту", "talk", lambda w: w.best_talk, lambda v, w: fmt_dur(v), None),
+    ("🌙 Уночі (00–05)", "night", lambda w: w.night, lambda v, w: fmt_dur(v), None),
+    ("🌅 Зранку (05–09)", "morning", lambda w: w.morning, lambda v, w: fmt_dur(v), None),
+    ("🫣 Мовчки серед людей", "silent", lambda w: w.silent, lambda v, w: fmt_dur(v), None),
+    ("🥔 Частка часу в муті", "pct", _ROLE["potato"].value, lambda v, w: f"{round(v * 100)}%",
+     lambda w: w.total >= 3600),
+    ("🎛️ Вимкнень мікрофона", "count", lambda w: w.mutes, lambda v, w: str(v), None),
+    ("📺 Стрімив(-ла)", "stream", lambda w: w.stream, lambda v, w: fmt_dur(v), None),
+    ("🚪 Заходів у войс", "count", lambda w: w.visits, lambda v, w: str(v), None),
+    ("🐿️ Переходів між каналами", "count", lambda w: w.switches, lambda v, w: str(v), None),
+    ("🍯 Різних людей поруч", "count", lambda w: len(w.friends), lambda v, w: str(v), None),
+    ("🎧 Треків у музичному боті", "count", lambda w: w.tracks, lambda v, w: str(v), None),
+    ("🥊 Під роздачею модерації", "count", lambda w: w.got_mod, lambda v, w: str(v), None),
+    ("🩴 Дій модерації", "count", lambda w: w.did_mod, lambda v, w: str(v), None),
+]
+
+
+def joke_for(kind: str, v: float, used: set) -> str:
+    if kind == "count":
+        return fun.count_joke(int(v), used)
+    if kind == "pct":
+        return fun.pct_joke(v * 100, used)
+    return fun.time_joke(v, kind, used)
+
+
+def leaderboard_embeds(guild: discord.Guild, days: int = 7) -> list[discord.Embed]:
+    """Топ-3 по кожному показнику з приколом для лідера; кілька embed, якщо не влазить в один."""
+    data = week_data(guild, now_ts(), days or 3650)
+    used: set = set()
+    fields = []
+    for title, kind, value, show, elig in LB_ITEMS:
+        ranked = sorted(((value(w), -w.first, uid, w) for uid, w in data.items() if not elig or elig(w)),
+                        key=lambda x: (x[0], x[1]), reverse=True)
+        ranked = [x for x in ranked if x[0] > 0][:3]
+        if not ranked:
+            continue
+        lines = [f"{MEDALS[i]} <@{uid}> — **{show(v, w)}**" for i, (v, _, uid, w) in enumerate(ranked)]
+        joke = joke_for(kind, ranked[0][0], used)
+        if joke:
+            lines.append(f"-# {joke}")
+        fields.append((title, "\n".join(lines)[:1024]))
+    if not fields:
+        return []
+    embeds = [discord.Embed(color=0xF1C40F, title=f"🏁 Лідерборд {PERIOD_NAME.get(days, '')}",
+                            description="Топ-3 по кожному показнику. Перші місця отримують ролі тижня.")]
+    for name, value in fields:
+        e = embeds[-1]
+        if len(e) + len(name) + len(value) > 5500 or len(e.fields) >= 25:
+            e = discord.Embed(color=0xF1C40F)
+            embeds.append(e)
+        e.add_field(name=name, value=value, inline=False)
+    return embeds
+
+
+async def send_leaderboard(channel, guild: discord.Guild, days: int = 7) -> None:
+    for e in leaderboard_embeds(guild, days):
+        await channel.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="leaderboard", description="Лідерборд по кожному показнику — з приколами")
+@app_commands.describe(period="За який час (за замовчуванням — тиждень)")
+@app_commands.choices(period=PERIODS)
+@app_commands.guild_only()
+async def leaderboard_cmd(inter: discord.Interaction, period: int = 7):
+    embeds = leaderboard_embeds(inter.guild, period)
+    if not embeds:
+        return await inter.response.send_message("Поки нема кого рахувати 😴", ephemeral=True)
+    none = discord.AllowedMentions.none()
+    await inter.response.send_message(embed=embeds[0], allowed_mentions=none)
+    for e in embeds[1:]:
+        await inter.followup.send(embed=e, allowed_mentions=none)
 
 
 def pick_winner(data: dict[int, Week], d: RoleDef) -> tuple[int, float] | None:
@@ -1902,6 +2038,9 @@ async def music_top(inter: discord.Interaction, period: int = 30):
     n, played, skipped = total[0]
     e.description = (f"**{plural(n, 'трек', 'треки', 'треків')}** · **{fmt_dur(played)}** музики · "
                      f"скіпнуто {skipped}")
+    joke = fun.time_joke(played, "music")
+    if joke:
+        e.description += f"\n> {joke}"
     e.add_field(name="🔥 Треки", inline=False, value="\n".join(
         f"`{i:>2}.` [{clean_md(r['title'])}]({r['url']}) · ×{r['n']}" for i, r in enumerate(tracks, 1))[:1024])
     if artists:
@@ -2052,10 +2191,11 @@ async def wrapped_cmd(inter: discord.Interaction, user: discord.Member | None = 
     total = sum(clip(r, since, now) for r in rows)
     span = now - max(since, min(r["start"] for r in rows))
     slides: list[tuple[str, str]] = []
+    wrap_used: set = set()
 
     slides.append((f"🎁 {user.display_name} · Wrapped {label}", (
         f"Твій час у войсі — **{fmt_dur(total)}**.\n"
-        f"Це **{max(1, round(total / 2400))}** серій серіалу по 40 хв або **{max(1, round(total / 7200))}** фільмів.\n"
+        f"{fun.time_joke(total, 'total', wrap_used)}\n{fun.time_joke(total, 'total', wrap_used)}\n"
         f"Або **{round(total * 100 / max(span, 1))}%** усього часу відтоді, як бот тебе помітив.\n"
         f"-# {plural(w.visits or len(rows), 'захід', 'заходи', 'заходів')} у войс")))
 
@@ -2167,7 +2307,7 @@ HELP_SETUP = (
 )
 HELP_ROLES = (
     "### 🎭 Ролі тижня\n"
-    "Щопонеділка бот дивиться на останні 7 днів і роздає 14 ролей лідерам: 🛋️ Диван Войсович, "
+    "Щопонеділка бот дивиться на останні 7 днів і роздає 15 ролей лідерам: 🛋️ Диван Войсович, "
     "🦇 Вампір без пульсу, 🐓 Пєтушок, 🥔 Мовчазна картопля, 🩴 Тапок правосуддя та інші. "
     "Одна роль — одна людина, але в людини може бути кілька ролей.\n"
     "`/roles list` — хто що носить і за що · `/roles optout` — не брати участь\n"
@@ -2181,6 +2321,7 @@ HELP_ACH = (
 )
 HELP_FUN = (
     "### 🎉 Для всіх\n"
+    "`/leaderboard` — топ-3 по кожному показнику з приколами (щопонеділка — сам)\n"
     "`/vs @людина` — дуель по 12 категоріях із вердиктом\n"
     "`/wrapped [@людина]` — твій підсумок місяця / року у слайдах\n"
     "`/music top` · `/music dj` — що найчастіше грало і хто ставить найбільше\n"
