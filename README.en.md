@@ -128,4 +128,4 @@ systemctl daemon-reload && systemctl enable --now voicemon-web
 
 ---
 
-Charts on the website use [Chart.js](https://www.chartjs.org/) (MIT), bundled in `static/`.
+License: [MIT](LICENSE). Charts on the website use [Chart.js](https://www.chartjs.org/) (MIT), bundled in `static/`.

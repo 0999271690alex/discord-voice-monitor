@@ -125,4 +125,4 @@ systemctl daemon-reload && systemctl enable --now voicemon-web
 
 ---
 
-Графіки на сайті — [Chart.js](https://www.chartjs.org/) (MIT), лежить у `static/`.
+Ліцензія — [MIT](LICENSE). Графіки на сайті — [Chart.js](https://www.chartjs.org/) (MIT), лежить у `static/`.
