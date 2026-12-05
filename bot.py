@@ -362,7 +362,7 @@ class MonitorBot(commands.Bot):
                           for r in db.q("SELECT guild_id, user_id, channel_id FROM sessions WHERE end IS NULL")}
         db.x("UPDATE sessions SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
         db.x("UPDATE presence SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
-        db.x("UPDATE games SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
+        # Ігри не закриваємо: якщо після рестарту людина грає в те саме, steam_poll продовжить старий запис.
         self.tree.add_command(setup_group)
         self.tree.add_command(steam_group)
         self.tree.add_command(wot_group)
@@ -2398,6 +2398,7 @@ MUSIC_PERIODS = [
 
 game_open: dict[tuple[int, int, str], tuple[int, int]] = {}   # (guild, user, steam_id) → (id рядка в games, appid)
 LIBRARY_EVERY = 6 * 3600
+GAME_RESUME = 30 * 60    # бот лежав менше пів години — гру, що триває, продовжуємо, а не починаємо заново
 MAX_ACCOUNTS = 5
 
 
@@ -2423,6 +2424,12 @@ async def steam_poll():
                 db.x("UPDATE steam_links SET persona=?, avatar=?, public=? WHERE guild_id=? AND user_id=? AND steam_id=?",
                      (p["persona"], p["avatar"], int(p["public"]), *key))
             playing = (p["appid"], p["game"]) if p and p["appid"] and p["game"] else None
+            if playing and key not in game_open and now - bot.boot_last < GAME_RESUME:
+                # після рестарту бота — продовжити гру, яка ще йде, а не починати відлік заново
+                old = db.q("SELECT id FROM games WHERE guild_id=? AND user_id=? AND appid=? AND end IS NULL"
+                           " ORDER BY start DESC LIMIT 1", (r["guild_id"], r["user_id"], playing[0]))
+                if old and old[0]["id"] not in {v[0] for v in game_open.values()}:
+                    game_open[key] = (old[0]["id"], playing[0])
             cur = game_open.get(key)
             if cur and (not playing or cur[1] != playing[0]):
                 db.x("UPDATE games SET end=? WHERE id=?", (now, cur[0]))
@@ -2431,6 +2438,11 @@ async def steam_poll():
                 rid = db.x("INSERT INTO games(guild_id, user_id, appid, name, start, end) VALUES(?, ?, ?, ?, ?, NULL)",
                            (r["guild_id"], r["user_id"], playing[0], playing[1], now))
                 game_open[key] = (rid, playing[0])
+        # ігри, що лишились відкритими з минулого запуску й більше не йдуть, — закрити часом, коли бот ще працював
+        live_ids = {v[0] for v in game_open.values()}
+        for g in db.q("SELECT id FROM games WHERE end IS NULL"):
+            if g["id"] not in live_ids:
+                db.x("UPDATE games SET end = MAX(start, ?) WHERE id=?", (bot.boot_last, g["id"]))
         for r in links:   # бібліотека — по одному акаунту, рідко
             if now - (r["library_ts"] or 0) < LIBRARY_EVERY:
                 continue
