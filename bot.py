@@ -268,8 +268,12 @@ class Tracker:
 
     def resume(self, gid: int, uid: int, row: int, channel_id: int, start: int, state: discord.VoiceState, ts: int) -> None:
         """Продовжити сесію, закриту рестартом бота: той самий рядок, той самий початок."""
+        prev = db.q("SELECT muted, deafened, streaming, best_talk FROM sessions WHERE id=?", (row,))
         db.x("UPDATE sessions SET end=NULL WHERE id=?", (row,))
         seg = Seg(row, channel_id, start)
+        if prev:   # те, що вже набралося до розриву, не губимо
+            seg.total = {k: prev[0][k] or 0 for k in ("muted", "deafened", "streaming")}
+            seg.best_talk = prev[0]["best_talk"] or 0
         seg.since = {k: ts for k, on in flags(state).items() if on}
         seg.talk_since = ts if talking(state) else None
         seg.mute_since = None if talking(state) else ts
@@ -594,6 +598,7 @@ async def report_downtime(guild: discord.Guild) -> None:
         record(gid, upto, "join", uid, None, after_[uid], note=note)
 
 
+RECONNECT = 10             # с: вихід і вхід у той самий канал за цей час — перепідключення, а не нова сесія
 SESSION_RESUME = 30 * 60   # бот лежав менше пів години, а людина в тому ж каналі — сесія триває, а не починається заново
 
 
@@ -675,7 +680,13 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
     if before.channel != after.channel:
         dur = tracker.stop(key, ts) if before.channel else None
         if after.channel:
-            tracker.start(g.id, member.id, after.channel.id, after, ts)
+            # перепідключення (вийшов і за кілька секунд зайшов у той самий канал) — та сама сесія
+            prev = db.q("SELECT id, start FROM sessions WHERE guild_id=? AND user_id=? AND channel_id=? AND end>=?"
+                        " ORDER BY end DESC LIMIT 1", (g.id, member.id, after.channel.id, ts - RECONNECT))
+            if before.channel is None and prev:
+                tracker.resume(g.id, member.id, prev[0]["id"], after.channel.id, prev[0]["start"], after, ts)
+            else:
+                tracker.start(g.id, member.id, after.channel.id, after, ts)
         if before.channel is None:
             record(g.id, ts, "join", member.id, None, after.channel.id)
         elif after.channel is None:
