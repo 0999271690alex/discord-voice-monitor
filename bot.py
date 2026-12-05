@@ -2069,7 +2069,7 @@ ACHIEVEMENTS = [
     Ach("streak7", "🔥 Тиждень у вогні", "заходити у войс 7 днів поспіль", lambda p: p["streak_best"] >= 7),
     Ach("streak30", "🌋 Місяць у вогні", "заходити у войс 30 днів поспіль", lambda p: p["streak_best"] >= 30),
     Ach("tourist", "🧭 Турист", "посидіти в 10 різних голосових каналах", lambda p: p["channels"] >= 10),
-    Ach("soul", "🤝 Душа сервера", "посидіти хоча б 5 хв з 6 різними людьми", lambda p: p["friends"] >= 6),
+    Ach("soul", "🤝 Душа сервера", "посидіти в одному каналі з 6 різними людьми — з кожною хоча б 5 хв разом", lambda p: p["friends"] >= 6),
     Ach("tv", "📺 Свій телеканал", "10 годин стріму загалом", lambda p: p["stream"] >= 10 * HOUR),
     Ach("clicker", "🎛️ Клацач", "вимкнути мікрофон 100 разів", lambda p: p["mutes"] >= 100),
     Ach("kicked", "👢 Літаюча тапка", "бути викинутим з войсу 10 разів", lambda p: p["kicked"] >= 10),
@@ -2137,11 +2137,15 @@ def user_profile(gid: int, uid: int, now: int) -> dict:
         "mutes": cnt("SELECT COUNT(*) FROM events WHERE guild_id=? AND user_id=? AND kind='self_mute'"),
         "kicked": cnt("SELECT COUNT(*) FROM events WHERE guild_id=? AND user_id=? AND kind='kick'"),
         "did_mod": cnt(f"SELECT COUNT(*) FROM events WHERE guild_id=? AND actor_id=? AND kind IN ({mod})", *MOD_KINDS),
+        # 5 хв з людиною — сумарно (перезаходи й перекидання між каналами не обнуляють час разом)
         "friends": cnt(
-            "SELECT COUNT(DISTINCT b.user_id) FROM sessions a JOIN sessions b"
+            "SELECT COUNT(*) FROM (SELECT b.user_id FROM sessions a JOIN sessions b"
             " ON b.guild_id = a.guild_id AND b.channel_id = a.channel_id AND b.user_id != a.user_id"
             " WHERE a.guild_id=? AND a.user_id=?"
-            " AND MIN(COALESCE(a.end, ?), COALESCE(b.end, ?)) - MAX(a.start, b.start) >= 300", now, now),
+            " AND MIN(COALESCE(a.end, ?), COALESCE(b.end, ?)) > MAX(a.start, b.start)"
+            " GROUP BY b.user_id"
+            " HAVING SUM(MIN(COALESCE(a.end, ?), COALESCE(b.end, ?)) - MAX(a.start, b.start)) >= 300)",
+            now, now, now, now),
     }
 
 
