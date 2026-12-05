@@ -1078,7 +1078,8 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
     e.add_field(name="📺 Стрімив", value=fmt_dur(stream) if stream else "—")
     cur, best = user_streak(gid, user.id)
     e.add_field(name="🔥 Стрік", value=f"{plural(cur, 'день', 'дні', 'днів')}\n-# рекорд: {best}")
-    e.add_field(name="🏅 Досягнення", value=f"{len(earned(gid, user.id))} з {len(ACHIEVEMENTS)}")
+    _have = earned(gid, user.id)
+    e.add_field(name="🏅 Досягнення", value=f"{len(_have)} з {len(ACHIEVEMENTS)}\n-# {tier_counts(_have)}")
     e.add_field(name="📍 Улюблені канали", inline=False,
                 value="\n".join(f"<#{c}> — {fmt_dur(t)}" for c, t in fav))
     facts = [fun.time_joke(longest["end"] - longest["start"], "session", used),
@@ -1873,6 +1874,17 @@ class Ach:
     desc: str
     test: object            # профіль → bool
     secret: bool = False    # умову не видно, поки не отримаєш
+    tier: str = "bronze"    # bronze / silver / gold / platinum
+
+
+# рівень → (медаль, назва, колір). Платина — за всі інші досягнення.
+TIERS = {
+    "platinum": ("💎", "Платина", 0x8FD3F4),
+    "gold": ("🥇", "Золото", 0xF1C40F),
+    "silver": ("🥈", "Срібло", 0xBDC3C7),
+    "bronze": ("🥉", "Бронза", 0xCD7F32),
+}
+TIER_ORDER = list(TIERS)  # від найціннішого
 
 
 ACHIEVEMENTS = [
@@ -1899,7 +1911,28 @@ ACHIEVEMENTS = [
     Ach("boomerang", "🪃 Бумеранг", "повернутись у войс менш ніж за 30 секунд після виходу",
         lambda p: p.get("boomerang", False), secret=True),
 ]
+for _key, _tier in {
+    "h100": "silver", "silence": "silver", "night10": "silver", "streak7": "silver", "tv": "silver",
+    "kicked": "silver", "sheriff": "silver", "party": "silver", "dawn": "silver",
+    "h1000": "gold", "streak30": "gold", "marathon": "gold", "t444": "gold",
+}.items():
+    next(a for a in ACHIEVEMENTS if a.key == _key).tier = _tier
+PLATINUM = Ach("plat", "💎 Легенда сервера", "зібрати всі інші досягнення — платина", lambda p: False, tier="platinum")
+ACHIEVEMENTS.append(PLATINUM)
 ACH_BY_KEY = {a.key: a for a in ACHIEVEMENTS}
+
+
+def ach_label(a: Ach) -> str:
+    return f"{TIERS[a.tier][0]} {a.name}" if a.tier != "platinum" else a.name
+
+
+def tier_counts(have) -> str:
+    """«🥉 5 · 🥈 2 · 🥇 0 · 💎 0» — скільки якого рівня."""
+    n = {t: 0 for t in TIERS}
+    for k in have:
+        if k in ACH_BY_KEY:
+            n[ACH_BY_KEY[k].tier] += 1
+    return " · ".join(f"{TIERS[t][0]} {n[t]}" for t in reversed(TIER_ORDER))
 
 
 def user_profile(gid: int, uid: int, now: int) -> dict:
@@ -1953,11 +1986,19 @@ def check_achievements(guild: discord.Guild, uid: int, **flags) -> list[Ach]:
     now = now_ts()
     p = user_profile(guild.id, uid, now)
     p.update(flags)
-    new = [a for a in todo if a.test(p)]
+    new = [a for a in todo if a is not PLATINUM and a.test(p)]
+    others = {a.key for a in ACHIEVEMENTS if a is not PLATINUM}
+    if PLATINUM.key not in have and others <= set(have) | {a.key for a in new}:
+        new.append(PLATINUM)
     for a in new:
         db.x("INSERT OR IGNORE INTO achievements(guild_id, user_id, key, ts) VALUES(?, ?, ?, ?)", (guild.id, uid, a.key, now))
-        bot.announce.setdefault(guild.id, []).append(
-            f"🏅 <@{uid}> отримує досягнення **{a.name}**\n-# {a.desc}")
+        if a is PLATINUM:
+            text = (f"💎 <@{uid}> збирає **всі {len(others)} досягнень** і отримує **ПЛАТИНУ**!\n"
+                    f"-# 💎 Легенда сервера. Більше тут нічого не зібрати.")
+        else:
+            medal, tier_name, _ = TIERS[a.tier]
+            text = f"{medal} <@{uid}> отримує досягнення **{a.name}** · {tier_name.lower()}\n-# {a.desc}"
+        bot.announce.setdefault(guild.id, []).append(text)
     return new
 
 
@@ -2029,17 +2070,19 @@ def daily_records(g: discord.Guild) -> None:
 async def achievements_cmd(inter: discord.Interaction, user: discord.Member | None = None):
     user = user or inter.user
     have = earned(inter.guild_id, user.id)
-    e = discord.Embed(color=ACCENT, title=f"🏅 Досягнення — {user.display_name} ({len(have)}/{len(ACHIEVEMENTS)})")
+    best = min((TIER_ORDER.index(ACH_BY_KEY[k].tier) for k in have if k in ACH_BY_KEY), default=None)
+    e = discord.Embed(color=TIERS[TIER_ORDER[best]][2] if best is not None else ACCENT,
+                      title=f"🏅 Досягнення — {user.display_name} ({len(have)}/{len(ACHIEVEMENTS)})")
     e.set_thumbnail(url=user.display_avatar.url)
     got, locked = [], []
-    for a in sorted(ACHIEVEMENTS, key=lambda a: have.get(a.key, 1 << 62)):
+    for a in sorted(ACHIEVEMENTS, key=lambda a: (TIER_ORDER.index(a.tier), have.get(a.key, 1 << 62))):
         if a.key in have:
-            got.append(f"**{a.name}** · <t:{have[a.key]}:d>\n-# {a.desc}")
+            got.append(f"{ach_label(a)} · <t:{have[a.key]}:d>\n-# {a.desc}")
         elif a.secret:
-            locked.append("🔒 ??? — секретне")
+            locked.append(f"🔒 {TIERS[a.tier][0]} ??? — секретне")
         else:
-            locked.append(f"🔒 {a.name} — {a.desc}")
-    e.description = "\n".join(got) or "Поки жодного. Час заходити у войс 🎧"
+            locked.append(f"🔒 {ach_label(a)} — {a.desc}")
+    e.description = (f"{tier_counts(have)}\n\n" + "\n".join(got)) if got else "Поки жодного. Час заходити у войс 🎧"
     e.add_field(name="Ще попереду", value="\n".join(locked)[:1024] or "Зібрано все! 🤯", inline=False)
     await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
 
@@ -2327,7 +2370,7 @@ async def wrapped_cmd(inter: discord.Interaction, user: discord.Member | None = 
     arch = archetype(w)
     slides.append(("🎭 Твій архетип", f"**{arch.name}**\n-# {arch.joke}"))
 
-    got = [ACH_BY_KEY[r["key"]].name for r in db.q(
+    got = [ach_label(ACH_BY_KEY[r["key"]]) for r in db.q(
         "SELECT key FROM achievements WHERE guild_id=? AND user_id=? AND ts>=? ORDER BY ts", (gid, user.id, since))
         if r["key"] in ACH_BY_KEY]
     if got:
@@ -2406,7 +2449,7 @@ HELP_ROLES = (
 )
 HELP_ACH = (
     "### 🏅 Досягнення · 🔥 стріки · 🏆 рекорди\n"
-    "20 досягнень назавжди (3 секретні) — бот оголошує їх у каналі статистики. "
+    "21 досягнення назавжди: 🥉 бронза, 🥈 срібло, 🥇 золото (3 секретні), а за всі — 💎 платина. "
     "Стрік — скільки днів поспіль ти заходиш у войс. Рекорди сервера оголошуються, коли їх побито.\n"
     "`/achievements [@людина]` · `/records` — бачать усі"
 )

@@ -665,7 +665,7 @@ def profile_html(gid: int, uid: int, p: int) -> str:
         chips.append(f'<span class="chip">{core.MEDALS[place - 1] if place <= 3 else "🏅"} {place} місце з {len(ranking)}</span>')
     if cur >= 1:
         chips.append(f'<span class="chip">🔥 стрік {esc(core.plural(cur, "день", "дні", "днів"))}</span>')
-    chips.append(f'<span class="chip">🏅 {len(got)} з {len(core.ACHIEVEMENTS)} досягнень</span>')
+    chips.append(f'<span class="chip">🏅 {len(got)} з {len(core.ACHIEVEMENTS)} · {esc(core.tier_counts(got))}</span>')
     hero = (f'<section class="hero" aria-label="Профіль">{avatar_img(uid, 96)}<div><h1>{esc(dirs.name(uid))}</h1>'
             f'<div class="chips">{"".join(chips)}</div></div></section>')
     out = [hero, f'<div class="head"><div><p>Статистика {PERIOD_IN[p]}</p></div>{periods(p, f"/u/{uid}")}</div>']
@@ -707,18 +707,19 @@ def profile_html(gid: int, uid: int, p: int) -> str:
                f'{table("Люди за спільним часом", ["Хто", "#Разом"], fr) if fr else empty("Сам(а) по собі", "🧍")}</section></div>')
 
     achs = "".join(
-        f'<li class="ach{"" if a.key in got else " locked"}"><span class="ico" aria-hidden="true">{esc(a.name.split(" ")[0])}</span>'
+        f'<li class="ach tier-{a.tier}{"" if a.key in got else " locked"}"><span class="ico" aria-hidden="true">{esc(a.name.split(" ")[0])}</span>'
         f'<div><strong>{esc(" ".join(a.name.split(" ")[1:]))}</strong>'
+        f' <span class="tier">{core.TIERS[a.tier][0]} {core.TIERS[a.tier][1]}</span>'
         f'<span class="sr-only">{" — отримано" if a.key in got else " — ще не отримано"}</span><br>'
         f'<span class="muted small">{esc("???" if a.secret and a.key not in got else a.desc)}'
         f'{(" · " + when(got[a.key], "%d.%m.%Y")) if a.key in got else ""}</span></div></li>'
-        for a in core.ACHIEVEMENTS)
+        for a in sorted(core.ACHIEVEMENTS, key=lambda a: (a.key not in got, core.TIER_ORDER.index(a.tier))))
     evs = core.db.q("SELECT * FROM events WHERE guild_id=? AND (user_id=? OR actor_id=?) ORDER BY ts DESC LIMIT 30",
                     (gid, uid, uid))
     evh = [f"<tr><td>{when(e['ts'])}</td><td>{event_html(e)}</td></tr>" for e in evs]
     out.append(f'<div class="stack"></div><div class="grid g2">'
                f'<section class="card" aria-labelledby="ach-h"><h2 id="ach-h">🏅 Досягнення'
-               f'<span class="hint">{len(got)} з {len(core.ACHIEVEMENTS)}</span></h2>'
+               f'<span class="hint">{esc(core.tier_counts(got))}</span></h2>'
                f'<ul class="ach-list" role="list">{achs}</ul></section>'
                f'<section class="card" aria-labelledby="ev-h"><h2 id="ev-h">🕓 Останні події</h2>'
                f'{table("Останні події", ["Коли", "Що"], evh, "ev")}'
@@ -883,12 +884,14 @@ def records_html(gid: int) -> str:
         sub = (f'{esc(dirs.name(r["user_id"])) + " · " if r and r["user_id"] else ""}{when(r["ts"], "%d.%m.%Y")}'
                if r else "ще не встановлено")
         cards += kpi(title, val, sub)
-    ach = core.db.q("SELECT user_id, COUNT(*) n FROM achievements WHERE guild_id=? GROUP BY user_id ORDER BY n DESC", (gid,))
+    ach = core.db.q("SELECT user_id, COUNT(*) n, GROUP_CONCAT(key) ks FROM achievements WHERE guild_id=?"
+                    " GROUP BY user_id ORDER BY n DESC", (gid,))
     total_a = len(core.ACHIEVEMENTS)
-    ar = [f'<tr><td class="rank">{medal(i)}</td><td>{who(r["user_id"])}</td><td>{bar(r["n"], total_a)}</td>'
+    ar = [f'<tr><td class="rank">{medal(i)}</td><td>{who(r["user_id"])}'
+          f'<br><span class="muted small">{esc(core.tier_counts(r["ks"].split(",")))}</span></td><td>{bar(r["n"], total_a)}</td>'
           f'<td class="num">{r["n"]} з {total_a}</td></tr>' for i, r in enumerate(ach)]
     cnt = {r["key"]: r["n"] for r in core.db.q("SELECT key, COUNT(*) n FROM achievements WHERE guild_id=? GROUP BY key", (gid,))}
-    rl = [f'<tr><th scope="row">{esc(a.name)}</th><td class="muted small">{esc("???" if a.secret and not cnt.get(a.key) else a.desc)}'
+    rl = [f'<tr><th scope="row">{esc(core.ach_label(a))}</th><td class="muted small">{esc("???" if a.secret and not cnt.get(a.key) else a.desc)}'
           f'</td><td class="num">{cnt.get(a.key, 0)}</td></tr>'
           for a in sorted(core.ACHIEVEMENTS, key=lambda a: cnt.get(a.key, 0))]
     return (head("Рекорди сервера", "Найкращі результати за весь час і хто збирає досягнення")
