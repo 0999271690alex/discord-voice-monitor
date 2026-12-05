@@ -29,6 +29,8 @@ stats website that uses Discord login.
 - **Fun.** `/vs` — a duel between two people, `/wrapped` — a month or year recap in slides, 💞 pair of the week.
 - **Steam games.** For linked accounts: what someone is playing now, hours this week and all time, who played together; "Games of the week" in the summary and a separate page on the website. One person can have several accounts — time is added up.
 - **World of Tanks.** Link by nickname (several accounts per person): battles, win rate, damage and frags per battle, favourite tanks for the week and all time; "Tanks of the week" in the summary, a Tanks page and a profile block on the website. Every Sunday — 🏆 "Tanker of the week" (win rate + damage + frags) with a matching role.
+- **PUBG.** Link by nickname: matches, wins, top 10, K/D, damage, season rank; "PUBG of the week" in the summary, a page and a profile block on the website.
+- **Counter-Strike 2.** Stats from Steam (matches, K/D, headshots, MVPs) and FACEIT (ELO, level, win rate), taken from the linked Steam account — nothing else to link.
 - **Free games.** The bot posts new Epic Games Store and Steam giveaways (full games at 100% off) by itself; `/freegames` shows what is free right now.
 - **Music.** What played most and who queues the most (if a music bot runs alongside).
 - **Website.** Overview, leaderboard, profiles, history, moderation, music, records, an interactive who-sits-with-whom graph, a yearly activity heatmap and a forecast for today; mobile-friendly.
@@ -60,6 +62,8 @@ Replies are visible only to whoever ran the command.
 | `/wot link nickname [@user]` | link a World of Tanks account (several allowed) |
 | `/wot stats [@user]`, `/wot top` | battles, win rate, damage, favourite tanks / top tankers |
 | `/wot unlink`, `/wot list` | unlink / list linked ones |
+| `/pubg link nickname [@user]`, `/pubg stats`, `/pubg top` | PUBG: link (exact in-game nickname) and stats |
+| `/cs stats [@user]`, `/cs top` | CS2 from Steam and FACEIT |
 | `/freegames` | what is free right now on Epic Games and Steam |
 | `/monhelp` | help |
 
@@ -125,6 +129,8 @@ systemctl daemon-reload && systemctl enable --now voicemon-web
 | `STEAM_API_KEY` | — | for Steam games ([key](https://steamcommunity.com/dev/apikey)); Steam profiles need public "Game details" |
 | `WG_APP_ID` | — | for World of Tanks ([developers.wargaming.net](https://developers.wargaming.net/applications/) → Add application, type Server) |
 | `WG_REGION` | `eu` | WoT server: `eu`, `na` or `asia` |
+| `PUBG_API_KEY` | — | for PUBG ([developer.pubg.com](https://developer.pubg.com)) |
+| `FACEIT_API_KEY` | — | for FACEIT ([developers.faceit.com](https://developers.faceit.com), server-side key) |
 
 ## How it works
 

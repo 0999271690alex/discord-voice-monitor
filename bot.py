@@ -24,7 +24,9 @@ from discord.ext import commands, tasks
 import httpx
 
 import fun
+import cs
 import freegames
+import pubg
 import steam
 import wot
 
@@ -215,6 +217,8 @@ class DB:
 db = DB(DB_PATH)
 steam.migrate(db.c)
 db.c.executescript(wot.SCHEMA)
+db.c.executescript(pubg.SCHEMA)
+db.c.executescript(cs.SCHEMA)
 
 
 # ─── Хто зараз у голосових: відкриті сесії ──────────────────────────────────
@@ -257,6 +261,15 @@ class Tracker:
             (gid, uid, channel_id, ts),
         )
         seg = Seg(row, channel_id, ts)
+        seg.since = {k: ts for k, on in flags(state).items() if on}
+        seg.talk_since = ts if talking(state) else None
+        seg.mute_since = None if talking(state) else ts
+        self.open[(gid, uid)] = seg
+
+    def resume(self, gid: int, uid: int, row: int, channel_id: int, start: int, state: discord.VoiceState, ts: int) -> None:
+        """Продовжити сесію, закриту рестартом бота: той самий рядок, той самий початок."""
+        db.x("UPDATE sessions SET end=NULL WHERE id=?", (row,))
+        seg = Seg(row, channel_id, start)
         seg.since = {k: ts for k, on in flags(state).items() if on}
         seg.talk_since = ts if talking(state) else None
         seg.mute_since = None if talking(state) else ts
@@ -350,6 +363,7 @@ class MonitorBot(commands.Bot):
         self.boot_ts = 0                                   # коли бот стартував
         self.boot_last = 0                                 # останній «пульс» перед стартом
         self.boot_prev: dict[tuple[int, int], int] = {}    # (guild, user) → канал, де людина була до перезапуску
+        self.boot_open: dict[tuple[int, int], tuple[int, int, int]] = {}   # (guild, user) → (рядок, канал, початок)
         self.first_seen: dict[tuple[int, int], int | None] = {}  # (guild, user) → канал на момент першої події після старту
         self.announce: dict[int, list[str]] = {}           # guild → оголошення (досягнення, рекорди)
         self.last_left: dict[tuple[int, int], int] = {}    # (guild, user) → коли вийшов з войсу
@@ -363,12 +377,17 @@ class MonitorBot(commands.Bot):
         self.boot_last = int(db.meta("last_alive") or self.boot_ts)
         self.boot_prev = {(r["guild_id"], r["user_id"]): r["channel_id"]
                           for r in db.q("SELECT guild_id, user_id, channel_id FROM sessions WHERE end IS NULL")}
+        # сесії, які можна продовжити після короткого рестарту (людина досі в тому ж каналі)
+        self.boot_open = {(r["guild_id"], r["user_id"]): (r["id"], r["channel_id"], r["start"])
+                          for r in db.q("SELECT id, guild_id, user_id, channel_id, start FROM sessions WHERE end IS NULL")}
         db.x("UPDATE sessions SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
         db.x("UPDATE presence SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
         # Ігри не закриваємо: якщо після рестарту людина грає в те саме, steam_poll продовжить старий запис.
         self.tree.add_command(setup_group)
         self.tree.add_command(steam_group)
         self.tree.add_command(wot_group)
+        self.tree.add_command(pubg_group)
+        self.tree.add_command(cs_group)
         self.tree.add_command(roles_group)
         self.tree.add_command(music_group)
         synced = await self.tree.sync()
@@ -380,6 +399,8 @@ class MonitorBot(commands.Bot):
         steam_poll.start()
         wot_poll.start()
         free_poll.start()
+        pubg_poll.start()
+        cs_poll.start()
 
 
     async def close(self) -> None:
@@ -573,6 +594,9 @@ async def report_downtime(guild: discord.Guild) -> None:
         record(gid, upto, "join", uid, None, after_[uid], note=note)
 
 
+SESSION_RESUME = 30 * 60   # бот лежав менше пів години, а людина в тому ж каналі — сесія триває, а не починається заново
+
+
 def reconcile(guild: discord.Guild) -> None:
     """Звірити відкриті сесії з тим, хто реально сидить у голосових (після старту / реконекту)."""
     ts = now_ts()
@@ -587,7 +611,11 @@ def reconcile(guild: discord.Guild) -> None:
             tracker.stop((gid, uid), ts)
     for uid, (ch, state) in present.items():
         if (guild.id, uid) not in tracker.open:
-            tracker.start(guild.id, uid, ch.id, state, ts)
+            old = bot.boot_open.pop((guild.id, uid), None)
+            if old and old[1] == ch.id and ts - bot.boot_last < SESSION_RESUME:
+                tracker.resume(guild.id, uid, old[0], ch.id, old[2], state, ts)
+            else:
+                tracker.start(guild.id, uid, ch.id, state, ts)
 
 
 @bot.event
@@ -1006,6 +1034,36 @@ def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
         cj = fun.count_joke(battles, used)
         lines.append(f"-# Разом {plural(battles, 'бій', 'бої', 'боїв')}" + (f" — {cj}" if cj else ""))
         e.add_field(name="🪖 Танки " + ("тижня" if days == 7 else "періоду"), inline=False, value="\n".join(lines))
+    pb = pubg_ranking(guild.id, since, now)
+    if pb:
+        u, st = pb[0]
+        lines = [f"🍗 Найбільше матчів — <@{u}>: {pubg_line(st)}"]
+        wins = max(pb, key=lambda x: x[1]["wins"])
+        if wins[1]["wins"]:
+            lines.append(f"🏆 Найбільше перемог — <@{wins[0]}>: {wins[1]['wins']}")
+        serious = [x for x in pb if x[1]["rounds"] >= 5]
+        if serious:
+            kd = max(serious, key=lambda x: pubg_kd(x[1]))
+            lines.append(f"🔫 Найкращий K/D — <@{kd[0]}>: {pubg_kd(kd[1]):.2f}")
+        e.add_field(name="🍗 PUBG " + ("тижня" if days == 7 else "періоду"), inline=False, value="\n".join(lines))
+    cr = cs_ranking(guild.id, since, now)
+    if cr:
+        lines = []
+        steamers = [(u, x["p"]) for u, x in cr if x.get("p", {}).get("matches")]
+        if steamers:
+            u, st = max(steamers, key=lambda x: x[1]["matches"])
+            lines.append(f"💣 Найбільше матчів — <@{u}>: {cs_line(st)}")
+            serious = [x for x in steamers if x[1]["matches"] >= 5]
+            if serious:
+                kd = max(serious, key=lambda x: x[1]["kills"] / max(x[1]["deaths"], 1))
+                lines.append(f"🎯 Найкращий K/D — <@{kd[0]}>: {kd[1]['kills'] / max(kd[1]['deaths'], 1):.2f}")
+        fc = [(u, x["faceit"]) for u, x in cr if x.get("faceit") and x["faceit"]["d_matches"]]
+        if fc:
+            u, f = max(fc, key=lambda x: x[1]["d_elo"])
+            if f["d_elo"] > 0:
+                lines.append(f"📈 Найбільше ELO на FACEIT — <@{u}>: +{f['d_elo']} (тепер {f['elo']})")
+        if lines:
+            e.add_field(name="💣 CS2 " + ("тижня" if days == 7 else "періоду"), inline=False, value="\n".join(lines))
     mods = {k: count_events(guild.id, since, (k,)) for k in MOD_KINDS}
     if any(mods.values()):
         e.add_field(name="Модерація", inline=False, value=(
@@ -2953,6 +3011,368 @@ async def wot_top(inter: discord.Interaction, period: int = 7):
     await inter.response.send_message(embed=e, ephemeral=True, **site(f"/tanks?p={period}", "🪖 Танки на сайті"))
 
 
+# ─── Лічильники «за весь час» → різниця за період (PUBG, CS) ────────────────
+
+def snap_at(table: str, idcol: str, idv, ts: int):
+    rows = db.q(f"SELECT * FROM {table} WHERE {idcol}=? AND ts<=? ORDER BY ts DESC LIMIT 1", (idv, ts))
+    return rows[0] if rows else None
+
+
+def counter_period(table: str, idcol: str, ids: list, fields: tuple, since: int, now: int) -> dict | None:
+    """Сума лічильників кількох акаунтів: p — за період (від прив'язки, якщо прив'язали пізніше), all — за весь час."""
+    per, total = dict.fromkeys(fields, 0), dict.fromkeys(fields, 0)
+    seen, partial = False, False
+    for idv in ids:
+        cur = snap_at(table, idcol, idv, now)
+        if not cur:
+            continue
+        seen = True
+        base = None
+        if since:
+            base = snap_at(table, idcol, idv, since)
+            if not base:
+                base = db.q(f"SELECT * FROM {table} WHERE {idcol}=? ORDER BY ts LIMIT 1", (idv,))[0]
+                partial = True
+        for f in fields:
+            total[f] += cur[f] or 0
+            per[f] += (cur[f] or 0) - ((base[f] or 0) if base else 0)
+    return {"p": per, "all": total, "partial": partial} if seen else None
+
+
+def _period_title(period: int, partial: bool) -> str:
+    return (PERIOD_NAME.get(period, "").capitalize() or "За період") + (" (від прив'язки)" if partial else "")
+
+
+# ─── PUBG ───────────────────────────────────────────────────────────────────
+
+NO_PUBG = ("🔑 PUBG ще не підключений: адмін має вписати `PUBG_API_KEY` у `.env` бота "
+           "(безкоштовно: https://developer.pubg.com → Get your own API key) і перезапустити бота.")
+
+
+async def pubg_snapshot(client: httpx.AsyncClient, accs: list[str]) -> None:
+    now = now_ts()
+    for i, acc in enumerate(accs):
+        if i:
+            await asyncio.sleep(7)          # ліміт PUBG — 10 запитів на хвилину
+        st = await pubg.lifetime(acc, client)
+        if not st:
+            continue
+        last = db.q("SELECT rounds FROM pubg_snap WHERE account_id=? ORDER BY ts DESC LIMIT 1", (acc,))
+        if last and last[0]["rounds"] == st["rounds"]:
+            continue
+        db.x("INSERT OR REPLACE INTO pubg_snap VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (acc, now, *(st[f] for f in pubg.FIELDS)))
+
+
+@tasks.loop(minutes=30)
+async def pubg_poll():
+    if not pubg.KEY:
+        return
+    accs = sorted({r["account_id"] for r in db.q("SELECT account_id FROM pubg_links")})
+    if accs:
+        async with httpx.AsyncClient() as client:
+            try:
+                await pubg_snapshot(client, accs)
+            except (httpx.HTTPError, pubg.PubgError) as e:
+                log.warning("pubg poll failed: %s", e)
+
+
+@pubg_poll.before_loop
+async def _pubg_wait():
+    await bot.wait_until_ready()
+
+
+def pubg_links_of(gid: int, uid: int) -> list[sqlite3.Row]:
+    return db.q("SELECT * FROM pubg_links WHERE guild_id=? AND user_id=? ORDER BY ts", (gid, uid))
+
+
+def pubg_period(gid: int, uid: int, since: int, now: int) -> dict | None:
+    return counter_period("pubg_snap", "account_id", [r["account_id"] for r in pubg_links_of(gid, uid)],
+                          pubg.FIELDS, since, now)
+
+
+def pubg_kd(s: dict) -> float:
+    return s["kills"] / max(s["rounds"] - s["wins"], 1)
+
+
+def pubg_line(s: dict) -> str:
+    n = s["rounds"]
+    if not n:
+        return "матчів не було"
+    return (f"**{plural(n, 'матч', 'матчі', 'матчів')}** · 🍗 {s['wins']} · топ-10 {s['top10'] * 100 / n:.0f}% · "
+            f"{s['kills']} кілів (K/D {pubg_kd(s):.2f}) · {s['damage'] / n:.0f} шкоди за матч")
+
+
+def pubg_ranking(gid: int, since: int, now: int) -> list[tuple[int, dict]]:
+    out = []
+    for uid in {r["user_id"] for r in db.q("SELECT user_id FROM pubg_links WHERE guild_id=?", (gid,))}:
+        s = pubg_period(gid, uid, since, now)
+        if s and s["p"]["rounds"] > 0:
+            out.append((uid, s["p"]))
+    return sorted(out, key=lambda x: -x[1]["rounds"])
+
+
+pubg_group = app_commands.Group(name="pubg", description="PUBG: прив'язка акаунтів і статистика", guild_only=True)
+
+
+@pubg_group.command(name="link", description="Прив'язати акаунт PUBG (Steam) — свій або (для адмінів) чужий; можна кілька")
+@app_commands.describe(nick="Нік у PUBG — точно як у грі, з великими й малими літерами", user="Чий акаунт (за замовчуванням — твій)")
+async def pubg_link(inter: discord.Interaction, nick: str, user: discord.Member | None = None):
+    user = user or inter.user
+    if not _can_edit(inter, user):
+        return await inter.response.send_message("🔒 Прив'язати чужий акаунт може лише адмін («Керувати сервером»).",
+                                                  ephemeral=True)
+    if not pubg.KEY:
+        return await inter.response.send_message(NO_PUBG, ephemeral=True)
+    have = pubg_links_of(inter.guild_id, user.id)
+    await inter.response.defer(ephemeral=True)
+    async with httpx.AsyncClient() as client:
+        try:
+            found = await pubg.find(nick, client)
+            if found:
+                taken = db.q("SELECT user_id FROM pubg_links WHERE guild_id=? AND account_id=? AND user_id!=?",
+                             (inter.guild_id, found[0], user.id))
+                if taken:
+                    return await inter.followup.send(f"Цей акаунт уже прив'язаний до <@{taken[0]['user_id']}>.",
+                                                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                if found[0] not in {r["account_id"] for r in have} and len(have) >= MAX_ACCOUNTS:
+                    return await inter.followup.send(f"У {user.mention} вже {MAX_ACCOUNTS} акаунтів — це максимум.",
+                                                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                db.x("INSERT OR REPLACE INTO pubg_links VALUES(?, ?, ?, ?, ?, ?)",
+                     (inter.guild_id, user.id, found[0], found[1], inter.user.id, now_ts()))
+                await pubg_snapshot(client, [found[0]])
+        except (httpx.HTTPError, pubg.PubgError) as e:
+            return await inter.followup.send(f"⚠️ PUBG не відповів: {e}", ephemeral=True)
+    if not found:
+        return await inter.followup.send(
+            f"Не знайшов гравця **{discord.utils.escape_markdown(nick)}** у PUBG (Steam). "
+            "Нік треба вписати **точно як у грі** — PUBG розрізняє великі й малі літери.", ephemeral=True)
+    own = snap_at("pubg_snap", "account_id", found[0], now_ts())
+    await inter.followup.send(
+        f"✅ {user.mention} ↔ 🍗 **{discord.utils.escape_markdown(found[1])}** (<{pubg.profile_url(found[1])}>)\n"
+        + (f"За весь час: {pubg_line(dict(own))}\n" if own else "")
+        + "-# Статистика за тиждень рахується від цього моменту: бот запам'ятовує матчі раз на 30 хв.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@pubg_group.command(name="unlink", description="Відв'язати акаунт PUBG")
+@app_commands.describe(user="Чий (за замовчуванням — твій)", nick="Який саме; без нього — усі")
+async def pubg_unlink(inter: discord.Interaction, user: discord.Member | None = None, nick: str | None = None):
+    user = user or inter.user
+    if not _can_edit(inter, user):
+        return await inter.response.send_message("🔒 Відв'язати чужий акаунт може лише адмін.", ephemeral=True)
+    targets = [r for r in pubg_links_of(inter.guild_id, user.id) if not nick or r["name"].lower() == nick.strip().lower()]
+    if not targets:
+        return await inter.response.send_message("Такого прив'язаного акаунта немає.", ephemeral=True)
+    for r in targets:
+        db.x("DELETE FROM pubg_links WHERE guild_id=? AND user_id=? AND account_id=?", (inter.guild_id, user.id, r["account_id"]))
+    await inter.response.send_message(
+        f"✅ Відв'язано: {', '.join(discord.utils.escape_markdown(r['name']) for r in targets)}.", ephemeral=True)
+
+
+@pubg_group.command(name="stats", description="PUBG: матчі, перемоги, кіли, шкода, рейтинг сезону")
+@app_commands.describe(user="Чия статистика (за замовчуванням — твоя)", period="За який час")
+@app_commands.choices(period=PERIODS)
+async def pubg_stats(inter: discord.Interaction, user: discord.Member | None = None, period: int = 7):
+    user = user or inter.user
+    links = pubg_links_of(inter.guild_id, user.id)
+    if not links:
+        return await inter.response.send_message(f"У {user.mention} не прив'язаний PUBG: `/pubg link нік @людина`.",
+                                                  ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await inter.response.defer(ephemeral=True)
+    now = now_ts()
+    s = pubg_period(inter.guild_id, user.id, since_for(period, now), now)
+    names = ", ".join(discord.utils.escape_markdown(r["name"]) for r in links)
+    e = discord.Embed(color=0xF2A900, title=f"🍗 {user.display_name} — {names}", url=pubg.profile_url(links[0]["name"]))
+    if not s:
+        e.description = "Дані ще завантажуються (до 30 хв)."
+        return await inter.followup.send(embed=e, ephemeral=True)
+    if period:
+        e.add_field(name=_period_title(period, s["partial"]), value=pubg_line(s["p"]), inline=False)
+    a = s["all"]
+    extra = (f"\nХедшоти {a['headshots'] * 100 / max(a['kills'], 1):.0f}% кілів · асисти {a['assists']} · "
+             f"підняв(-ла) друзів {a['revives']} · найдальший кіл {a['longest']:.0f} м") if a["rounds"] else ""
+    e.add_field(name="За весь час", value=pubg_line(a) + extra, inline=False)
+    if pubg.KEY:
+        try:
+            async with httpx.AsyncClient() as client:
+                rk = await pubg.ranked(links[0]["account_id"], client)
+            if rk:
+                e.add_field(name="🏅 Рейтинг сезону", inline=False,
+                            value=f"**{rk['tier']}** · {rk['points']} очок · {plural(rk['rounds'], 'матч', 'матчі', 'матчів')}, "
+                                  f"🍗 {rk['wins']} · KDA {rk['kda']:.2f}")
+        except (httpx.HTTPError, pubg.PubgError):
+            pass
+    await inter.followup.send(embed=e, ephemeral=True, **site(f"/u/{user.id}?p={period}", "🍗 Профіль на сайті"))
+
+
+@pubg_group.command(name="top", description="PUBG: хто більше грав, у кого більше перемог і кращий K/D")
+@app_commands.describe(period="За який час")
+@app_commands.choices(period=PERIODS)
+async def pubg_top(inter: discord.Interaction, period: int = 7):
+    now = now_ts()
+    rk = pubg_ranking(inter.guild_id, since_for(period, now), now)
+    e = discord.Embed(color=0xF2A900, title=f"🍗 PUBG — топ {PERIOD_NAME.get(period, '')}")
+    if not rk:
+        e.description = NO_PUBG if not pubg.KEY else "За цей період ніхто не грав (бот рахує матчі від прив'язки)."
+    else:
+        e.description = "\n".join(f"{MEDALS[i] if i < 3 else f'`{i + 1}.`'} <@{u}> — {pubg_line(s)}" for i, (u, s) in enumerate(rk[:10]))
+    await inter.response.send_message(embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+                                      **site(f"/pubg?p={period}", "🍗 PUBG на сайті"))
+
+
+# ─── Counter-Strike 2 (Steam + FACEIT) ──────────────────────────────────────
+
+async def cs_snapshot(client: httpx.AsyncClient, ids: list[str]) -> None:
+    now = now_ts()
+    for sid in ids:
+        try:
+            st = await cs.steam_stats(sid, client)
+        except httpx.HTTPError as e:
+            log.warning("cs steam stats failed: %s", e)
+            st = None
+        if st:
+            last = db.q("SELECT matches, kills FROM cs_snap WHERE steam_id=? ORDER BY ts DESC LIMIT 1", (sid,))
+            if not last or (last[0]["matches"], last[0]["kills"]) != (st["matches"], st["kills"]):
+                db.x("INSERT OR REPLACE INTO cs_snap VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (sid, now, *(st[f] for f in cs.STEAM_FIELDS)))
+        if not cs.FACEIT_KEY:
+            continue
+        try:
+            f = await cs.faceit(sid, client)
+        except (httpx.HTTPError, cs.CsError) as e:
+            log.warning("faceit failed: %s", e)
+            continue
+        if f:
+            last = db.q("SELECT matches, elo FROM faceit_snap WHERE steam_id=? ORDER BY ts DESC LIMIT 1", (sid,))
+            if not last or (last[0]["matches"], last[0]["elo"]) != (f["matches"], f["elo"]):
+                db.x("INSERT OR REPLACE INTO faceit_snap VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (sid, now, f["player_id"], f["nickname"], f["elo"], f["level"], f["matches"], f["wins"], f["kd"], f["hs"]))
+
+
+@tasks.loop(minutes=30)
+async def cs_poll():
+    if not steam.KEY:
+        return
+    ids = sorted({r["steam_id"] for r in db.q("SELECT steam_id FROM steam_links")})
+    if ids:
+        async with httpx.AsyncClient() as client:
+            await cs_snapshot(client, ids)
+
+
+@cs_poll.before_loop
+async def _cs_wait():
+    await bot.wait_until_ready()
+
+
+def cs_period(gid: int, uid: int, since: int, now: int) -> dict | None:
+    """Steam-лічильники CS за період і за весь час + FACEIT (ELO зараз і зміна за період)."""
+    ids = [r["steam_id"] for r in steam_links_of(gid, uid)]
+    out = counter_period("cs_snap", "steam_id", ids, cs.STEAM_FIELDS, since, now) or {}
+    fc = None
+    for sid in ids:
+        cur = snap_at("faceit_snap", "steam_id", sid, now)
+        if not cur or (fc and fc["elo"] >= cur["elo"]):
+            continue
+        base = snap_at("faceit_snap", "steam_id", sid, since) if since else None
+        if since and not base:
+            base = db.q("SELECT * FROM faceit_snap WHERE steam_id=? ORDER BY ts LIMIT 1", (sid,))[0]
+        fc = {**dict(cur), "d_elo": cur["elo"] - base["elo"] if base else 0,
+              "d_matches": cur["matches"] - base["matches"] if base else cur["matches"],
+              "d_wins": cur["wins"] - base["wins"] if base else cur["wins"]}
+    if fc:
+        out["faceit"] = fc
+    return out or None
+
+
+def cs_line(s: dict) -> str:
+    n = s["matches"]
+    if not n and not s["kills"]:
+        return "матчів не було"
+    return (f"**{plural(n, 'матч', 'матчі', 'матчів')}** · {s['matches_won'] * 100 / max(n, 1):.0f}% перемог · "
+            f"K/D {s['kills'] / max(s['deaths'], 1):.2f} · HS {s['headshots'] * 100 / max(s['kills'], 1):.0f}% · MVP {s['mvps']}")
+
+
+def faceit_line(f: dict, period: bool = False) -> str:
+    lvl = cs.LEVEL_EMOJI.get(f["level"], "")
+    d = f["d_elo"]
+    delta = (f" ({'+' if d >= 0 else ''}{d} за період)" if period and (d or f["d_matches"]) else "")
+    return (f"{lvl} **{f['elo']} ELO**, рівень {f['level']}{delta} · {plural(f['matches'], 'матч', 'матчі', 'матчів')}, "
+            f"{f['wins'] * 100 / max(f['matches'], 1):.0f}% перемог · K/D {f['kd']:.2f} · HS {f['hs']}%")
+
+
+def cs_ranking(gid: int, since: int, now: int) -> list[tuple[int, dict]]:
+    out = []
+    for uid in {r["user_id"] for r in db.q("SELECT user_id FROM steam_links WHERE guild_id=?", (gid,))}:
+        s = cs_period(gid, uid, since, now)
+        if s and (s.get("p", {}).get("matches", 0) > 0 or (s.get("faceit") or {}).get("d_matches", 0) > 0):
+            out.append((uid, s))
+    return sorted(out, key=lambda x: -(x[1].get("p", {}).get("matches", 0) + (x[1].get("faceit") or {}).get("d_matches", 0)))
+
+
+cs_group = app_commands.Group(name="cs", description="Counter-Strike 2: статистика зі Steam і FACEIT", guild_only=True)
+
+
+@cs_group.command(name="stats", description="CS2: матчі, K/D, хедшоти зі Steam і ELO з FACEIT")
+@app_commands.describe(user="Чия статистика (за замовчуванням — твоя)", period="За який час")
+@app_commands.choices(period=PERIODS)
+async def cs_stats(inter: discord.Interaction, user: discord.Member | None = None, period: int = 7):
+    user = user or inter.user
+    if not steam_links_of(inter.guild_id, user.id):
+        return await inter.response.send_message(
+            f"У {user.mention} не прив'язаний Steam — CS2 і FACEIT бот бере звідти: `/steam link посилання @людина`.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    now = now_ts()
+    s = cs_period(inter.guild_id, user.id, since_for(period, now), now)
+    e = discord.Embed(color=0xDE9B35, title=f"💣 {user.display_name} — Counter-Strike 2")
+    if not s:
+        e.description = ("Поки нічого: у Steam закрита «Інформація про ігри» або CS ще немає, а FACEIT не знайдено. "
+                         "Бот перевіряє раз на 30 хв.")
+        return await inter.response.send_message(embed=e, ephemeral=True)
+    if "p" in s:
+        if period:
+            e.add_field(name="Steam · " + _period_title(period, s["partial"]), value=cs_line(s["p"]), inline=False)
+        e.add_field(name="Steam · за весь час", value=cs_line(s["all"]), inline=False)
+    f = s.get("faceit")
+    if f:
+        e.add_field(name=f"FACEIT · {discord.utils.escape_markdown(f['nickname'])}", value=faceit_line(f, bool(period)), inline=False)
+        e.url = cs.faceit_url(f["nickname"])
+    elif not cs.FACEIT_KEY:
+        e.set_footer(text="FACEIT ще не підключений (FACEIT_API_KEY)")
+    await inter.response.send_message(embed=e, ephemeral=True, **site(f"/u/{user.id}?p={period}", "💣 Профіль на сайті"))
+
+
+@cs_group.command(name="top", description="CS2: хто більше грав, найкращий K/D і рейтинг FACEIT")
+@app_commands.describe(period="За який час")
+@app_commands.choices(period=PERIODS)
+async def cs_top(inter: discord.Interaction, period: int = 7):
+    now = now_ts()
+    since = since_for(period, now)
+    e = discord.Embed(color=0xDE9B35, title=f"💣 CS2 — топ {PERIOD_NAME.get(period, '')}")
+    rk = cs_ranking(inter.guild_id, since, now)
+    lines = []
+    for i, (u, s) in enumerate(rk[:10]):
+        parts = [cs_line(s["p"])] if s.get("p", {}).get("matches") else []
+        f = s.get("faceit")
+        if f and f["d_matches"]:
+            parts.append(f"FACEIT: {plural(f['d_matches'], 'матч', 'матчі', 'матчів')}, "
+                         f"{'+' if f['d_elo'] >= 0 else ''}{f['d_elo']} ELO")
+        lines.append(f"{MEDALS[i] if i < 3 else f'`{i + 1}.`'} <@{u}> — " + " · ".join(parts))
+    e.description = "\n".join(lines) if lines else "За цей період ніхто не грав (бот рахує від прив'язки Steam)."
+    elo = []
+    for uid in {r["user_id"] for r in db.q("SELECT user_id FROM steam_links WHERE guild_id=?", (inter.guild_id,))}:
+        f = (cs_period(inter.guild_id, uid, since, now) or {}).get("faceit")
+        if f:
+            elo.append((uid, f))
+    if elo:
+        elo.sort(key=lambda x: -x[1]["elo"])
+        e.add_field(name="🏆 FACEIT ELO", inline=False, value="\n".join(
+            f"{MEDALS[i] if i < 3 else f'`{i + 1}.`'} <@{u}> — {cs.LEVEL_EMOJI.get(f['level'], '')} **{f['elo']}** "
+            f"(рівень {f['level']})" for i, (u, f) in enumerate(elo[:10])))
+    await inter.response.send_message(embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+                                      **site(f"/cs?p={period}", "💣 CS2 на сайті"))
+
+
 # ─── Безкоштовні ігри (Epic Games Store, Steam) ─────────────────────────────
 
 FREE_EVERY = 3 * 3600
@@ -3363,6 +3783,8 @@ HELP_FUN = (
     "`/music top` · `/music dj` — що найчастіше грало і хто ставить найбільше\n"
     "`/steam link` — прив'язати Steam (можна кілька, адмін — і за інших); `/steam games` · `/steam top` — у що грають\n"
     "`/wot link нік` — прив'язати World of Tanks; `/wot stats` · `/wot top` — бої, вінрейт, шкода, улюблені танки\n"
+    "`/pubg link нік` — прив'язати PUBG; `/pubg stats` · `/pubg top` — матчі, перемоги, K/D, рейтинг сезону\n"
+    "`/cs stats` · `/cs top` — CS2 зі Steam (K/D, HS, матчі) і FACEIT (ELO, рівень) — береться з прив'язаного Steam\n"
     "`/freegames` — що зараз роздають безкоштовно в Epic Games і Steam (нові роздачі бот постить сам)\n"
     "-# У тижневому підсумку — 💞 пара тижня, а `/stats`, `/activity`, `/summary` показують графіки."
 )

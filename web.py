@@ -30,6 +30,8 @@ import sqlite3
 
 import bot as core  # та сама статистика, що й у Discord (бот при імпорті не запускається)
 import fun
+import cs
+import pubg
 import steam
 import wot
 
@@ -226,7 +228,7 @@ esc = html.escape
 CUR = ' aria-current="page"'
 NUM = ' class="num"'
 
-NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/graph", "Хто з ким"), ("/games", "Ігри"), ("/tanks", "Танки"), ("/history", "Історія"),
+NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/graph", "Хто з ким"), ("/games", "Ігри"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2"), ("/history", "Історія"),
        ("/moderation", "Модерація"), ("/music", "Музика"), ("/records", "Рекорди")]
 
 
@@ -1016,6 +1018,175 @@ def tanks_html(gid: int, p: int) -> str:
     return "".join(out)
 
 
+# ─── PUBG ────────────────────────────────────────────────────────────────────
+
+def pubg_nums(st: dict) -> tuple[str, str, str, str, str]:
+    n = st["rounds"]
+    if not n:
+        return "0", "0", "—", "—", "—"
+    return (str(n), str(st["wins"]), f"{st['top10'] * 100 / n:.0f}%", f"{core.pubg_kd(st):.2f}", f"{st['damage'] / n:.0f}")
+
+
+def pubg_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
+    links = core.pubg_links_of(gid, uid)
+    if not links:
+        return ""
+    names = ", ".join(f'<a href="{esc(pubg.profile_url(a["name"]))}" rel="noopener noreferrer">{esc(a["name"])}</a>' for a in links)
+    st = core.pubg_period(gid, uid, since, now)
+    if not st:
+        body = empty("Бот ще не отримав статистику — зачекай до 30 хв після прив'язки", "⏳")
+    else:
+        n, w, t10, kd, dmg = pubg_nums(st["p"])
+        na, wa, t10a, kda, dmga = pubg_nums(st["all"])
+        a = st["all"]
+        body = (f'<div class="grid kpis">{kpi(f"Матчів {PERIOD_IN[p]}", n, f"усього {na}")}{kpi("🍗 Перемог", w, f"усього {wa}")}'
+                f'{kpi("Топ-10", t10, f"за весь час {t10a}")}{kpi("K/D", kd, f"за весь час {kda}")}'
+                f'{kpi("Шкода за матч", dmg, f"за весь час {dmga}")}</div>'
+                + (f'<p class="muted small">{"рахується від прив’язки · " if st["partial"] and since else ""}'
+                   f'хедшоти {a["headshots"] * 100 / max(a["kills"], 1):.0f}% кілів · підняв(-ла) друзів {a["revives"]} · '
+                   f'найдальший кіл {a["longest"]:.0f} м</p>' if a["rounds"] else ""))
+    return (f'<div class="stack"></div><section class="card" aria-labelledby="pb-h"><h2 id="pb-h">🍗 PUBG · {names}</h2>'
+            f'{body}</section>')
+
+
+@app.get("/pubg", response_class=HTMLResponse)
+async def pubg_page(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    return page("PUBG", pubg_html(guild_id(), period_arg(request)), user, "/pubg")
+
+
+def pubg_html(gid: int, p: int) -> str:
+    now = core.now_ts()
+    since = core.since_for(p, now)
+    out = [head(f"PUBG {PERIOD_IN[p]}", "Хто скільки грав, перемоги, топ-10, K/D і шкода", periods(p, "/pubg"))]
+    links = core.db.q("SELECT * FROM pubg_links WHERE guild_id=? ORDER BY ts", (gid,))
+    how = ("Адмін має вписати <code>PUBG_API_KEY</code> у <code>.env</code> бота (безкоштовно: "
+           '<a href="https://developer.pubg.com" rel="noopener noreferrer">developer.pubg.com</a>), а потім '
+           "прив'язати акаунти: <code>/pubg link нік @людина</code>." if not pubg.KEY else
+           "Прив'яжи акаунт у Discord: <code>/pubg link нік</code> (нік точно як у грі) або "
+           "<code>/pubg link нік @людина</code> (адмін — за інших).")
+    if not pubg.KEY or not links:
+        return "".join(out) + f'<section class="card center-card"><span class="big" aria-hidden="true">🍗</span><p>{how}</p></section>'
+
+    def rows_for(rk):
+        peak = rk[0][1]["rounds"] if rk else 1
+        return [f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{bar(st["rounds"], peak)}</td>'
+                + "".join(f'<td class="num">{v}</td>' for v in pubg_nums(st)) + "</tr>" for i, (u, st) in enumerate(rk)]
+    cols = ["Місце", "Хто", "", "#Матчів", "#🍗", "#Топ-10", "#K/D", "#Шкода/матч"]
+    rk = core.pubg_ranking(gid, since, now)
+    if rk:
+        out.append(f'<section class="card" aria-labelledby="pt-h"><h2 id="pt-h">🏆 Гравці {PERIOD_IN[p]}</h2>'
+                   + table("Гравці PUBG за період", cols, rows_for(rk)) + "</section>")
+    else:
+        out.append(f'<section class="card">{empty("За цей період ще ніхто не грав — бот рахує нові матчі від прив’язки. Нижче — за весь час.", "🍗")}</section>')
+    if p != 0:
+        career = core.pubg_ranking(gid, 0, now)
+        if career:
+            out.append('<div class="stack"></div><section class="card" aria-labelledby="pc-h"><h2 id="pc-h">📜 За весь час'
+                       '<span class="hint">дані PUBG</span></h2>' + table("Гравці PUBG за весь час", cols, rows_for(career)) + "</section>")
+    by_user: dict[int, list] = {}
+    for r in links:
+        by_user.setdefault(r["user_id"], []).append(r["name"])
+    chips = "".join(f'<li class="chip">{avatar_img(u, 22)}{esc(dirs.name(u))} · <b>{esc(", ".join(n))}</b></li>'
+                    for u, n in by_user.items())
+    out.append(f'<div class="stack"></div><section class="card" aria-labelledby="pl-h"><h2 id="pl-h">🔗 Прив\'язані акаунти'
+               f'<span class="hint">{len(links)}</span></h2><ul class="chips" role="list">{chips}</ul>'
+               f'<p class="muted small">{how}</p></section>')
+    return "".join(out)
+
+
+# ─── Counter-Strike 2 ────────────────────────────────────────────────────────
+
+def cs_nums(st: dict) -> tuple[str, str, str, str, str]:
+    n = st["matches"]
+    return (str(n), f"{st['matches_won'] * 100 / max(n, 1):.0f}%" if n else "—", f"{st['kills'] / max(st['deaths'], 1):.2f}",
+            f"{st['headshots'] * 100 / max(st['kills'], 1):.0f}%", str(st["mvps"]))
+
+
+def faceit_badge(f: dict) -> str:
+    return (f'<a href="{esc(cs.faceit_url(f["nickname"]))}" rel="noopener noreferrer">{cs.LEVEL_EMOJI.get(f["level"], "")} '
+            f'<b>{f["elo"]}</b> ELO · рівень {f["level"]}</a>')
+
+
+def cs_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
+    if not core.steam_links_of(gid, uid):
+        return ""
+    st = core.cs_period(gid, uid, since, now)
+    if not st:
+        return ""
+    parts = []
+    if "p" in st:
+        n, wr, kd, hs, mvp = cs_nums(st["p"])
+        na, wra, kda, hsa, mvpa = cs_nums(st["all"])
+        parts.append(f'<div class="grid kpis">{kpi(f"Матчів {PERIOD_IN[p]}", n, f"усього {na}")}'
+                     f'{kpi("Перемог", wr, f"за весь час {wra}")}{kpi("K/D", kd, f"за весь час {kda}")}'
+                     f'{kpi("Хедшоти", hs, f"за весь час {hsa}")}{kpi("MVP", mvp, f"усього {mvpa}")}</div>')
+    f = st.get("faceit")
+    if f:
+        d = f["d_elo"]
+        parts.append(f'<p>FACEIT {esc(f["nickname"])}: {faceit_badge(f)}'
+                     + (f' <span class="delta {"up" if d >= 0 else "down"}">{"▲" if d >= 0 else "▼"} {abs(d)}</span> {PERIOD_IN[p]}'
+                        if since and (d or f["d_matches"]) else "")
+                     + f' · {f["matches"]} матчів, {f["wins"] * 100 / max(f["matches"], 1):.0f}% перемог · '
+                       f'K/D {f["kd"]:.2f} · HS {f["hs"]}%</p>')
+    note = "Дані Steam (CS2 рахує не всі режими) і FACEIT" + (" · рахується від прив’язки" if st.get("partial") and since else "")
+    return (f'<div class="stack"></div><section class="card" aria-labelledby="cs-h"><h2 id="cs-h">💣 Counter-Strike 2'
+            f'<span class="hint">{esc(note)}</span></h2>{"".join(parts)}</section>')
+
+
+@app.get("/cs", response_class=HTMLResponse)
+async def cs_page(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    return page("CS2", cs_html(guild_id(), period_arg(request)), user, "/cs")
+
+
+def cs_html(gid: int, p: int) -> str:
+    now = core.now_ts()
+    since = core.since_for(p, now)
+    out = [head(f"CS2 {PERIOD_IN[p]}", "Counter-Strike 2: статистика зі Steam і рейтинг FACEIT", periods(p, "/cs"))]
+    users = sorted({r["user_id"] for r in core.db.q("SELECT user_id FROM steam_links WHERE guild_id=?", (gid,))})
+    data = {u: s for u in users if (s := core.cs_period(gid, u, since, now))}
+    if not data:
+        return "".join(out) + ('<section class="card center-card"><span class="big" aria-hidden="true">💣</span><p>'
+                               "CS2 бот бере з прив’язаного Steam (<code>/steam link</code>). У профілі Steam має бути відкрита "
+                               "«Інформація про ігри». Перша статистика з’явиться за кілька хвилин після запуску.</p></section>")
+    elo = sorted(((u, s["faceit"]) for u, s in data.items() if s.get("faceit")), key=lambda x: -x[1]["elo"])
+    if elo:
+        trs = [f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{faceit_badge(f)}</td>'
+               f'<td class="num">{(("+" if f["d_elo"] >= 0 else "") + str(f["d_elo"])) if since and f["d_matches"] else "—"}</td>'
+               f'<td class="num">{f["matches"]}</td><td class="num">{f["wins"] * 100 / max(f["matches"], 1):.0f}%</td>'
+               f'<td class="num">{f["kd"]:.2f}</td><td class="num">{f["hs"]}%</td></tr>' for i, (u, f) in enumerate(elo)]
+        out.append('<section class="card" aria-labelledby="fc-h"><h2 id="fc-h">🏆 FACEIT</h2>'
+                   + table("Рейтинг FACEIT", ["Місце", "Хто", "ELO", f"#Зміна {PERIOD_IN[p]}", "#Матчів", "#Перемог", "#K/D", "#HS"], trs)
+                   + "</section><div class=\"stack\"></div>")
+    elif not cs.FACEIT_KEY:
+        out.append('<section class="card"><p class="muted">FACEIT ще не підключений: адмін має вписати <code>FACEIT_API_KEY</code> '
+                   'у <code>.env</code> бота (безкоштовно: <a href="https://developers.faceit.com" rel="noopener noreferrer">'
+                   "developers.faceit.com</a>). Акаунти бот знайде сам за Steam.</p></section><div class=\"stack\"></div>")
+    cols = ["Місце", "Хто", "", "#Матчів", "#Перемог", "#K/D", "#HS", "#MVP"]
+
+    def rows_for(items):
+        peak = items[0][1]["matches"] if items else 1
+        return [f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{bar(st["matches"], peak)}</td>'
+                + "".join(f'<td class="num">{v}</td>' for v in cs_nums(st)) + "</tr>" for i, (u, st) in enumerate(items)]
+    period = sorted(((u, s["p"]) for u, s in data.items() if "p" in s and s["p"]["matches"] > 0), key=lambda x: -x[1]["matches"])
+    if since:
+        out.append(f'<section class="card" aria-labelledby="cp-h"><h2 id="cp-h">💣 Матчі {PERIOD_IN[p]}<span class="hint">дані Steam</span></h2>'
+                   + (table("CS2 за період", cols, rows_for(period)) if period
+                      else empty("За цей період ще ніхто не грав — бот рахує від прив’язки Steam", "💣")) + "</section>")
+    career = sorted(((u, s["all"]) for u, s in data.items() if "all" in s and s["all"]["matches"] > 0), key=lambda x: -x[1]["matches"])
+    if career:
+        out.append('<div class="stack"></div><section class="card" aria-labelledby="cc-h"><h2 id="cc-h">📜 За весь час'
+                   '<span class="hint">дані Steam</span></h2>' + table("CS2 за весь час", cols, rows_for(career)) + "</section>")
+    out.append('<p class="muted small">Статистику CS2 у Steam Valve оновлює не для всіх режимів, тож вона може відрізнятися від '
+               "внутрішньоігрової. Профілі із закритою «Інформацією про ігри» тут не видно.</p>")
+    return "".join(out)
+
+
 @app.get("/leaderboard", response_class=HTMLResponse)
 async def leaderboard(request: Request):
     user, deny = await gate(request)
@@ -1078,7 +1249,8 @@ def profile_html(gid: int, uid: int, p: int) -> str:
     out = [hero, f'<div class="head"><div><p>Статистика {PERIOD_IN[p]}</p></div>{periods(p, f"/u/{uid}")}</div>']
     if not rows:
         return ("".join(out) + f'<div class="card">{empty("За цей час у войсі не зʼявлявся(-лась)")}</div>'
-            + steam_section(gid, uid, since, now, p) + wot_section(gid, uid, since, now, p))
+            + steam_section(gid, uid, since, now, p) + wot_section(gid, uid, since, now, p)
+            + pubg_section(gid, uid, since, now, p) + cs_section(gid, uid, since, now, p))
     used: set = set()
     total = sum(core.clip(r, since, now) for r in rows)
     visits = core.count_events(gid, since, ("join",), uid=uid) or len(rows)
@@ -1118,6 +1290,8 @@ def profile_html(gid: int, uid: int, p: int) -> str:
 
     out.append(steam_section(gid, uid, since, now, p))
     out.append(wot_section(gid, uid, since, now, p))
+    out.append(pubg_section(gid, uid, since, now, p))
+    out.append(cs_section(gid, uid, since, now, p))
 
     achs = "".join(
         f'<li class="ach tier-{a.tier}{"" if a.key in got else " locked"}"><span class="ico" aria-hidden="true">{esc(a.name.split(" ")[0])}</span>'
