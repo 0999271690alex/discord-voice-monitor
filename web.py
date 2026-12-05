@@ -862,11 +862,11 @@ def games_html(gid: int, p: int) -> str:
         duo = [c for c in core.coplay(gid, since, now) if c[3] >= 600][:10]
         drs = [f'<tr><td>{who(a)}</td><td>{who(b)}</td><td>{esc(g)}</td><td class="num">{esc(core.fmt_dur(t))}</td></tr>'
                for a, b, g, t in duo]
-        out.append(f'<section class="card" aria-labelledby="gt-h"><h2 id="gt-h">🏆 Найпопулярніші ігри</h2>'
+        out.append(f'<section class="card" aria-labelledby="gt-h"><h2 id="gt-h">🏆 Що грали {PERIOD_IN[p]}<span class="hint">бот бачить з моменту привʼязки</span></h2>'
                    f'{table("Ігри за часом", ["Місце", "Гра", "", "#Час", "#Гравців"], trs)}</section><div class="stack"></div>'
-                   f'<div class="grid g2"><section class="card" aria-labelledby="gp-h"><h2 id="gp-h">🕹️ Хто найбільше грає</h2>'
+                   f'<div class="grid g2"><section class="card" aria-labelledby="gp-h"><h2 id="gp-h">🕹️ Хто найбільше грав {PERIOD_IN[p]}</h2>'
                    f'{table("Гравці за часом", ["Місце", "Хто", "", "#Час"], prs)}</section>'
-                   f'<section class="card" aria-labelledby="gd-h"><h2 id="gd-h">🤝 Грали разом</h2>'
+                   f'<section class="card" aria-labelledby="gd-h"><h2 id="gd-h">🤝 Грали разом {PERIOD_IN[p]}</h2>'
                    f'{table("Хто з ким грав в одну гру одночасно", ["Хто", "З ким", "Гра", "#Разом"], drs) if drs else empty("Поки кожен грає сам", "🧍")}'
                    f'</section></div>')
     by_user: dict[int, list] = {}
@@ -961,7 +961,7 @@ def tanks_html(gid: int, p: int) -> str:
         return "".join(out) + f'<section class="card center-card"><span class="big" aria-hidden="true">🪖</span><p>{wot_how()}</p></section>'
     ranking = core.wot_ranking(gid, since, now)
     if not ranking:
-        out.append(f'<section class="card">{empty("За цей період ніхто не грав (бот рахує бої від прив’язки акаунта)", "🪖")}</section>')
+        out.append(f'<section class="card">{empty("За цей період ще ніхто не грав — бот рахує нові бої від прив’язки акаунта. Нижче — статистика за весь час.", "🪖")}</section>')
     else:
         battles = sum(st["battles"] for _, st in ranking)
         out.append(joke(f"Разом {core.plural(battles, 'бій', 'бої', 'боїв')} — " + (fun.count_joke(battles, set()) or "так тримати")))
@@ -987,6 +987,23 @@ def tanks_html(gid: int, p: int) -> str:
                      lambda st: f"{st['frags'] / st['battles']:.2f}")]
             out.append('<div class="stack"></div><div class="grid kpis">'
                        + "".join(kpi(t, esc(f(st)), who(u)) for t, (u, st), f in best) + "</div>")
+    if p != 0:
+        career = core.wot_ranking(gid, 0, now)
+        if career:
+            cpeak = career[0][1]["battles"]
+            crs = []
+            for i, (u, st) in enumerate(career):
+                b, wr, dmg, fr = wot_nums(st)
+                full = core.wot_period(gid, u, 0, now)
+                fav = core.wot_tanks_period(gid, u, full) if full else []
+                crs.append(f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{bar(st["battles"], cpeak)}</td>'
+                           f'<td class="num">{b}</td><td class="num">{wr}</td><td class="num">{dmg}</td><td class="num">{fr}</td>'
+                           f'<td class="num">{full["rating"] if full and full["rating"] else "—"}</td>'
+                           f'<td>{tank_cell(fav[0][0]) if fav else "—"}</td></tr>')
+            out.append('<div class="stack"></div><section class="card" aria-labelledby="tc-h"><h2 id="tc-h">📜 За весь час'
+                       '<span class="hint">дані Wargaming</span></h2>'
+                       + table("Гравці за весь час", ["Місце", "Хто", "", "#Боїв", "#Перемог", "#Шкода/бій", "#Фраги/бій",
+                                                      "#Рейтинг", "Улюблений танк"], crs) + "</section>")
     by_user: dict[int, list] = {}
     for r in links:
         by_user.setdefault(r["user_id"], []).append(r["nickname"])
