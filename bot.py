@@ -7,6 +7,7 @@
 
 import asyncio
 import datetime as dt
+import io
 import logging
 import os
 import sqlite3
@@ -337,6 +338,7 @@ class MonitorBot(commands.Bot):
     async def setup_hook(self) -> None:
         self.tree.add_command(setup_group)
         self.tree.add_command(roles_group)
+        self.tree.add_command(music_group)
         synced = await self.tree.sync()
         log.info("synced %d slash commands", len(synced))
         flush_logs.start()
@@ -600,7 +602,12 @@ async def weekly_summary():
             continue
         db.set_setting(g.id, "last_summary", today)
         try:
-            await channel.send(embed=summary_embed(g, 7), allowed_mentions=discord.AllowedMentions.none())
+            e, f = await summary_with_chart(g, 7)
+            if f and not channel.permissions_for(g.me).attach_files:
+                e.set_image(url=None)
+                f = None
+            extra = {"file": f} if f else {}
+            await channel.send(embed=e, allowed_mentions=discord.AllowedMentions.none(), **extra)
         except discord.HTTPException as e:
             log.warning("summary send failed: %s", e)
     # ротація ролей — у той самий час, після підсумку
@@ -641,6 +648,81 @@ async def progress_loop():
 @flush_logs.before_loop
 async def _wait_ready():
     await bot.wait_until_ready()
+
+
+# ─── Графіки (matplotlib) ───────────────────────────────────────────────────
+
+CHART_BG, CHART_FG, CHART_GRID = "#2b2d31", "#dbdee1", "#3f4147"
+CHART_A, CHART_B = "#ff4d6d", "#5865f2"
+
+
+def _plt():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    return plt
+
+
+def _style(ax, title: str) -> None:
+    ax.set_facecolor(CHART_BG)
+    ax.set_title(title, color=CHART_FG, fontsize=11, loc="left")
+    ax.tick_params(colors=CHART_FG, labelsize=8)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_color(CHART_GRID)
+    ax.grid(axis="y", color=CHART_GRID, linewidth=0.6)
+    ax.set_axisbelow(True)
+
+
+def _png(fig) -> bytes:
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=110, facecolor=CHART_BG, bbox_inches="tight")
+    _plt().close(fig)
+    return buf.getvalue()
+
+
+def chart_activity(hours: list[float], wdays: list[float], title: str = "") -> bytes:  # заголовок — в embed
+    plt = _plt()
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 3.3), gridspec_kw={"width_ratios": [3, 1.2]})
+    fig.patch.set_facecolor(CHART_BG)
+    peak = max(range(24), key=hours.__getitem__)
+    a1.bar(range(24), [h / 3600 for h in hours],
+           color=[CHART_A if i == peak else CHART_B for i in range(24)], width=0.8)
+    a1.set_xticks(range(0, 24, 2), [f"{h:02d}" for h in range(0, 24, 2)])
+    _style(a1, "По годинах доби, год")
+    best = max(range(7), key=wdays.__getitem__)
+    a2.bar(WEEKDAYS, [d / 3600 for d in wdays], color=[CHART_A if i == best else CHART_B for i in range(7)])
+    _style(a2, "По днях тижня, год")
+    return _png(fig)
+
+
+def chart_daily(days: dict[dt.date, float], start: dt.date, end: dt.date, title: str) -> bytes:
+    plt = _plt()
+    dates = [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
+    vals = [days.get(d, 0) / 3600 for d in dates]
+    fig, ax = plt.subplots(figsize=(10, 3))
+    fig.patch.set_facecolor(CHART_BG)
+    peak = max(range(len(vals)), key=vals.__getitem__) if vals else -1
+    ax.bar(range(len(dates)), vals, color=[CHART_A if i == peak else CHART_B for i in range(len(dates))])
+    step = max(1, len(dates) // 10)
+    ax.set_xticks(range(0, len(dates), step), [dates[i].strftime("%d.%m") for i in range(0, len(dates), step)])
+    _style(ax, title + ", год на день")
+    return _png(fig)
+
+
+async def render(fn, *args) -> discord.File | None:
+    """Намалювати графік у потоці; помилка графіка не ламає команду."""
+    try:
+        data = await asyncio.to_thread(fn, *args)
+    except Exception:  # noqa: BLE001
+        log.exception("chart failed")
+        return None
+    return discord.File(io.BytesIO(data), filename="chart.png")
+
+
+def local_date(ts: float) -> dt.date:
+    return dt.datetime.fromtimestamp(ts, TZ).date()
 
 
 # ─── Підрахунки ─────────────────────────────────────────────────────────────
@@ -755,6 +837,13 @@ def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
         e.add_field(name="Найактивніший день", value=WEEKDAYS[max(range(7), key=wdays.__getitem__)])
         h = max(range(24), key=hours.__getitem__)
         e.add_field(name="Пікова година", value=f"{h:02d}:00–{(h + 1) % 24:02d}:00")
+    pairs = overlaps(session_rows(guild.id, since, now), since, now)
+    if pairs:
+        (a, b), together = max(pairs.items(), key=lambda kv: kv[1])
+        if together >= 600:
+            e.add_field(name="💞 Пара " + ("тижня" if days == 7 else "періоду"), inline=False, value=(
+                f"<@{a}> + <@{b}> — **{fmt_dur(together)}** разом\n-# {PAIR_JOKES[(a + b) % len(PAIR_JOKES)]}"
+            ))
     mods = {k: count_events(guild.id, since, (k,)) for k in MOD_KINDS}
     if any(mods.values()):
         e.add_field(name="Модерація", inline=False, value=(
@@ -762,6 +851,32 @@ def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
             f"🔇 серверний мут: {mods['server_mute']} · 🙉 без звуку: {mods['server_deaf']}"
         ))
     return e
+
+
+PAIR_JOKES = [
+    "Їм варто вже разом орендувати квартиру. Або хоча б один канал.",
+    "Нерозлучні, як навушники, що заплутались у кишені.",
+    "Решта сервера — просто масовка в їхньому серіалі.",
+    "Кажуть, вони навіть мутяться синхронно.",
+]
+
+
+def overlaps(rows, since: int, now: int) -> dict[tuple[int, int], int]:
+    """Скільки секунд кожна пара людей просиділа разом в одному каналі."""
+    by_ch: dict[int, list] = {}
+    for r in rows:
+        by_ch.setdefault(r["channel_id"], []).append(r)
+    out: dict[tuple[int, int], int] = {}
+    for rs in by_ch.values():
+        for i, x in enumerate(rs):
+            for y in rs[i + 1:]:
+                if x["user_id"] == y["user_id"]:
+                    continue
+                t = min(x["end"], y["end"], now) - max(x["start"], y["start"], since)
+                if t > 0:
+                    key = (min(x["user_id"], y["user_id"]), max(x["user_id"], y["user_id"]))
+                    out[key] = out.get(key, 0) + t
+    return out
 
 
 # ─── Доступ ─────────────────────────────────────────────────────────────────
@@ -865,6 +980,12 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
                       "server_mute": "🔇 глушив(-ла)", "server_deaf": "🙉 вимикав(-ла) звук"}
         e.add_field(name="Як модератор", inline=False,
                     value=" · ".join(f"{did_labels[k]}: {v}" for k, v in did.items() if v))
+    span_start = max(since, min(r["start"] for r in rows), now - 60 * DAY)
+    f = await render(chart_daily, per_day(rows, span_start, now), local_date(span_start), local_date(now),
+                     user.display_name)
+    if f:
+        e.set_image(url="attachment://chart.png")
+        return await inter.response.send_message(embed=e, file=f, ephemeral=True)
     await inter.response.send_message(embed=e, ephemeral=True)
 
 
@@ -959,14 +1080,14 @@ async def activity_cmd(inter: discord.Interaction, period: int = 7, user: discor
     if not rows:
         e.description = "Даних ще немає."
         return await inter.response.send_message(embed=e, ephemeral=True)
-    hp, dp = max(hours), max(wdays)
-    e.description = (
-        "**По годинах** (" + str(TZ) + ")\n```\n"
-        + "\n".join(f"{h:02d} {bar(v, hp)} {fmt_dur(v) if v else ''}" for h, v in enumerate(hours))
-        + "\n```**По днях**\n```\n"
-        + "\n".join(f"{WEEKDAYS[d]} {bar(v, dp)} {fmt_dur(v) if v else ''}" for d, v in enumerate(wdays))
-        + "\n```"
-    )
+    h = max(range(24), key=hours.__getitem__)
+    e.description = (f"Пікова година — **{h:02d}:00–{(h + 1) % 24:02d}:00**, "
+                     f"найактивніший день — **{WEEKDAYS[max(range(7), key=wdays.__getitem__)]}**.\n"
+                     f"-# час місцевий ({TZ})")
+    f = await render(chart_activity, hours, wdays, f"Активність {PERIOD_NAME[period]}{who}")
+    if f:
+        e.set_image(url="attachment://chart.png")
+        return await inter.response.send_message(embed=e, file=f, ephemeral=True)
     await inter.response.send_message(embed=e, ephemeral=True)
 
 
@@ -1013,7 +1134,23 @@ async def moderation_cmd(inter: discord.Interaction, period: int = 7):
 @app_commands.guild_only()
 @access_check()
 async def summary_cmd(inter: discord.Interaction, period: int = 7):
-    await inter.response.send_message(embed=summary_embed(inter.guild, period), ephemeral=True)
+    e, f = await summary_with_chart(inter.guild, period)
+    if f:
+        return await inter.response.send_message(embed=e, file=f, ephemeral=True)
+    await inter.response.send_message(embed=e, ephemeral=True)
+
+
+async def summary_with_chart(guild: discord.Guild, days: int) -> tuple[discord.Embed, discord.File | None]:
+    e = summary_embed(guild, days)
+    now = now_ts()
+    rows = session_rows(guild.id, since_for(days, now), now)
+    if not rows:
+        return e, None
+    start = max(since_for(days, now), min(r["start"] for r in rows), now - 60 * DAY)
+    f = await render(chart_daily, per_day(rows, start, now), local_date(start), local_date(now), "Сервер")
+    if f:
+        e.set_image(url="attachment://chart.png")
+    return e, f
 
 
 # ─── Налаштування сервера ───────────────────────────────────────────────────
@@ -1164,6 +1301,8 @@ class Week:
     did_mod: int = 0
     friends: set = field(default_factory=set)
     first: int = 0          # коли вперше з'явився у вікні — нічию виграє той, хто раніше
+    longest: int = 0        # найдовша сесія у вікні
+    tracks: int = 0         # скільки треків увімкнув у музичному боті
 
 
 def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[int, Week]:
@@ -1186,6 +1325,7 @@ def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[i
         u.muted += r["muted"]
         u.stream += r["streaming"]
         u.best_talk = max(u.best_talk, r["best_talk"] or 0)
+        u.longest = max(u.longest, clip(r, since, now))
         per_user.setdefault(r["user_id"], []).append(r)
     for (gid, uid) in tracker.open:
         if gid == guild.id and uid in out:
@@ -1215,6 +1355,9 @@ def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[i
             w(r["user_id"], r["ts"]).got_mod += 1
             if r["actor_id"]:
                 w(r["actor_id"], r["ts"]).did_mod += 1
+
+    for uid, n in music_plays_by_user(guild.id, since, now).items():
+        w(uid, now).tracks = n
 
     # з ким сидів: хоча б 5 хв разом в одному каналі
     by_ch: dict[int, list] = {}
@@ -1286,6 +1429,9 @@ ROLE_DEFS = [
     RoleDef("slipper", "🩴 Тапок правосуддя", 0x34495E, "модератор з найбільшою кількістю дій (від 2)",
             "Тапок літає швидко і без попередження.",
             lambda w: w.did_mod, 2, lambda v, w: plural(v, "дія", "дії", "дій") + " модерації"),
+    RoleDef("dj", "🎧 Діджей з району", 0x9B59B6, "найбільше треків у музичному боті (від 10)",
+            "Його плейлист знає весь район. Навіть ті, хто не хотів.",
+            lambda w: w.tracks, 10, lambda v, w: plural(v, "трек", "треки", "треків")),
 ]
 
 
@@ -1696,6 +1842,285 @@ async def records_cmd(inter: discord.Interaction):
     await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
 
 
+# ─── Музика (дані пише музичний бот) ────────────────────────────────────────
+
+MUSIC_DB = os.getenv("MUSIC_DB", "/opt/music-bot/data/plays.db")
+MUSIC_PERIODS = [
+    app_commands.Choice(name="тиждень", value=7),
+    app_commands.Choice(name="місяць", value=30),
+    app_commands.Choice(name="весь час", value=0),
+]
+
+
+def music_q(sql: str, params=()) -> list[sqlite3.Row]:
+    """Читання бази музичного бота (лише читання; немає бази — порожньо)."""
+    if not os.path.exists(MUSIC_DB):
+        return []
+    try:
+        c = sqlite3.connect(f"file:{MUSIC_DB}?mode=ro", uri=True, timeout=3)
+        c.row_factory = sqlite3.Row
+        try:
+            return c.execute(sql, params).fetchall()
+        finally:
+            c.close()
+    except sqlite3.Error as e:
+        log.warning("music db: %s", e)
+        return []
+
+
+def music_plays_by_user(gid: int, since: int, now: int) -> dict[int, int]:
+    return {r[0]: r[1] for r in music_q(
+        "SELECT user_id, COUNT(*) FROM plays WHERE guild_id=? AND started>=? AND started<=? GROUP BY user_id",
+        (gid, since, now))}
+
+
+def clean_md(text: str, limit: int = 60) -> str:
+    text = (text or "").replace("[", "(").replace("]", ")").replace("*", "").replace("`", "'").replace("_", " ")
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+music_group = app_commands.Group(name="music", description="Статистика музичного бота", guild_only=True)
+
+
+@music_group.command(name="top", description="Найпопулярніші треки й виконавці")
+@app_commands.describe(period="За який час")
+@app_commands.choices(period=MUSIC_PERIODS)
+async def music_top(inter: discord.Interaction, period: int = 30):
+    gid, now = inter.guild_id, now_ts()
+    since = since_for(period, now)
+    p = (gid, since)
+    tracks = music_q("SELECT title, url, COUNT(*) n FROM plays WHERE guild_id=? AND started>=?"
+                     " GROUP BY url ORDER BY n DESC, MAX(started) DESC LIMIT 10", p)
+    artists = music_q("SELECT uploader, COUNT(*) n FROM plays WHERE guild_id=? AND started>=? AND uploader != ''"
+                      " GROUP BY uploader ORDER BY n DESC LIMIT 5", p)
+    total = music_q("SELECT COUNT(*), COALESCE(SUM(played), 0), COALESCE(SUM(skipped), 0)"
+                    " FROM plays WHERE guild_id=? AND started>=?", p)
+    e = discord.Embed(color=ACCENT, title=f"🎵 Музика {PERIOD_NAME.get(period, '')}")
+    if not tracks:
+        e.description = "Музичний бот ще нічого не грав (або дані ще не збираються)."
+        return await inter.response.send_message(embed=e)
+    n, played, skipped = total[0]
+    e.description = (f"**{plural(n, 'трек', 'треки', 'треків')}** · **{fmt_dur(played)}** музики · "
+                     f"скіпнуто {skipped}")
+    e.add_field(name="🔥 Треки", inline=False, value="\n".join(
+        f"`{i:>2}.` [{clean_md(r['title'])}]({r['url']}) · ×{r['n']}" for i, r in enumerate(tracks, 1))[:1024])
+    if artists:
+        e.add_field(name="🎤 Виконавці / канали", inline=False, value="\n".join(
+            f"{clean_md(r['uploader'], 40)} · ×{r['n']}" for r in artists))
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
+@music_group.command(name="dj", description="Хто головний діджей сервера")
+@app_commands.describe(period="За який час")
+@app_commands.choices(period=MUSIC_PERIODS)
+async def music_dj(inter: discord.Interaction, period: int = 30):
+    gid, now = inter.guild_id, now_ts()
+    since = since_for(period, now)
+    rows = music_q("SELECT user_id, COUNT(*) n, COALESCE(SUM(played), 0) t, COALESCE(SUM(skipped), 0) s"
+                   " FROM plays WHERE guild_id=? AND started>=? GROUP BY user_id ORDER BY n DESC LIMIT 10", (gid, since))
+    e = discord.Embed(color=ACCENT, title=f"🎧 Діджеї {PERIOD_NAME.get(period, '')}")
+    if not rows:
+        e.description = "Ще ніхто нічого не вмикав."
+    else:
+        medals = ["🥇", "🥈", "🥉"] + [f"`{i}.`" for i in range(4, 11)]
+        e.description = "\n".join(
+            f"{medals[i]} <@{r['user_id']}> — {plural(r['n'], 'трек', 'треки', 'треків')} · {fmt_dur(r['t'])}"
+            + (f" · скіпнули {r['s']}" if r["s"] else "")
+            for i, r in enumerate(rows))
+        e.set_footer(text="«скіпнули» — скільки його треків вимкнули до кінця")
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
+# ─── /vs і /wrapped ─────────────────────────────────────────────────────────
+
+VS_CATS = [   # (назва, значення, формат) — більше = перемога
+    ("⏱️ Час у войсі", lambda s: s["w"].total, fmt_dur),
+    ("🚪 Заходів", lambda s: s["w"].visits, str),
+    ("🏃 Найдовша сесія", lambda s: s["w"].longest, fmt_dur),
+    ("🦇 Нічні посиденьки", lambda s: s["w"].night, fmt_dur),
+    ("🐓 Ранкові посиденьки", lambda s: s["w"].morning, fmt_dur),
+    ("🥔 Частка часу в муті", lambda s: s["w"].muted / s["w"].total if s["w"].total else 0,
+     lambda v: f"{round(v * 100)}%"),
+    ("📺 Стрім", lambda s: s["w"].stream, fmt_dur),
+    ("🍯 Різних людей поруч", lambda s: len(s["w"].friends), str),
+    ("🧟 Онлайн у Discord", lambda s: s["w"].online, fmt_dur),
+    ("🎧 Поставлено треків", lambda s: s["w"].tracks, str),
+    ("🔥 Стрік зараз", lambda s: s["streak"], lambda v: plural(v, "день", "дні", "днів")),
+    ("🏅 Досягнень", lambda s: s["ach"], str),
+]
+
+
+def vs_verdict(diff: int, loser: str) -> str:
+    if diff == 0:
+        return "Нічия. Ви однаково дивні 🤝"
+    if diff <= 2:
+        return f"Перемога на зубах. {loser}, реванш наступного тижня?"
+    if diff <= 4:
+        return f"Впевнена перемога. {loser}, час підтягуватись 💪"
+    return f"Розгром. {loser}, можеш іти торкатись трави 🌱"
+
+
+@bot.tree.command(name="vs", description="Дуель статистики: ти проти когось (або двоє інших)")
+@app_commands.describe(opponent="Суперник", other="Замість тебе — ще одна людина",
+                       period="За який час (за замовчуванням — місяць)")
+@app_commands.choices(period=PERIODS)
+@app_commands.guild_only()
+async def vs_cmd(inter: discord.Interaction, opponent: discord.Member, other: discord.Member | None = None,
+                 period: int = 30):
+    a, b = (other or inter.user), opponent
+    if a.id == b.id:
+        return await inter.response.send_message("Дуель із самим собою? Ти й так перемагаєш 🙃", ephemeral=True)
+    now = now_ts()
+    data = week_data(inter.guild, now, period or 3650)
+    sa = {"w": data.get(a.id, Week()), "streak": user_streak(inter.guild_id, a.id)[0], "ach": len(earned(inter.guild_id, a.id))}
+    sb = {"w": data.get(b.id, Week()), "streak": user_streak(inter.guild_id, b.id)[0], "ach": len(earned(inter.guild_id, b.id))}
+    score_a = score_b = 0
+    lines = []
+    for name, get, fmt in VS_CATS:
+        va, vb = get(sa), get(sb)
+        if not va and not vb:
+            continue
+        if fmt(va) == fmt(vb):  # 25% проти 25% — нічия, навіть якщо сирі числа трохи різні
+            mark = f"{fmt(va)} · {fmt(vb)} 🤝"
+        elif va > vb:
+            score_a += 1
+            mark = f"👑 **{fmt(va)}** · {fmt(vb)}"
+        elif vb > va:
+            score_b += 1
+            mark = f"{fmt(va)} · **{fmt(vb)}** 👑"
+        else:
+            mark = f"{fmt(va)} · {fmt(vb)} 🤝"
+        lines.append(f"{name}\n{mark}")
+    e = discord.Embed(color=ACCENT, title=f"⚔️ {a.display_name} vs {b.display_name} · {PERIOD_NAME[period]}")
+    if not lines:
+        e.description = "Обидва ще не засвітились у войсі. Дуель скасовано 😴"
+        return await inter.response.send_message(embed=e)
+    e.description = f"-# ліворуч {a.mention}, праворуч {b.mention}\n\n" + "\n".join(lines)
+    if score_a == score_b:
+        result = f"🤝 **Нічия {score_a}:{score_b}**"
+    else:
+        win, lose = (a, b) if score_a > score_b else (b, a)
+        result = f"🏆 **{max(score_a, score_b)}:{min(score_a, score_b)} — перемагає {win.mention}**"
+    e.add_field(name="Рахунок", inline=False, value=(
+        f"{result}\n-# {vs_verdict(abs(score_a - score_b), (b if score_a > score_b else a).display_name)}"))
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
+WRAP_PERIODS = [
+    app_commands.Choice(name="місяць", value=30),
+    app_commands.Choice(name="рік", value=365),
+    app_commands.Choice(name="весь час", value=0),
+]
+WRAP_COLORS = [0xFF4D6D, 0xF39C12, 0x2ECC71, 0x3498DB, 0x9B59B6, 0x1ABC9C, 0xE67E22, 0x5865F2]
+
+
+def archetype(w: Week) -> RoleDef:
+    by_key = {d.key: d for d in ROLE_DEFS}
+    t = max(w.total, 1)
+    if w.night / t >= 0.25:
+        return by_key["vampire"]
+    if w.morning / t >= 0.25:
+        return by_key["petushok"]
+    if w.muted / t >= 0.5:
+        return by_key["potato"]
+    if w.stream / t >= 0.2:
+        return by_key["monitor"]
+    if w.visits >= 10 and w.total / w.visits < 300:
+        return by_key["ghost"]
+    if w.switches > w.visits:
+        return by_key["squirrel"]
+    if len(w.friends) >= 5:
+        return by_key["sticky"]
+    return by_key["sofa"]
+
+
+@bot.tree.command(name="wrapped", description="Твій підсумок у стилі Spotify Wrapped")
+@app_commands.describe(user="Чий підсумок (за замовчуванням — твій)", period="За який час")
+@app_commands.choices(period=WRAP_PERIODS)
+@app_commands.guild_only()
+async def wrapped_cmd(inter: discord.Interaction, user: discord.Member | None = None, period: int = 30):
+    user = user or inter.user
+    g, gid, now = inter.guild, inter.guild_id, now_ts()
+    since = since_for(period, now)
+    label = {30: "місяця", 365: "року", 0: "за весь час"}[period]
+    rows = session_rows(gid, since, now, user.id)
+    if not rows:
+        return await inter.response.send_message(
+            f"🎁 У {user.display_name} ще немає історії у войсі {PERIOD_NAME.get(period, '')} — нема що загортати.",
+            allowed_mentions=discord.AllowedMentions.none())
+    w = week_data(g, now, period or 3650).get(user.id, Week())
+    total = sum(clip(r, since, now) for r in rows)
+    span = now - max(since, min(r["start"] for r in rows))
+    slides: list[tuple[str, str]] = []
+
+    slides.append((f"🎁 {user.display_name} · Wrapped {label}", (
+        f"Твій час у войсі — **{fmt_dur(total)}**.\n"
+        f"Це **{max(1, round(total / 2400))}** серій серіалу по 40 хв або **{max(1, round(total / 7200))}** фільмів.\n"
+        f"Або **{round(total * 100 / max(span, 1))}%** усього часу відтоді, як бот тебе помітив.\n"
+        f"-# {plural(w.visits or len(rows), 'захід', 'заходи', 'заходів')} у войс")))
+
+    days = per_day(rows, since, now)
+    hours, wdays = spread(rows, since, now)
+    best_day, best_secs = max(days.items(), key=lambda kv: kv[1])
+    h = max(range(24), key=hours.__getitem__)
+    slides.append(("🗓️ Коли ти живеш", (
+        f"Найактивніший день — **{best_day.strftime('%d.%m.%Y')}**: {fmt_dur(best_secs)} у войсі.\n"
+        f"Улюблений день тижня — **{WEEKDAYS[max(range(7), key=wdays.__getitem__)]}**, "
+        f"пікова година — **{h:02d}:00**.")))
+
+    pairs = overlaps(session_rows(gid, since, now), since, now)
+    mine = sorted(((b if a == user.id else a, t) for (a, b), t in pairs.items() if user.id in (a, b)),
+                  key=lambda kv: kv[1], reverse=True)[:3]
+    if mine:
+        rest = "\n".join(f"{i}. <@{u}> — {fmt_dur(t)}" for i, (u, t) in enumerate(mine[1:], 2))
+        slides.append(("🤝 Твої люди", (
+            f"Найбільше часу у войсі разом із <@{mine[0][0]}> — **{fmt_dur(mine[0][1])}**." + (f"\n{rest}" if rest else ""))))
+
+    by_ch: dict[int, int] = {}
+    for r in rows:
+        by_ch[r["channel_id"]] = by_ch.get(r["channel_id"], 0) + clip(r, since, now)
+    ch, ch_t = max(by_ch.items(), key=lambda kv: kv[1])
+    slides.append(("📍 Твоє місце", (
+        f"Улюблений канал — <#{ch}>: **{round(ch_t * 100 / max(total, 1))}%** твого часу.\n"
+        f"-# каналів за цей час: {len(by_ch)}")))
+
+    joins = db.q("SELECT ts FROM events WHERE guild_id=? AND user_id=? AND kind='join' AND ts>=?", (gid, user.id, since))
+    if joins:
+        def lateness(ts: int) -> int:  # хвилин після 05:00 — що більше, то «пізніше»
+            d = dt.datetime.fromtimestamp(ts, TZ)
+            return (d.hour * 60 + d.minute - 300) % 1440
+        late = max((j["ts"] for j in joins), key=lateness)
+        ld = dt.datetime.fromtimestamp(late, TZ)
+        slides.append(("🌙 Найпізніший захід", f"**{ld.strftime('%H:%M')}**, {ld.strftime('%d.%m')}. Спати? Не чули."))
+
+    arch = archetype(w)
+    slides.append(("🎭 Твій архетип", f"**{arch.name}**\n-# {arch.joke}"))
+
+    got = [ACH_BY_KEY[r["key"]].name for r in db.q(
+        "SELECT key FROM achievements WHERE guild_id=? AND user_id=? AND ts>=? ORDER BY ts", (gid, user.id, since))
+        if r["key"] in ACH_BY_KEY]
+    if got:
+        slides.append(("🏅 Досягнення", f"Отримано **{len(got)}**: " + " · ".join(got)))
+
+    mus = music_q("SELECT title, url, uploader FROM plays WHERE guild_id=? AND user_id=? AND started>=?", (gid, user.id, since))
+    if mus:
+        cnt: dict[str, list] = {}
+        for m in mus:
+            cnt.setdefault(m["url"], [m["title"], 0])[1] += 1
+        url, (title, n) = max(cnt.items(), key=lambda kv: kv[1][1])
+        slides.append(("🎧 Твоя музика", (
+            f"Треків від тебе: **{len(mus)}**.\n"
+            f"Трек {label} — [{clean_md(title)}]({url}) (×{n}).")))
+
+    embeds = []
+    for i, (title, text) in enumerate(slides[:10]):
+        e = discord.Embed(color=WRAP_COLORS[i % len(WRAP_COLORS)], title=title, description=text)
+        if i == 0:
+            e.set_thumbnail(url=user.display_avatar.url)
+        embeds.append(e)
+    await inter.response.send_message(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
+
+
 # ─── /help ──────────────────────────────────────────────────────────────────
 
 HELP_INTRO = (
@@ -1722,12 +2147,12 @@ HELP_HOW = (
 )
 HELP_STATS = (
     "### 📊 Статистика\n"
-    "`/stats [@людина]` — загальний час, заходи, найдовша сесія, улюблені канали, % з вимкненим мікро, "
+    "`/stats [@людина]` — графік по днях, загальний час, заходи, найдовша сесія, улюблені канали, % з вимкненим мікро, "
     "стріми, що з людиною робили модератори і що робила вона\n"
     "`/top` — хто найбільше сидить\n"
     "`/online` — хто зараз у голосових і з якого часу\n"
     "`/history [@людина] [кількість]` — останні події\n"
-    "`/activity [@людина]` — у які години й дні тижня найактивніше\n"
+    "`/activity [@людина]` — графік: у які години й дні тижня найактивніше\n"
     "`/moderation` — хто кого викидав, перекидав, глушив\n"
     "`/summary` — підсумок по серверу (як щотижневий)\n"
     "-# У більшості команд можна вибрати період: 24 години · тиждень · місяць · весь час."
@@ -1742,7 +2167,7 @@ HELP_SETUP = (
 )
 HELP_ROLES = (
     "### 🎭 Ролі тижня\n"
-    "Щопонеділка бот дивиться на останні 7 днів і роздає 13 ролей лідерам: 🛋️ Диван Войсович, "
+    "Щопонеділка бот дивиться на останні 7 днів і роздає 14 ролей лідерам: 🛋️ Диван Войсович, "
     "🦇 Вампір без пульсу, 🐓 Пєтушок, 🥔 Мовчазна картопля, 🩴 Тапок правосуддя та інші. "
     "Одна роль — одна людина, але в людини може бути кілька ролей.\n"
     "`/roles list` — хто що носить і за що · `/roles optout` — не брати участь\n"
@@ -1753,6 +2178,13 @@ HELP_ACH = (
     "20 досягнень назавжди (3 секретні) — бот оголошує їх у каналі статистики. "
     "Стрік — скільки днів поспіль ти заходиш у войс. Рекорди сервера оголошуються, коли їх побито.\n"
     "`/achievements [@людина]` · `/records` — бачать усі"
+)
+HELP_FUN = (
+    "### 🎉 Для всіх\n"
+    "`/vs @людина` — дуель по 12 категоріях із вердиктом\n"
+    "`/wrapped [@людина]` — твій підсумок місяця / року у слайдах\n"
+    "`/music top` · `/music dj` — що найчастіше грало і хто ставить найбільше\n"
+    "-# У тижневому підсумку — 💞 пара тижня, а `/stats`, `/activity`, `/summary` показують графіки."
 )
 HELP_ACCESS = (
     "-# 🔒 Статистику бачать адміни, люди з правом «Керувати сервером» і ролі з `/setup role-add`. "
@@ -1771,6 +2203,7 @@ class MonHelpLayout(discord.ui.LayoutView):
             discord.ui.TextDisplay(HELP_STATS), sep(),
             discord.ui.TextDisplay(HELP_ROLES), sep(),
             discord.ui.TextDisplay(HELP_ACH), sep(),
+            discord.ui.TextDisplay(HELP_FUN), sep(),
             discord.ui.TextDisplay(HELP_SETUP), sep(),
             discord.ui.TextDisplay(HELP_ACCESS),
             accent_color=ACCENT,
