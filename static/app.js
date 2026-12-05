@@ -8,6 +8,17 @@
   const TEXT3 = css.getPropertyValue("--text-3").trim() || "#949ba4";
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+  // Обкладинки ігор/танків, яких немає на CDN, — заглушка замість «битої» картинки.
+  document.addEventListener("error", function (ev) {
+    const img = ev.target;
+    if (!(img instanceof HTMLImageElement) || !(img.classList.contains("cap") || img.classList.contains("tank"))) return;
+    const s = document.createElement("span");
+    s.className = img.classList.contains("cap") ? "cap cap-none" : "tank tank-none";
+    s.setAttribute("aria-hidden", "true");
+    s.textContent = img.classList.contains("cap") ? "🎮" : "🪖";
+    img.replaceWith(s);
+  }, true);
+
   function fmtMin(min) {
     min = Math.round(min);
     if (min < 60) return min + " хв";

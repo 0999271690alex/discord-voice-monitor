@@ -2358,6 +2358,13 @@ NO_KEY = ("🔑 Steam ще не підключений: адмін має впи
           "(безкоштовно: https://steamcommunity.com/dev/apikey) і перезапустити бота.")
 
 
+def fmt_hours(minutes: int) -> str:
+    """Ігровий час — у годинах, як у Steam: «1 673 год», «45 хв»."""
+    if minutes < 60:
+        return f"{minutes} хв"
+    return f"{minutes // 60:,} год".replace(",", "\u00a0")
+
+
 def steam_links_of(gid: int, uid: int) -> list[sqlite3.Row]:
     return db.q("SELECT * FROM steam_links WHERE guild_id=? AND user_id=? ORDER BY ts", (gid, uid))
 
@@ -2512,11 +2519,11 @@ async def steam_games(inter: discord.Interaction, user: discord.Member | None = 
     recent = sorted((r for r in lib if r["two_weeks"]), key=lambda r: -r["two_weeks"])[:5]
     if recent:
         e.add_field(name="За 2 тижні (Steam)", inline=False,
-                    value="\n".join(f"**{r['name']}** — {fmt_dur(r['two_weeks'] * 60)}" for r in recent))
+                    value="\n".join(f"**{r['name']}** — {fmt_hours(r['two_weeks'])}" for r in recent))
     if lib:
         total = sum(r["forever"] for r in lib) * 60
-        e.add_field(name=f"За весь час — {fmt_dur(total)} у {plural(len(lib), 'грі', 'іграх', 'іграх')}", inline=False,
-                    value="\n".join(f"**{r['name']}** — {fmt_dur(r['forever'] * 60)}" for r in lib[:5])
+        e.add_field(name=f"За весь час — {fmt_hours(total // 60)} у {plural(len(lib), 'грі', 'іграх', 'іграх')}", inline=False,
+                    value="\n".join(f"**{r['name']}** — {fmt_hours(r['forever'])}" for r in lib[:5])
                     + f"\n-# {fun.time_joke(total, 'total', set())}")
     if not (g or week or lib):
         e.description = ("Поки нічого не видно. " + ("Бібліотека ще завантажується (до 2 хв)."

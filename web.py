@@ -772,16 +772,17 @@ def steam_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
               for a, (n, t) in period]
     lib = core.steam_library_of(gid, uid)
     total = sum(r["forever"] for r in lib) * 60
-    rows_l = [f'<tr><td>{game_cell(r["appid"], r["name"])}</td><td class="num">{esc(core.fmt_dur(r["forever"] * 60))}</td>'
-              f'<td class="num muted">{esc(core.fmt_dur(r["two_weeks"] * 60)) if r["two_weeks"] else "—"}</td></tr>'
+    rows_l = [f'<tr><td>{game_cell(r["appid"], r["name"])}</td><td class="num">{esc(core.fmt_hours(r["forever"]))}</td>'
+              f'<td class="num muted">{esc(core.fmt_hours(r["two_weeks"])) if r["two_weeks"] else "—"}</td></tr>'
               for r in lib[:8]]
     left = (table(f"Ігри {PERIOD_IN[p]}", ["Гра", "", "#Час"], rows_p) if rows_p
-            else empty("За цей період бот не бачив ігор" + ("" if link["public"] else " — профіль Steam закритий"), "🎮"))
+            else empty(("За цей період бот не бачив ігор. Steam не віддає історію — бот рахує з моменту прив'язки акаунта"
+                   if link["public"] else "Профіль Steam закритий — Steam не каже, у що людина грає"), "🎮"))
     right = (table("Бібліотека Steam за годинами", ["Гра", "#Усього", "#2 тижні"], rows_l)
              + joke(fun.time_joke(total, "total", set()), small=True) if rows_l
              else empty("Бібліотека прихована або ще завантажується", "🔒"))
     return (f'<div class="stack"></div><section class="card" aria-labelledby="st-h"><h2 id="st-h">🎮 Steam · {head_}'
-            f'<span class="hint">{esc(core.fmt_dur(total)) + " за весь час" if total else ""}</span></h2>'
+            f'<span class="hint">{esc(core.fmt_hours(total // 60)) + " у Steam за весь час" if total else ""}</span></h2>'
             + "".join(parts)
             + f'<div class="grid g2"><div><h3>Що грав(-ла) {PERIOD_IN[p]}</h3>{left}</div>'
               f'<div><h3>Найбільше годин у Steam</h3>{right}</div></div></section>')
