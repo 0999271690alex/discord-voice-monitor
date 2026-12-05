@@ -78,6 +78,18 @@ def fmt_dur(sec: float) -> str:
     return f"{d} д {h} год" if h else f"{d} д"
 
 
+def plural(n: int, one: str, few: str, many: str) -> str:
+    """1 раз, 2 рази, 5 разів."""
+    n = int(n)
+    if n % 10 == 1 and n % 100 != 11:
+        w = one
+    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        w = few
+    else:
+        w = many
+    return f"{n} {w}"
+
+
 def since_for(days: int, now: int) -> int:
     return now - days * 86400 if days else 0
 
@@ -132,6 +144,10 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE INDEX IF NOT EXISTS events_user ON events(guild_id, user_id, ts);
 CREATE INDEX IF NOT EXISTS events_time ON events(guild_id, ts);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS presence(id INTEGER PRIMARY KEY, guild_id INTEGER, user_id INTEGER, start INTEGER, end INTEGER);
+CREATE INDEX IF NOT EXISTS presence_time ON presence(guild_id, start);
+CREATE TABLE IF NOT EXISTS auto_roles(guild_id INTEGER, key TEXT, role_id INTEGER, PRIMARY KEY(guild_id, key));
+CREATE TABLE IF NOT EXISTS role_optout(guild_id INTEGER, user_id INTEGER, PRIMARY KEY(guild_id, user_id));
 """
 
 
@@ -142,6 +158,14 @@ class DB:
         self.c.row_factory = sqlite3.Row
         self.c.execute("PRAGMA journal_mode=WAL")
         self.c.executescript(SCHEMA)
+        # міграції для баз, створених старішою версією
+        for table, col in (("sessions", "best_talk INTEGER DEFAULT 0"),
+                           ("settings", "roles_enabled INTEGER DEFAULT 0"),
+                           ("settings", "last_roles INTEGER DEFAULT 0")):
+            try:
+                self.c.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass  # колонка вже є
 
     def q(self, sql: str, params=()) -> list[sqlite3.Row]:
         return self.c.execute(sql, params).fetchall()
@@ -181,6 +205,11 @@ class Seg:
     start: int
     since: dict = field(default_factory=dict)    # прапорець → коли увімкнувся
     total: dict = field(default_factory=lambda: {"muted": 0, "deafened": 0, "streaming": 0})
+    talk_since: int | None = None                # з якого моменту без муту й без вимкненого звуку
+    best_talk: int = 0                           # найдовший такий відрізок у цій сесії
+
+    def talk_until(self, ts: int) -> int:
+        return max(self.best_talk, ts - self.talk_since if self.talk_since is not None else 0)
 
 
 def flags(state: discord.VoiceState) -> dict[str, bool]:
@@ -189,6 +218,11 @@ def flags(state: discord.VoiceState) -> dict[str, bool]:
         "deafened": bool(state.self_deaf or state.deaf),
         "streaming": bool(state.self_stream),
     }
+
+
+def talking(state: discord.VoiceState) -> bool:
+    f = flags(state)
+    return not f["muted"] and not f["deafened"]
 
 
 class Tracker:
@@ -202,6 +236,7 @@ class Tracker:
         )
         seg = Seg(row, channel_id, ts)
         seg.since = {k: ts for k, on in flags(state).items() if on}
+        seg.talk_since = ts if talking(state) else None
         self.open[(gid, uid)] = seg
 
     def update(self, key, state: discord.VoiceState, ts: int) -> None:
@@ -213,12 +248,20 @@ class Tracker:
                 seg.since[k] = ts
             elif not on and k in seg.since:
                 seg.total[k] += ts - seg.since.pop(k)
+        if talking(state):
+            if seg.talk_since is None:
+                seg.talk_since = ts
+        elif seg.talk_since is not None:
+            seg.best_talk = seg.talk_until(ts)
+            seg.talk_since = None
 
     def live(self, key, ts: int) -> dict[str, int]:
         seg = self.open.get(key)
         if not seg:
-            return {"muted": 0, "deafened": 0, "streaming": 0}
-        return {k: v + (ts - seg.since[k] if k in seg.since else 0) for k, v in seg.total.items()}
+            return {"muted": 0, "deafened": 0, "streaming": 0, "best_talk": 0}
+        out = {k: v + (ts - seg.since[k] if k in seg.since else 0) for k, v in seg.total.items()}
+        out["best_talk"] = seg.talk_until(ts)
+        return out
 
     def stop(self, key, ts: int) -> int | None:
         seg = self.open.pop(key, None)
@@ -227,10 +270,33 @@ class Tracker:
         for k, t0 in seg.since.items():
             seg.total[k] += ts - t0
         db.x(
-            "UPDATE sessions SET end=?, muted=?, deafened=?, streaming=? WHERE id=?",
-            (ts, seg.total["muted"], seg.total["deafened"], seg.total["streaming"], seg.row),
+            "UPDATE sessions SET end=?, muted=?, deafened=?, streaming=?, best_talk=? WHERE id=?",
+            (ts, seg.total["muted"], seg.total["deafened"], seg.total["streaming"], seg.talk_until(ts), seg.row),
         )
         return ts - seg.start
+
+
+class PresenceTracker:
+    """Час онлайн у Discord (в мережі / неактивний / не турбувати). «Невидимку» Discord не показує."""
+
+    def __init__(self):
+        self.open: dict[tuple[int, int], tuple[int, int]] = {}   # (guild, user) → (рядок, початок)
+
+    def set(self, gid: int, uid: int, online: bool, ts: int) -> None:
+        key = (gid, uid)
+        if online and key not in self.open:
+            row = db.x("INSERT INTO presence(guild_id, user_id, start) VALUES(?, ?, ?)", (gid, uid, ts))
+            self.open[key] = (row, ts)
+        elif not online and key in self.open:
+            row, _ = self.open.pop(key)
+            db.x("UPDATE presence SET end=? WHERE id=?", (ts, row))
+
+
+presence = PresenceTracker()
+
+
+def is_online(m: discord.Member) -> bool:
+    return m.status != discord.Status.offline
 
 
 tracker = Tracker()
@@ -244,6 +310,7 @@ class MonitorBot(commands.Bot):
         intents.guilds = True
         intents.voice_states = True
         intents.members = True      # Server Members Intent: імена й ролі тих, хто в голосових
+        intents.presences = True    # Presence Intent: час онлайн для ролі «Траву бачив на фото»
         super().__init__(
             command_prefix=commands.when_mentioned,
             intents=intents,
@@ -257,6 +324,7 @@ class MonitorBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         self.tree.add_command(setup_group)
+        self.tree.add_command(roles_group)
         synced = await self.tree.sync()
         log.info("synced %d slash commands", len(synced))
         flush_logs.start()
@@ -387,15 +455,35 @@ async def on_ready():
         last = int(db.meta("last_alive") or now_ts())
         # сесії, що лишились відкритими після падіння/вимкнення, закриваємо часом останнього «пульсу»
         db.x("UPDATE sessions SET end = MAX(start, ?) WHERE end IS NULL", (last,))
+        db.x("UPDATE presence SET end = MAX(start, ?) WHERE end IS NULL", (last,))
     for g in bot.guilds:
         reconcile(g)
+        reconcile_presence(g)
         await seed_audit(g)
-    log.info("logged in as %s (%d guilds, %d in voice)", bot.user, len(bot.guilds), len(tracker.open))
+    log.info("logged in as %s (%d guilds, %d in voice, %d online)",
+             bot.user, len(bot.guilds), len(tracker.open), len(presence.open))
+
+
+def reconcile_presence(guild: discord.Guild) -> None:
+    ts = now_ts()
+    online = {m.id for m in guild.members if not m.bot and is_online(m)}
+    for (gid, uid) in [k for k in presence.open if k[0] == guild.id]:
+        if uid not in online:
+            presence.set(gid, uid, False, ts)
+    for uid in online:
+        presence.set(guild.id, uid, True, ts)
+
+
+@bot.event
+async def on_presence_update(before: discord.Member, after: discord.Member):
+    if not after.bot and is_online(before) != is_online(after):
+        presence.set(after.guild.id, after.id, is_online(after), now_ts())
 
 
 @bot.event
 async def on_guild_join(guild: discord.Guild):
     reconcile(guild)
+    reconcile_presence(guild)
     await seed_audit(guild)
 
 
@@ -491,6 +579,16 @@ async def weekly_summary():
             await channel.send(embed=summary_embed(g, 7), allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException as e:
             log.warning("summary send failed: %s", e)
+    # ротація ролей — у той самий час, після підсумку
+    for g in bot.guilds:
+        s = db.settings(g.id)
+        if not s or not s["roles_enabled"] or (s["last_roles"] or 0) >= today:
+            continue
+        db.set_setting(g.id, "last_roles", today)
+        try:
+            await rotate_and_announce(g, manual=False)
+        except Exception:  # noqa: BLE001
+            log.exception("role rotation failed in %s", g.id)
 
 
 @weekly_summary.before_loop
@@ -504,7 +602,7 @@ async def _wait_ready():
 
 def session_rows(gid: int, since: int, now: int, uid: int | None = None) -> list[sqlite3.Row]:
     sql = ("SELECT user_id, channel_id, start, COALESCE(end, ?) AS end, end IS NULL AS live,"
-           " muted, deafened, streaming FROM sessions WHERE guild_id=? AND COALESCE(end, ?) > ? AND start <= ?")
+           " muted, deafened, streaming, best_talk FROM sessions WHERE guild_id=? AND COALESCE(end, ?) > ? AND start <= ?")
     params = [now, gid, now, since, now]
     if uid is not None:
         sql += " AND user_id=?"
@@ -868,11 +966,30 @@ async def setup_log(inter: discord.Interaction, channel: discord.TextChannel | N
         "(інший канал: `/setup summary-channel`).", ephemeral=True)
 
 
-@setup_group.command(name="summary-channel", description="Куди публікувати щотижневий підсумок")
+@setup_group.command(name="summary-channel",
+                     description="Публічний канал для підсумку, ролей тижня й досягнень. Без каналу — створю #статистика")
+@app_commands.describe(channel="Готовий канал (якщо не вказати — бот створить публічний #статистика)")
 @app_commands.check(_need_manage)
-async def setup_summary(inter: discord.Interaction, channel: discord.TextChannel):
-    db.set_setting(inter.guild_id, "summary_channel", channel.id)
-    await inter.response.send_message(f"✅ Тижневий підсумок — у {channel.mention}.", ephemeral=True)
+async def setup_summary(inter: discord.Interaction, channel: discord.TextChannel | None = None):
+    g = inter.guild
+    if channel is None:
+        if not g.me.guild_permissions.manage_channels:
+            return await inter.response.send_message(
+                "Мені бракує права «Керувати каналами». Створи канал сам і вкажи його в цій команді.", ephemeral=True)
+        overwrites = {  # читати можуть усі, писати — лише бот
+            g.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False,
+                                                        add_reactions=True, read_message_history=True),
+            g.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True,
+                                              attach_files=True),
+        }
+        channel = await g.create_text_channel(
+            "статистика", overwrites=overwrites,
+            topic="Тижневий підсумок, ролі тижня й досягнення (бот-монітор)",
+            reason=f"/setup summary-channel від {inter.user}",
+        )
+    db.set_setting(g.id, "summary_channel", channel.id)
+    await inter.response.send_message(
+        f"✅ Підсумок, ролі тижня й досягнення — у {channel.mention}.", ephemeral=True)
 
 
 @setup_group.command(name="role-add", description="Дати ролі доступ до статистики й журналу")
@@ -922,9 +1039,361 @@ async def setup_show(inter: discord.Interaction):
                 value="адміни і «Керувати сервером»" + ("" if not roles else " + " + " ".join(f"<@&{r}>" for r in roles)))
     e.add_field(name="Права бота", inline=False, value=(
         f"{'✅' if me.view_audit_log else '❌'} Переглядати журнал аудиту (щоб знати, хто кого викинув/заглушив)\n"
-        f"{'✅' if me.manage_channels else '❌'} Керувати каналами (щоб створити лог-канал)"
+        f"{'✅' if me.manage_channels else '❌'} Керувати каналами (щоб створити лог-канал)\n"
+        f"{'✅' if me.manage_roles else '❌'} Керувати ролями (для ролей тижня)"
     ))
+    auto = [r for d in ROLE_DEFS if (r := role_for(g, d.key))]
+    too_high = [r for r in auto if r >= g.me.top_role]
+    roles_state = "увімкнені" if s and s["roles_enabled"] else "вимкнені (`/roles enable`)"
+    if too_high:
+        roles_state += "\n⚠️ Моя роль нижча за " + " ".join(r.mention for r in too_high) + \
+            " — перетягни мою роль вище в Налаштуваннях сервера → Ролі"
+    e.add_field(name="Ролі тижня", value=roles_state, inline=False)
     await inter.response.send_message(embed=e, ephemeral=True)
+
+
+# ─── Ролі тижня ─────────────────────────────────────────────────────────────
+
+ROLE_WINDOW = 7  # днів, за які рахуються ролі
+
+
+@dataclass
+class Week:
+    total: int = 0          # с у войсі
+    online: int = 0         # с онлайн у Discord
+    night: float = 0.0      # с у войсі 00–05
+    morning: float = 0.0    # с у войсі 05–09
+    best_talk: int = 0      # найдовший відрізок у войсі без муту
+    muted: int = 0
+    stream: int = 0
+    visits: int = 0
+    switches: int = 0
+    mutes: int = 0          # скільки разів сам вимкнув мікрофон
+    got_mod: int = 0
+    did_mod: int = 0
+    friends: set = field(default_factory=set)
+    first: int = 0          # коли вперше з'явився у вікні — нічию виграє той, хто раніше
+
+
+def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[int, Week]:
+    since = now - days * 86400
+    out: dict[int, Week] = {}
+
+    def w(uid: int, ts: int) -> Week:
+        x = out.get(uid)
+        if x is None:
+            x = out[uid] = Week(first=ts)
+        elif ts < x.first:
+            x.first = ts
+        return x
+
+    rows = session_rows(guild.id, since, now)
+    per_user: dict[int, list] = {}
+    for r in rows:
+        u = w(r["user_id"], max(r["start"], since))
+        u.total += clip(r, since, now)
+        u.muted += r["muted"]
+        u.stream += r["streaming"]
+        u.best_talk = max(u.best_talk, r["best_talk"] or 0)
+        per_user.setdefault(r["user_id"], []).append(r)
+    for (gid, uid) in tracker.open:
+        if gid == guild.id and uid in out:
+            lv = tracker.live((gid, uid), now)
+            out[uid].muted += lv["muted"]
+            out[uid].stream += lv["streaming"]
+            out[uid].best_talk = max(out[uid].best_talk, lv["best_talk"])
+    for uid, rs in per_user.items():
+        hours, _ = spread(rs, since, now)
+        out[uid].night = sum(hours[0:5])
+        out[uid].morning = sum(hours[5:9])
+
+    for r in db.q("SELECT user_id, start, COALESCE(end, ?) AS end FROM presence"
+                  " WHERE guild_id=? AND COALESCE(end, ?) > ? AND start <= ?", (now, guild.id, now, since, now)):
+        w(r["user_id"], max(r["start"], since)).online += clip(r, since, now)
+
+    for r in db.q("SELECT kind, user_id, actor_id, ts FROM events WHERE guild_id=? AND ts>=? AND ts<=?",
+                  (guild.id, since, now)):
+        k = r["kind"]
+        if k == "join":
+            w(r["user_id"], r["ts"]).visits += 1
+        elif k == "switch":
+            w(r["user_id"], r["ts"]).switches += 1
+        elif k == "self_mute":
+            w(r["user_id"], r["ts"]).mutes += 1
+        elif k in MOD_KINDS:
+            w(r["user_id"], r["ts"]).got_mod += 1
+            if r["actor_id"]:
+                w(r["actor_id"], r["ts"]).did_mod += 1
+
+    # з ким сидів: хоча б 5 хв разом в одному каналі
+    by_ch: dict[int, list] = {}
+    for r in rows:
+        by_ch.setdefault(r["channel_id"], []).append(r)
+    for rs in by_ch.values():
+        for i, a in enumerate(rs):
+            for b in rs[i + 1:]:
+                if a["user_id"] != b["user_id"] and min(a["end"], b["end"]) - max(a["start"], b["start"]) >= 300:
+                    out[a["user_id"]].friends.add(b["user_id"])
+                    out[b["user_id"]].friends.add(a["user_id"])
+    return out
+
+
+@dataclass
+class RoleDef:
+    key: str
+    name: str
+    color: int
+    rule: str
+    joke: str
+    value: object                       # Week → число (більше = краще)
+    minimum: float
+    show: object                        # (число, Week) → текст
+    eligible: object = None             # Week → bool, додаткова умова
+
+
+ROLE_DEFS = [
+    RoleDef("sofa", "🛋️ Диван Войсович", 0xF1C40F, "найбільше часу в голосових (від 1 год)",
+            "Диван уже прийняв форму його тіла. Вони тепер одне ціле.",
+            lambda w: w.total, 3600, lambda v, w: f"{fmt_dur(v)} у войсі"),
+    RoleDef("grass", "🧟 Траву бачив на фото", 0x2ECC71, "найбільше часу онлайн у Discord (від 1 год)",
+            "Остання зустріч з сонцем — березень. Сонце досі питає, де він.",
+            lambda w: w.online, 3600, lambda v, w: f"{fmt_dur(v)} онлайн"),
+    RoleDef("vampire", "🦇 Вампір без пульсу", 0x8E44AD, "найбільше часу у войсі з 00:00 до 05:00 (від 1 год)",
+            "О 3-й ночі всі сплять. Крім нього. І сусідів, яким він заважає.",
+            lambda w: w.night, 3600, lambda v, w: f"{fmt_dur(v)} уночі"),
+    RoleDef("petushok", "🐓 Пєтушок", 0xE67E22, "найбільше часу у войсі з 05:00 до 09:00 (від 30 хв)",
+            "Встає раніше за будильник, раніше за сонце і раніше, ніж це взагалі має сенс.",
+            lambda w: w.morning, 1800, lambda v, w: f"{fmt_dur(v)} зранку"),
+    RoleDef("bladder", "🚽 Залізний сечовий міхур", 0x95A5A6,
+            "найдовше безперервно у войсі й без муту (від 4 год)",
+            "Годинами без перерви і без муту. Науковці вже виїхали.",
+            lambda w: w.best_talk, 4 * 3600, lambda v, w: f"{fmt_dur(v)} без виходу й без муту"),
+    RoleDef("mutelord", "🎛️ Повєлітєль кнопки мута", 0x1ABC9C, "найчастіше вимикає мікрофон (від 10 разів)",
+            "Мут-анмут-мут-анмут. Кнопка просить відпустку.",
+            lambda w: w.mutes, 10, lambda v, w: plural(v, "раз", "рази", "разів") + " у мут"),
+    RoleDef("potato", "🥔 Мовчазна картопля", 0xA0522D,
+            "найбільший % часу з вимкненим мікро (від 2 год у войсі, від 50%)",
+            "Присутній. Мовчить. Дихає. Мабуть.",
+            lambda w: w.muted / w.total if w.total else 0, 0.5,
+            lambda v, w: f"{round(v * 100)}% часу в муті", eligible=lambda w: w.total >= 2 * 3600),
+    RoleDef("monitor", "📺 Общий монітор", 0x3498DB, "найбільше часу стріму (від 30 хв)",
+            "Стрімить більше, ніж Netflix. Глядачі не заплатили, але дивляться.",
+            lambda w: w.stream, 1800, lambda v, w: f"{fmt_dur(v)} стріму"),
+    RoleDef("squirrel", "🐿️ Білка на енергетиках", 0xD35400, "найчастіше переходить між каналами (від 10 разів)",
+            "Канал 1 → Канал 2 → Канал 1 → AFK → Канал 3. Шукає себе.",
+            lambda w: w.switches, 10, lambda v, w: plural(v, "перехід", "переходи", "переходів")),
+    RoleDef("ghost", "🚪 Зайшов-вийшов", 0xBDC3C7, "10+ заходів, а в середньому менше 5 хв за раз",
+            "Зайшов, сказав «о, ви тут», вийшов. Легенда.",
+            lambda w: w.visits, 10, lambda v, w: plural(v, "захід", "заходи", "заходів") + f", ⌀ {fmt_dur(w.total / max(w.visits, 1))}",
+            eligible=lambda w: w.visits and w.total / w.visits < 300),
+    RoleDef("sticky", "🍯 Липучка", 0xF39C12, "сидів з найбільшою кількістю різних людей (від 3)",
+            "Посидів з усіма. Навіть з тими, хто цього не хотів.",
+            lambda w: len(w.friends), 3, lambda v, w: plural(v, "людина", "людини", "людей") + " різних"),
+    RoleDef("bag", "🥊 Груша модерації", 0xC0392B, "найчастіше викидали / перекидали / глушили (від 2 разів)",
+            "Модератори знають його краще, ніж рідна мама.",
+            lambda w: w.got_mod, 2, lambda v, w: plural(v, "раз", "рази", "разів") + " під роздачею"),
+    RoleDef("slipper", "🩴 Тапок правосуддя", 0x34495E, "модератор з найбільшою кількістю дій (від 2)",
+            "Тапок літає швидко і без попередження.",
+            lambda w: w.did_mod, 2, lambda v, w: plural(v, "дія", "дії", "дій") + " модерації"),
+]
+
+
+def pick_winner(data: dict[int, Week], d: RoleDef) -> tuple[int, float] | None:
+    best = None
+    for uid, w in data.items():
+        if d.eligible and not d.eligible(w):
+            continue
+        v = d.value(w)
+        if v < d.minimum:
+            continue
+        rank = (v, -w.first)
+        if best is None or rank > best[0]:
+            best = (rank, uid, v)
+    return (best[1], best[2]) if best else None
+
+
+def optouts(gid: int) -> set[int]:
+    return {r["user_id"] for r in db.q("SELECT user_id FROM role_optout WHERE guild_id=?", (gid,))}
+
+
+def role_for(guild: discord.Guild, key: str) -> discord.Role | None:
+    rows = db.q("SELECT role_id FROM auto_roles WHERE guild_id=? AND key=?", (guild.id, key))
+    return guild.get_role(rows[0]["role_id"]) if rows else None
+
+
+async def ensure_role(guild: discord.Guild, d: RoleDef) -> discord.Role | None:
+    role = role_for(guild, d.key)
+    if role:
+        return role
+    try:
+        role = await guild.create_role(
+            name=d.name, colour=discord.Colour(d.color), permissions=discord.Permissions.none(),
+            hoist=False, mentionable=False, reason="Ролі тижня (бот-монітор)",
+        )
+    except discord.HTTPException as e:
+        log.warning("create role %s failed: %s", d.key, e)
+        return None
+    db.x("INSERT OR REPLACE INTO auto_roles(guild_id, key, role_id) VALUES(?, ?, ?)", (guild.id, d.key, role.id))
+    return role
+
+
+async def apply_roles(guild: discord.Guild) -> tuple[list, list[str]]:
+    """Перерахувати лідерів і переставити ролі. → (результати, проблеми)."""
+    me = guild.me
+    if not me.guild_permissions.manage_roles:
+        return [], ["мені бракує права «Керувати ролями»"]
+    now = now_ts()
+    opted = optouts(guild.id)
+    data = {
+        uid: w for uid, w in week_data(guild, now).items()
+        if uid not in opted and (m := guild.get_member(uid)) and not m.bot
+    }
+    results, problems = [], []
+    for d in ROLE_DEFS:
+        role = await ensure_role(guild, d)
+        if role is None:
+            problems.append(f"не вдалося створити роль {d.name}")
+            continue
+        if role >= me.top_role:
+            problems.append(f"<@&{role.id}> стоїть вище за мою роль — перетягни мою роль вище в налаштуваннях сервера")
+            continue
+        win = pick_winner(data, d)
+        uid = win[0] if win else None
+        holders = list(role.members)
+        is_new = uid is not None and all(m.id != uid for m in holders)
+        try:
+            for m in holders:
+                if m.id != uid:
+                    await m.remove_roles(role, reason="Ролі тижня: ротація")
+            if is_new:
+                await guild.get_member(uid).add_roles(role, reason="Ролі тижня: ротація")
+        except discord.HTTPException as e:
+            problems.append(f"<@&{role.id}>: {getattr(e, 'text', '') or e}")
+        results.append((d, role, uid, d.show(win[1], data[uid]) if win else "", is_new))
+    return results, problems
+
+
+def roles_embed(results: list, manual: bool) -> discord.Embed:
+    e = discord.Embed(color=ACCENT, title="🎭 Ролі тижня" + (" (перерахунок)" if manual else ""))
+    lines, empty = [], []
+    for d, role, uid, shown, is_new in results:
+        if uid is None:
+            empty.append(d.name)
+            continue
+        lines.append(f"<@&{role.id}> → <@{uid}>{' 🆕' if is_new else ''} · {shown}\n-# {d.joke}")
+    e.description = "\n".join(lines) or "Цього тижня ніхто не дотягнув до жодної ролі 😴"
+    if empty:
+        e.add_field(name="Без власника", value=" · ".join(empty)[:1024], inline=False)
+    e.set_footer(text=f"Рахується за останні {ROLE_WINDOW} днів · ротація щопонеділка · /roles list")
+    return e
+
+
+def announce_channel(guild: discord.Guild):
+    s = db.settings(guild.id)
+    if not s:
+        return None
+    return bot.get_channel(s["summary_channel"] or s["log_channel"] or 0)
+
+
+async def rotate_and_announce(guild: discord.Guild, manual: bool) -> tuple[list, list[str]]:
+    results, problems = await apply_roles(guild)
+    channel = announce_channel(guild)
+    if results and channel:
+        try:
+            await channel.send(embed=roles_embed(results, manual), allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as e:
+            problems.append(f"не вдалося написати в {channel.mention}: {e}")
+    if problems:
+        log.warning("roles in %s: %s", guild.id, problems)
+    return results, problems
+
+
+roles_group = app_commands.Group(name="roles", description="Ролі тижня за статистикою", guild_only=True)
+
+
+@roles_group.command(name="list", description="Хто зараз носить яку роль і за що її дають")
+async def roles_list(inter: discord.Interaction):
+    g = inter.guild
+    s = db.settings(g.id)
+    e = discord.Embed(color=ACCENT, title="🎭 Ролі тижня")
+    if not s or not s["roles_enabled"]:
+        e.description = "Ролі вимкнені. Адмін може увімкнути: `/roles enable`."
+    lines = []
+    for d in ROLE_DEFS:
+        role = role_for(g, d.key)
+        holder = role.members[0].mention if role and role.members else "—"
+        lines.append(f"**{d.name}** → {holder}\n-# {d.rule}")
+    e.add_field(name="Ролі", value="\n".join(lines[:7]), inline=False)
+    e.add_field(name="​", value="\n".join(lines[7:]), inline=False)
+    e.set_footer(text=f"Рахується за останні {ROLE_WINDOW} днів · ротація щопонеділка о {SUMMARY_HOUR}:00 · "
+                      "не хочеш ролей — /roles optout")
+    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
+@roles_group.command(name="refresh", description="Перерахувати ролі зараз")
+@access_check()
+async def roles_refresh(inter: discord.Interaction):
+    s = db.settings(inter.guild_id)
+    if not s or not s["roles_enabled"]:
+        return await inter.response.send_message("Ролі вимкнені — спершу `/roles enable`.", ephemeral=True)
+    await inter.response.defer(ephemeral=True, thinking=True)
+    results, problems = await rotate_and_announce(inter.guild, manual=True)
+    given = sum(1 for r in results if r[2])
+    text = f"✅ Перераховано: роздано **{given}** з {len(ROLE_DEFS)} ролей."
+    if problems:
+        text += "\n⚠️ " + "\n⚠️ ".join(problems)
+    await inter.followup.send(text, ephemeral=True)
+
+
+@roles_group.command(name="enable", description="Увімкнути ролі тижня (бот створить ролі й роздасть їх)")
+@app_commands.check(_need_manage)
+async def roles_enable(inter: discord.Interaction):
+    await inter.response.defer(ephemeral=True, thinking=True)
+    db.set_setting(inter.guild_id, "roles_enabled", 1)
+    results, problems = await rotate_and_announce(inter.guild, manual=True)
+    text = (f"✅ Ролі увімкнено: створено {len(results)}, роздано {sum(1 for r in results if r[2])}. "
+            f"Далі вони перерозподіляються щопонеділка о {SUMMARY_HOUR}:00.")
+    if not announce_channel(inter.guild):
+        text += "\nℹ️ Щоб ролі оголошувались — `/setup summary-channel`."
+    if problems:
+        text += "\n⚠️ " + "\n⚠️ ".join(problems)
+    await inter.followup.send(text, ephemeral=True)
+
+
+@roles_group.command(name="disable", description="Вимкнути ролі тижня і видалити ці ролі з сервера")
+@app_commands.check(_need_manage)
+async def roles_disable(inter: discord.Interaction):
+    await inter.response.defer(ephemeral=True, thinking=True)
+    db.set_setting(inter.guild_id, "roles_enabled", 0)
+    deleted = 0
+    for d in ROLE_DEFS:
+        role = role_for(inter.guild, d.key)
+        if role:
+            try:
+                await role.delete(reason=f"/roles disable від {inter.user}")
+                deleted += 1
+            except discord.HTTPException:
+                pass
+    db.x("DELETE FROM auto_roles WHERE guild_id=?", (inter.guild_id,))
+    await inter.followup.send(f"✅ Ролі тижня вимкнено, видалено {deleted} ролей.", ephemeral=True)
+
+
+@roles_group.command(name="optout", description="Не брати участь у ролях тижня (ще раз — повернутись)")
+async def roles_optout(inter: discord.Interaction):
+    gid, uid = inter.guild_id, inter.user.id
+    if uid in optouts(gid):
+        db.x("DELETE FROM role_optout WHERE guild_id=? AND user_id=?", (gid, uid))
+        return await inter.response.send_message("✅ Ти знову береш участь у ролях тижня.", ephemeral=True)
+    db.x("INSERT OR IGNORE INTO role_optout(guild_id, user_id) VALUES(?, ?)", (gid, uid))
+    mine = [r for d in ROLE_DEFS if (r := role_for(inter.guild, d.key)) and r in inter.user.roles]
+    if mine:
+        try:
+            await inter.user.remove_roles(*mine, reason="/roles optout")
+        except discord.HTTPException:
+            pass
+    await inter.response.send_message(
+        "✅ Ролі тижня тобі більше не видаватимуться (статистика рахується далі). Повернутись — `/roles optout` ще раз.",
+        ephemeral=True)
 
 
 # ─── /help ──────────────────────────────────────────────────────────────────
@@ -968,8 +1437,16 @@ HELP_SETUP = (
     "`/setup log-channel [#канал]` — куди писати журнал; без каналу бот створить закритий **#voice-logs**\n"
     "`/setup role-add @роль` — дати ролі доступ до статистики (і бот відкриє їй журнал)\n"
     "`/setup role-remove @роль` — забрати доступ\n"
-    "`/setup summary-channel #канал` — окремий канал для тижневого підсумку\n"
+    "`/setup summary-channel [#канал]` — публічний канал для підсумку, ролей і досягнень; без каналу бот створить **#статистика**\n"
     "`/setup show` — поточні налаштування й чи вистачає ботові прав"
+)
+HELP_ROLES = (
+    "### 🎭 Ролі тижня\n"
+    "Щопонеділка бот дивиться на останні 7 днів і роздає 13 ролей лідерам: 🛋️ Диван Войсович, "
+    "🦇 Вампір без пульсу, 🐓 Пєтушок, 🥔 Мовчазна картопля, 🩴 Тапок правосуддя та інші. "
+    "Одна роль — одна людина, але в людини може бути кілька ролей.\n"
+    "`/roles list` — хто що носить і за що · `/roles optout` — не брати участь\n"
+    "`/roles enable` · `/roles disable` · `/roles refresh` — для адмінів"
 )
 HELP_ACCESS = (
     "-# 🔒 Статистику бачать адміни, люди з правом «Керувати сервером» і ролі з `/setup role-add`. "
@@ -986,6 +1463,7 @@ class MonHelpLayout(discord.ui.LayoutView):
             discord.ui.TextDisplay(HELP_WHAT), sep(),
             discord.ui.TextDisplay(HELP_HOW), sep(),
             discord.ui.TextDisplay(HELP_STATS), sep(),
+            discord.ui.TextDisplay(HELP_ROLES), sep(),
             discord.ui.TextDisplay(HELP_SETUP), sep(),
             discord.ui.TextDisplay(HELP_ACCESS),
             accent_color=ACCENT,
