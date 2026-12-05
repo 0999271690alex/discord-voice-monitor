@@ -2750,7 +2750,7 @@ async def wot_unlink(inter: discord.Interaction, user: discord.Member | None = N
         return await inter.response.send_message("Такого прив'язаного акаунта немає. Подивись `/wot list`.", ephemeral=True)
     for r in targets:
         db.x("DELETE FROM wot_links WHERE guild_id=? AND user_id=? AND account_id=?", (inter.guild_id, user.id, r["account_id"]))
-    await inter.response.send_message(f"✅ Відв'язано: {', '.join(r['nickname'] for r in targets)}.", ephemeral=True)
+    await inter.response.send_message(f"✅ Відв'язано: {', '.join(discord.utils.escape_markdown(r['nickname']) for r in targets)}.", ephemeral=True)
 
 
 @wot_group.command(name="list", description="Хто прив'язав World of Tanks")
@@ -2787,7 +2787,7 @@ async def wot_stats(inter: discord.Interaction, user: discord.Member | None = No
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
     now = now_ts()
     s = wot_period(inter.guild_id, user.id, since_for(period, now), now)
-    e = discord.Embed(color=0x4B5320, title=f"🪖 {user.display_name} — {', '.join(r['nickname'] for r in links)}",
+    e = discord.Embed(color=0x4B5320, title=f"🪖 {user.display_name} — {', '.join(discord.utils.escape_markdown(r['nickname']) for r in links)}",
                       url=wot.profile_url(links[0]["account_id"], links[0]["nickname"], links[0]["region"]))
     if not s:
         e.description = "Дані ще завантажуються (до 20 хв)."
