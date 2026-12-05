@@ -504,7 +504,7 @@ async def _wait_ready():
 
 def session_rows(gid: int, since: int, now: int, uid: int | None = None) -> list[sqlite3.Row]:
     sql = ("SELECT user_id, channel_id, start, COALESCE(end, ?) AS end, end IS NULL AS live,"
-           " muted, deafened, streaming FROM sessions WHERE guild_id=? AND COALESCE(end, ?) > ? AND start < ?")
+           " muted, deafened, streaming FROM sessions WHERE guild_id=? AND COALESCE(end, ?) > ? AND start <= ?")
     params = [now, gid, now, since, now]
     if uid is not None:
         sql += " AND user_id=?"
