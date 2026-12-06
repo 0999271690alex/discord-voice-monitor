@@ -5113,6 +5113,11 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
             "Видали щось через `/кіно видалити`.", ephemeral=True)
     if link and not torrent and not magnet:
         torrent, magnet = await fetch_torrent(link)
+    if not tmdb:                                 # TMDB не знайшов за запитом — пробуємо за назвою роздачі
+        async with httpx.AsyncClient() as c:
+            tmdb = await kino_engine.find_tmdb(release, c)
+        if tmdb:
+            title, year = tmdb["title"], tmdb.get("year") or year
     iid = db.x("INSERT INTO kino_items(guild_id, title, year, kind, tmdb_id, poster, overview, release, size, added_by,"
                " ts, state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                (g.id, title, year, kind, (tmdb or {}).get("id"), (tmdb or {}).get("poster"),
