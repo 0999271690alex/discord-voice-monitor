@@ -5236,6 +5236,10 @@ class EpisodePick(discord.ui.View):
         async def cb(inter: discord.Interaction):
             vals = inter.data["values"]
             self.sp.picked[s] = None if "all" in vals else sorted(int(v) for v in vals)
+            for item in self.children:                    # показати у списку саме те, що вибрано
+                if isinstance(item, discord.ui.Select) and item.placeholder == f"Сезон {s}: серії":
+                    for o in item.options:
+                        o.default = (o.value == "all") if "all" in vals else (o.value in vals)
             await inter.response.edit_message(content=self.sp.summary(), view=self)
         return cb
 
