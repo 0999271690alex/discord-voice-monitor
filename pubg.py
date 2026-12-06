@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import calendar
 import os
 import re
 import time
@@ -25,6 +26,11 @@ CREATE TABLE IF NOT EXISTS pubg_snap(
     account_id TEXT, ts INTEGER, rounds INTEGER, wins INTEGER, top10 INTEGER, kills INTEGER, damage REAL,
     headshots INTEGER, assists INTEGER, revives INTEGER, dbnos INTEGER, longest REAL, survived REAL,
     PRIMARY KEY(account_id, ts));
+CREATE TABLE IF NOT EXISTS pubg_matches(
+    match_id TEXT, account_id TEXT, ts INTEGER, mode TEXT, map TEXT, place INTEGER, teams INTEGER,
+    kills INTEGER, damage REAL, survived REAL, mates TEXT,
+    PRIMARY KEY(match_id, account_id));
+CREATE INDEX IF NOT EXISTS pubg_matches_acc ON pubg_matches(account_id, ts);
 """
 
 NICK = re.compile(r"^[A-Za-z0-9_-]{3,24}$")
@@ -109,3 +115,40 @@ async def ranked(account_id: str, client: httpx.AsyncClient) -> dict | None:
 
 def profile_url(name: str) -> str:
     return f"https://pubg.op.gg/user/{name}"
+
+
+async def recent_match_ids(account_ids: list[str], client: httpx.AsyncClient) -> dict[str, list[str]]:
+    """Останні матчі гравців (за 14 днів, найновіші першими) — до 10 акаунтів одним запитом."""
+    out: dict[str, list[str]] = {}
+    for i in range(0, len(account_ids), 10):
+        data = (await _get(client, "/players", **{"filter[playerIds]": ",".join(account_ids[i:i + 10])})).get("data") or []
+        for p in data:
+            out[p["id"]] = [m["id"] for m in ((p.get("relationships") or {}).get("matches") or {}).get("data") or []]
+    return out
+
+
+async def match(match_id: str, client: httpx.AsyncClient) -> dict | None:
+    """Матч (ендпоінт без ключа й без ліміту) → {ts, mode, map, teams, players: {account_id: {...}}}.
+    None — не звичайна гра (кастомка, TDM, тренування), такі не рахуємо."""
+    r = await client.get(f"{API}/shards/{SHARD}/matches/{match_id}", timeout=30,
+                         headers={"Accept": "application/vnd.api+json"})
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    j = r.json()
+    at = j["data"]["attributes"]
+    if at.get("isCustomMatch") or at.get("matchType") not in ("official", "competitive") or at.get("gameMode") not in MODES:
+        return None
+    inc = j.get("included") or []
+    parts = {x["id"]: x["attributes"]["stats"] for x in inc if x["type"] == "participant"}
+    rosters = [x for x in inc if x["type"] == "roster"]
+    players = {}
+    for ro in rosters:
+        team = [parts[p["id"]] for p in ro["relationships"]["participants"]["data"] if p["id"] in parts]
+        for st in team:
+            players[st["playerId"]] = {
+                "place": st.get("winPlace") or ro["attributes"]["stats"].get("rank") or 0,
+                "kills": st.get("kills", 0), "damage": st.get("damageDealt", 0), "survived": st.get("timeSurvived", 0),
+                "mates": [m["name"] for m in team if m["playerId"] != st["playerId"]]}
+    ts = calendar.timegm(time.strptime(at["createdAt"], "%Y-%m-%dT%H:%M:%SZ"))
+    return {"ts": ts, "mode": at["gameMode"], "map": at.get("mapName", ""), "teams": len(rosters), "players": players}

@@ -1059,6 +1059,26 @@ def pubg_nums(st: dict) -> tuple[str, str, str, str, str]:
     return (str(n), str(st["wins"]), f"{st['top10'] * 100 / n:.0f}%", f"{core.pubg_kd(st):.2f}", f"{st['damage'] / n:.0f}")
 
 
+def pubg_recent_html(gid: int, uid: int) -> str:
+    """Останні 20 матчів, як на pubg.op.gg: плитки місць, середнє місце, K/D, шкода, виживання, напарники."""
+    rc = core.pubg_recent(gid, uid)
+    if not rc:
+        return ""
+    tiles = "".join(f'<li class="{"pl-win" if x == 1 else "pl-top" if x <= 10 else ""}">{x}</li>' for x in rc["places"])
+    mates = "".join(
+        "<li>" + (who(u) + ' <span class="muted">(' + esc(nm) + ")</span>" if u else esc(nm))
+        + '<span class="num">' + esc(core.plural(c, "матч", "матчі", "матчів")) + "</span></li>"
+        for nm, c, u in rc["mates"])
+    n = core.plural(rc["n"], "матч", "матчі", "матчів")
+    avg = "#%.1f" % rc["avg_place"]
+    kpis = (kpi("K/D", "%.2f" % rc["kd"], "топ-10: %d з %d" % (rc["top10"], rc["n"]))
+            + kpi("Шкода за матч", "%.0f" % rc["damage"]) + kpi("Час виживання", core.fmt_mmss(rc["survived"])))
+    return (f'<div class="stack"></div><h3>🎯 Останні {esc(n)} — середнє місце <b>{avg}</b></h3>'
+            f'<ol class="places" aria-label="Місця в останніх матчах, від найновішого; зелені — топ-10, золоті — перемога">'
+            f'{tiles}</ol><div class="grid kpis">{kpis}</div>'
+            + (f'<div class="stack"></div><h3>👥 Недавні напарники</h3><ul class="mates" role="list">{mates}</ul>' if mates else ""))
+
+
 def pubg_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
     links = core.pubg_links_of(gid, uid)
     if not links:
@@ -1077,6 +1097,7 @@ def pubg_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
                 + (f'<p class="muted small">{"рахується від прив’язки · " if st["partial"] and since else ""}'
                    f'хедшоти {a["headshots"] * 100 / max(a["kills"], 1):.0f}% кілів · підняв(-ла) друзів {a["revives"]} · '
                    f'найдальший кіл {a["longest"]:.0f} м</p>' if a["rounds"] else ""))
+    body += pubg_recent_html(gid, uid)
     return (f'<div class="stack"></div><section class="card" aria-labelledby="pb-h"><h2 id="pb-h">🍗 PUBG · {names}</h2>'
             f'{body}</section>')
 

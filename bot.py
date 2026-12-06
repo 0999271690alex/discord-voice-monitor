@@ -3941,6 +3941,33 @@ async def pubg_snapshot(client: httpx.AsyncClient, accs: list[str]) -> None:
              (acc, now, *(st[f] for f in pubg.FIELDS)))
 
 
+PUBG_RECENT = 20          # «останні N матчів», як на pubg.op.gg
+PUBG_MATCH_BATCH = 60     # нових матчів за прохід (ендпоінт матчів без ліміту, але кожен — ~1 МБ JSON)
+
+
+async def pubg_sync_matches(client: httpx.AsyncClient, accs: list[str]) -> None:
+    """Підтягнути свіжі матчі прив'язаних гравців: місце, кіли, шкода, час виживання, з ким грав.
+    PUBG тримає матчі лише 14 днів — тому зберігаємо в себе."""
+    ids = await pubg.recent_match_ids(accs, client)
+    mine = set(accs)
+    want: dict[str, None] = {}
+    for acc, mids in ids.items():
+        for mid in mids[:PUBG_RECENT + 5]:
+            want.setdefault(mid)
+    if not want:
+        return
+    have = {r["match_id"] for r in db.q(f"SELECT DISTINCT match_id FROM pubg_matches WHERE match_id IN "
+                                        f"({','.join('?' * len(want))})", list(want))}
+    for mid in [m for m in want if m not in have][:PUBG_MATCH_BATCH]:
+        m = await pubg.match(mid, client)
+        rows = [] if m is None else [
+            (mid, acc, m["ts"], m["mode"], m["map"], p["place"], m["teams"], p["kills"], p["damage"], p["survived"],
+             json.dumps(p["mates"], ensure_ascii=False)) for acc, p in m["players"].items() if acc in mine]
+        db.c.executemany("INSERT OR REPLACE INTO pubg_matches VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         rows or [(mid, "", 0, "skip", "", None, 0, 0, 0, 0, "[]")])   # «skip» — щоб не тягнути знову
+        await asyncio.sleep(0.5)
+
+
 @tasks.loop(minutes=30)
 async def pubg_poll():
     if not pubg.KEY:
@@ -3950,8 +3977,43 @@ async def pubg_poll():
         async with httpx.AsyncClient() as client:
             try:
                 await pubg_snapshot(client, accs)
-            except (httpx.HTTPError, pubg.PubgError) as e:
+                await asyncio.sleep(7)
+                await pubg_sync_matches(client, accs)
+            except (httpx.HTTPError, pubg.PubgError, KeyError, ValueError) as e:
                 log.warning("pubg poll failed: %s", e)
+
+
+def pubg_recent(gid: int, uid: int, n: int = PUBG_RECENT) -> dict | None:
+    """Останні n матчів людини (з усіх її акаунтів): місця, середнє місце, K/D, шкода, виживання, напарники."""
+    accs = [r["account_id"] for r in pubg_links_of(gid, uid)]
+    if not accs:
+        return None
+    rows = db.q(f"SELECT * FROM pubg_matches WHERE account_id IN ({','.join('?' * len(accs))}) AND mode!='skip'"
+                " ORDER BY ts DESC LIMIT ?", (*accs, n))
+    if not rows:
+        return None
+    k = len(rows)
+    wins = sum(1 for r in rows if r["place"] == 1)
+    mates: dict[str, int] = {}
+    for r in rows:
+        for m in json.loads(r["mates"] or "[]"):
+            mates[m] = mates.get(m, 0) + 1
+    linked = {r["name"].lower(): r["user_id"] for r in db.q("SELECT name, user_id FROM pubg_links WHERE guild_id=?", (gid,))}
+    return {"n": k, "places": [r["place"] for r in rows], "avg_place": int(sum(r["place"] for r in rows) * 10 / k + 0.5) / 10,   # 17.45 → 17.5, як на pubg.op.gg
+            "wins": wins, "top10": sum(1 for r in rows if r["place"] <= 10),
+            "kd": sum(r["kills"] for r in rows) / max(k - wins, 1), "damage": sum(r["damage"] for r in rows) / k,
+            "survived": sum(r["survived"] for r in rows) / k, "since": rows[-1]["ts"],
+            "mates": [(name, cnt, linked.get(name.lower())) for name, cnt in
+                      sorted(mates.items(), key=lambda kv: -kv[1])[:5]]}
+
+
+def fmt_mmss(sec: float) -> str:
+    return f"{int(sec) // 60}:{int(sec) % 60:02d}"
+
+
+def pubg_places_line(places: list[int]) -> str:
+    """Місця для Discord: 🍗 — перемога, **жирним** — топ-10."""
+    return " ".join("🍗" if p == 1 else (f"**{p}**" if p <= 10 else str(p)) for p in places)
 
 
 @pubg_poll.before_loop
@@ -4070,6 +4132,17 @@ async def pubg_stats(inter: discord.Interaction, user: discord.Member | None = N
     extra = (f"\nХедшоти {a['headshots'] * 100 / max(a['kills'], 1):.0f}% кілів · асисти {a['assists']} · "
              f"підняв(-ла) друзів {a['revives']} · найдальший кіл {a['longest']:.0f} м") if a["rounds"] else ""
     e.add_field(name="За весь час", value=pubg_line(a) + extra, inline=False)
+    rc = pubg_recent(inter.guild_id, user.id)
+    if rc:
+        e.add_field(name=f"🎯 Останні {plural(rc['n'], 'матч', 'матчі', 'матчів')} — середнє місце #{rc['avg_place']:.1f}",
+                    inline=False,
+                    value=f"{pubg_places_line(rc['places'])}\n"
+                          f"K/D **{rc['kd']:.2f}** · шкода **{rc['damage']:.0f}** · виживання **{fmt_mmss(rc['survived'])}**"
+                          f" · топ-10 {rc['top10']} з {rc['n']}")
+        if rc["mates"]:
+            e.add_field(name="👥 Недавні напарники", inline=False, value="\n".join(
+                (f"<@{u}> ({discord.utils.escape_markdown(nm)})" if u else discord.utils.escape_markdown(nm))
+                + f" — {plural(c, 'матч', 'матчі', 'матчів')}" for nm, c, u in rc["mates"][:3]))
     if pubg.KEY:
         try:
             async with httpx.AsyncClient() as client:

@@ -338,3 +338,15 @@ figure > figcaption h2 { margin: 0 0 12px; }
   .table-view > *:not(summary) { display: block; }
   a { color: #000; text-decoration: none; }
 }
+
+/* PUBG: місця в останніх матчах (новіші — першими), як на pubg.op.gg */
+.places { list-style: none; margin: 6px 0 14px; padding: 0; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 3px; max-width: 560px; }
+.places li { text-align: center; padding: 9px 0; border-radius: 4px; background: var(--surface-2); color: var(--text-3);
+  font-weight: 600; font-variant-numeric: tabular-nums; }
+.places li.pl-top { background: var(--good); color: #0c1a10; }
+.places li.pl-win { background: var(--gold); color: #1d1503; }
+.mates { list-style: none; margin: 0; padding: 0; max-width: 560px; }
+.mates li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.mates li .num { margin-left: auto; color: var(--text-3); }
+.places li + li, .mates li + li { margin-top: 0; }
