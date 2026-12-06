@@ -320,6 +320,9 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     audio_opts = "".join(f'<option value="{a["i"]}">{esc(a["label"])}</option>' for a in f.get("audio", []))
     sub_opts = '<option value="-1">Без субтитрів</option>' + "".join(
         f'<option value="{i}">{esc(s["label"])}</option>' for i, s in enumerate(f.get("subs", [])))
+    sk = ", ".join(f'{x["label"]} ({(x.get("codec") or "?").upper()})' for x in f.get("skipped_audio") or [])
+    skipped_note = (f'<p class="muted small k-skip">🔇 Не додано: {esc(sk)} — щоб браузер це грав, звук треба '
+                    'перестиснути, а українська доріжка й так у порядку.</p>') if sk else ""
     idx = [x["n"] for x in files].index(n)
     next_n = files[idx + 1]["n"] if idx + 1 < len(files) else ""
 
@@ -338,7 +341,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
  <label class="k-sel">💬 <select id="ksubs" aria-label="Субтитри">{sub_opts}</select></label>
  <a class="k-btn" href="/kino/vlc/{iid}/{n}.m3u" download="{esc(safe_name(name))}.m3u" title="Відкрити у VLC на комп'ютері">VLC</a>
 </div>
-<div class="k-hevc" id="khevc" hidden>
+{skipped_note}<div class="k-hevc" id="khevc" hidden>
  <b>Цей браузер не відтворює H.265.</b> Відкрий у VLC: на комп'ютері — кнопка «VLC» вище;
  на телефоні — <a href="vlc://{esc(absolute)}">відкрити у VLC</a>
  або скопіюй посилання: <input class="k-url" readonly value="{esc(absolute)}" aria-label="Посилання для VLC">

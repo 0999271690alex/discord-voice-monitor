@@ -5669,7 +5669,11 @@ async def kino_loop():
                         g = bot.get_guild(it["guild_id"])
                         ch = bot.get_channel(it["channel_id"] or 0)
                         if g and ch:
-                            await ch.send(f"<@{it['added_by']}> 🎬 **{it['title']}** готовий!",
+                            sk = sorted({x["label"] for f in (st.get("meta") or {}).get("files", [])
+                                         for x in f.get("skipped_audio") or []})
+                            note = (f"\n-# 🔇 Без доріжок: {', '.join(sk)} — їх звук довелось би перестискати, "
+                                    "а українська й так у порядку.") if sk else ""
+                            await ch.send(f"<@{it['added_by']}> 🎬 **{it['title']}** готовий!{note}",
                                           reference=ch.get_partial_message(it["msg_id"]) if it["msg_id"] else None,
                                           mention_author=False)
                     elif st.get("state") == "error":

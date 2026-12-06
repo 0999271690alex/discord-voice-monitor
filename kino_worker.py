@@ -111,6 +111,9 @@ def sub_label(rest: str, lang: str) -> str:
     return rest[:40]
 
 
+BROWSER_AUDIO = {"aac", "mp3"}         # грають усі браузери без перегонки
+
+
 def convert(item_id: str, rels: list[str]) -> None:
     st = jobs[item_id]
     out_root = os.path.join(LIBRARY, item_id)
@@ -127,6 +130,15 @@ def convert(item_id: str, rels: list[str]) -> None:
         shutil.rmtree(dst, ignore_errors=True)
         os.makedirs(dst)
         audio = info["audio"][:6]
+        # Є українська, яку браузер грає як є (AAC/MP3)? Тоді звук не перегоняємо взагалі:
+        # беремо лише сумісні доріжки, решту (AC3/DTS…) пропускаємо й пишемо про це на сайті.
+        ok_ukr = any(a["lang"] in ("ukr", "uk") and a["codec"] in BROWSER_AUDIO for a in audio)
+        skipped = []
+        if ok_ukr:
+            skipped = [{"lang": a["lang"], "label": label(a, i + 1), "codec": a["codec"]}
+                       for i, a in enumerate(audio) if a["codec"] not in BROWSER_AUDIO]
+            audio = [a for a in audio if a["codec"] in BROWSER_AUDIO]
+        copy_audio = ok_ukr
         cmd = ["ffmpeg", "-y", "-i", src, "-map", "0:v:0"]
         for a in audio:
             cmd += ["-map", f"0:{a['index']}"]
@@ -137,7 +149,9 @@ def convert(item_id: str, rels: list[str]) -> None:
         else:                                    # XviD/DivX/MPEG-2…: браузер не грає — перестискаємо у H.264
             cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
                     "-force_key_frames", "expr:gte(t,n_forced*6)"]
-        if audio:
+        if audio and copy_audio:
+            cmd += ["-c:a", "copy"]
+        elif audio:
             cmd += ["-c:a", "aac", "-ac", "2", "-b:a", "160k"]
         default_a = next((i for i, a in enumerate(audio) if a["lang"] in ("ukr", "uk")), 0)
         vmap = "v:0" + (",agroup:aud" if audio else "")
@@ -170,6 +184,7 @@ def convert(item_id: str, rels: list[str]) -> None:
         files.append({"n": n, "src": rel, "width": info["width"], "height": info["height"], "vcodec": info["vcodec"],
                       "hdr": info["hdr"], "duration": round(info["duration"]),
                       "audio": [{"i": i, "lang": a["lang"], "label": label(a, i + 1)} for i, a in enumerate(audio)],
+                      "skipped_audio": skipped,
                       "subs": subs})
     meta = {"id": item_id, "files": files, "ts": int(time.time())}
     with open(os.path.join(out_root, "meta.json"), "w", encoding="utf-8") as f:
