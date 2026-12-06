@@ -1133,7 +1133,25 @@ def pubg_html(gid: int, p: int) -> str:
         out.append(f'<section class="card" aria-labelledby="pt-h"><h2 id="pt-h">🏆 Гравці {PERIOD_IN[p]}</h2>'
                    + table("Гравці PUBG за період", cols, rows_for(rk)) + "</section>")
     else:
-        out.append(f'<section class="card">{empty("За цей період ще ніхто не грав — бот рахує нові матчі від прив’язки. Нижче — за весь час.", "🍗")}</section>')
+        out.append(f'<section class="card">{empty("За цей період ще ніхто не грав. Нижче — за весь час.", "🍗")}</section>')
+    two = []   # останні 2 тижні — з матчів (саме стільки PUBG зберігає історію)
+    for u in {r["user_id"] for r in links}:
+        st = core.pubg_match_stats([r["account_id"] for r in links if r["user_id"] == u], now - 14 * core.DAY, now)
+        if st:
+            two.append((u, st))
+    if two:
+        two.sort(key=lambda x: -x[1]["rounds"])
+        peak2 = two[0][1]["rounds"]
+        rows2 = [f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{bar(st["rounds"], peak2)}</td>'
+                 + "".join(f'<td class="num">{v}</td>' for v in pubg_nums(st))
+                 + f'<td class="num">#{st["avg_place"]:.1f}</td><td class="num">{core.fmt_mmss(st["avg_survived"])}</td></tr>'
+                 for i, (u, st) in enumerate(two)]
+        best = min(two, key=lambda x: x[1]["avg_place"]) if len(two) >= 2 else None
+        note = (f'<p class="muted small">Найвище в середньому фінішує <b>{esc(dirs.name(best[0]))}</b> — #{best[1]["avg_place"]:.1f} ({esc(core.plural(best[1]["rounds"], "матч", "матчі", "матчів"))}). '
+                f'Рахується з матчів PUBG (вони зберігаються 14 днів).</p>' if best else "")
+        out.append('<div class="stack"></div><section class="card" aria-labelledby="p2-h"><h2 id="p2-h">📅 Останні 2 тижні'
+                   '<span class="hint">з матчів PUBG</span></h2>'
+                   + table("Гравці PUBG за 2 тижні", cols + ["#Сер. місце", "#Виживання"], rows2) + note + "</section>")
     if p != 0:
         career = core.pubg_ranking(gid, 0, now)
         if career:

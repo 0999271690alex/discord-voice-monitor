@@ -3942,7 +3942,7 @@ async def pubg_snapshot(client: httpx.AsyncClient, accs: list[str]) -> None:
 
 
 PUBG_RECENT = 20          # «останні N матчів», як на pubg.op.gg
-PUBG_MATCH_BATCH = 60     # нових матчів за прохід (ендпоінт матчів без ліміту, але кожен — ~1 МБ JSON)
+PUBG_MATCH_BATCH = 150    # нових матчів за прохід (ендпоінт матчів без ліміту, але кожен — ~1 МБ JSON)
 
 
 async def pubg_sync_matches(client: httpx.AsyncClient, accs: list[str]) -> None:
@@ -3952,7 +3952,7 @@ async def pubg_sync_matches(client: httpx.AsyncClient, accs: list[str]) -> None:
     mine = set(accs)
     want: dict[str, None] = {}
     for acc, mids in ids.items():
-        for mid in mids[:PUBG_RECENT + 5]:
+        for mid in mids:   # усі за 14 днів — для порівняння за тиждень / 2 тижні
             want.setdefault(mid)
     if not want:
         return
@@ -4025,9 +4025,36 @@ def pubg_links_of(gid: int, uid: int) -> list[sqlite3.Row]:
     return db.q("SELECT * FROM pubg_links WHERE guild_id=? AND user_id=? ORDER BY ts", (gid, uid))
 
 
+def pubg_match_stats(accs: list[str], since: int, now: int) -> dict | None:
+    """Підсумок за збереженими матчами (точно за період, а не від прив'язки): лічильники як у pubg.FIELDS
+    плюс середнє місце й середній час виживання."""
+    if not accs:
+        return None
+    rows = db.q(f"SELECT place, kills, damage, survived FROM pubg_matches WHERE account_id IN ({','.join('?' * len(accs))})"
+                " AND mode!='skip' AND ts>=? AND ts<=?", (*accs, since, now))
+    if not rows:
+        return None
+    n = len(rows)
+    out = dict.fromkeys(pubg.FIELDS, 0)
+    out.update(rounds=n, wins=sum(r["place"] == 1 for r in rows), top10=sum(r["place"] <= 10 for r in rows),
+               kills=sum(r["kills"] for r in rows), damage=sum(r["damage"] for r in rows))
+    out["avg_place"] = int(sum(r["place"] for r in rows) * 10 / n + 0.5) / 10
+    out["avg_survived"] = sum(r["survived"] for r in rows) / n
+    return out
+
+
 def pubg_period(gid: int, uid: int, since: int, now: int) -> dict | None:
-    return counter_period("pubg_snap", "account_id", [r["account_id"] for r in pubg_links_of(gid, uid)],
-                          pubg.FIELDS, since, now)
+    """p — за період: з матчів, якщо вони є (PUBG віддає матчі за 14 днів, бот їх зберігає), інакше — різниця
+    лічильників від прив'язки; all — за весь час (лічильники PUBG)."""
+    accs = [r["account_id"] for r in pubg_links_of(gid, uid)]
+    s = counter_period("pubg_snap", "account_id", accs, pubg.FIELDS, since, now)
+    if s and since:
+        first = db.q(f"SELECT MIN(ts) t FROM pubg_matches WHERE account_id IN ({','.join('?' * len(accs))})"
+                     " AND mode!='skip'", accs)[0]["t"]
+        if first is not None:   # матчі вже збираються — період рахуємо з них (немає матчів = 0)
+            s["p"] = pubg_match_stats(accs, since, now) or dict.fromkeys(pubg.FIELDS, 0)
+            s["partial"] = first > since + DAY
+    return s
 
 
 def pubg_kd(s: dict) -> float:
