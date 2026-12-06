@@ -108,3 +108,29 @@ section + section, .card + section, section + .card { margin-top: 18px; }
 }
 .k-film[hidden] { display: none; }
 @media (max-width: 900px) { .k-poster.side { display: none; } }
+
+/* Керування */
+.k-headr { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.k-headr .btn { min-height: 42px; font-size: 15px; padding: 0 16px; }
+.k-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.k-in { flex: 1; min-width: 220px; background: var(--k-s1); border: 1px solid var(--k-line2); color: inherit;
+  border-radius: 10px; padding: 11px 14px; font: inherit; }
+.k-form button, .k-rel button, .k-pickbtn { border-radius: 10px; padding: 0 18px; min-height: 44px; font: 700 15px var(--font, inherit); }
+.k-err { color: var(--bad, #ff8a7a); }
+.k-rels, .k-items { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 8px; }
+.k-rel, .k-item { display: flex; gap: 12px; align-items: center; justify-content: space-between; background: var(--k-s2);
+  border: 1px solid var(--k-line); border-radius: 12px; padding: 10px 12px; }
+.k-rel > div, .k-item > div:first-child { display: grid; gap: 4px; min-width: 0; }
+.k-rel b, .k-item b { overflow-wrap: anywhere; }
+.k-acts { display: flex; gap: 8px; align-items: center; flex: none; }
+.k-del { display: inline; margin: 0; }
+.k-x { background: var(--k-s3); color: inherit; border: 1px solid var(--k-line2); border-radius: 10px; padding: 8px 12px; font-size: 14px; }
+.k-x:hover { border-color: var(--bad, #ff8a7a); filter: none; }
+.k-season { border: 1px solid var(--k-line); border-radius: 12px; padding: 10px 14px 14px; margin: 0 0 12px; }
+.k-season legend { padding: 0 6px; font-weight: 700; }
+.k-eps-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; }
+.k-ep { display: flex; gap: 6px; align-items: center; background: var(--k-s2); border: 1px solid var(--k-line);
+  border-radius: 8px; padding: 6px 8px; cursor: pointer; font-size: 14px; }
+.k-ep small { color: var(--k-t3); margin-left: auto; font-size: 11px; }
+.k-ep input, .k-season legend input { accent-color: var(--k-accent); width: 18px; height: 18px; }
+section.card + .k-del { display: block; margin-top: 14px; }

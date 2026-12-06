@@ -22,6 +22,7 @@ from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 import kino
+import kino_engine
 import web as W
 from web import app, core, esc
 
@@ -201,8 +202,9 @@ async def kino_catalog(request: Request):
                      (uid,))
     by_id = {r["id"]: r for r in ready}
 
-    parts = [W.head("🎬 Кінозал", "Фільми й серіали кіноклубу. Додати — командою <code>/кіно знайти</code> у Discord.",
-                    '<input id="kq" class="k-search" type="search" placeholder="Пошук у кінозалі…" aria-label="Пошук у кінозалі">')]
+    parts = [W.head("🎬 Кінозал", "Фільми й серіали кіноклубу. Додати — кнопкою праворуч або посиланням у каналі кінозалу.",
+                    '<div class="k-headr"><input id="kq" class="k-search" type="search" placeholder="Пошук у кінозалі…" '
+                    'aria-label="Пошук у кінозалі"><a class="btn" href="/kino/manage">➕ Додати / керувати</a></div>')]
     if not via_tailnet(request):
         parts.append(tailnet_note())
 
@@ -263,10 +265,13 @@ def tailnet_note() -> str:
             'Увімкни Tailscale на цьому пристрої й онови сторінку.</div>')
 
 
-def kpage(title: str, body: str, user: dict | None, status: int = 200, player: bool = False) -> HTMLResponse:
+def kpage(title: str, body: str, user: dict | None, status: int = 200, player: bool = False,
+          refresh: int = 0) -> HTMLResponse:
     """Звичайна сторінка сайту + стилі й скрипти кінозалу."""
     resp = W.page(title, body, user, active="/kino", status=status)
     extra = f'<link rel="stylesheet" href="{W.asset("kino.css")}">'
+    if refresh:
+        extra += f'<meta http-equiv="refresh" content="{int(refresh)}">'
     if player:
         extra += f'<script src="{W.asset("hls.min.js")}" defer></script>'
     extra += f'<script src="{W.asset("kino.js")}" defer></script>'
@@ -660,3 +665,267 @@ async def kino_login_check(request: Request):
         W._access.pop(int(r["uid"]), None)
         return JSONResponse({"state": "ok"})
     return JSONResponse({"state": r["state"] if r["state"] in ("pending", "no") else "expired"})
+
+
+# ─── Керування: додати посиланням, пошук на Толоці, вибір серій, видалення ──
+
+_tasks: set[asyncio.Task] = set()
+_found: dict[str, tuple[float, int, "kino.Release"]] = {}      # токен результату пошуку → роздача
+STATE_UA = {"meta": "⏳ беру список файлів", "choosing": "📺 чекає вибору серій", "downloading": "⬇️ качається",
+            "processing": "🔧 готую до перегляду", "ready": "✅ готово", "error": "❌ помилка", "removed": "🗑️ видалено"}
+
+
+def csrf_token(request: Request) -> str:
+    tok = request.session.get("kcsrf") or secrets.token_urlsafe(16)
+    request.session["kcsrf"] = tok
+    return tok
+
+
+async def post_form(request: Request) -> dict | None:
+    """Поля форми (і списки для однакових імен) або None, якщо форма чужа (CSRF)."""
+    if not same_origin(request):
+        return None
+    raw = parse_qs((await request.body()).decode(errors="replace")[:20000])
+    if not secrets.compare_digest((raw.get("csrf") or [""])[0], request.session.get("kcsrf", "") or "-"):
+        return None
+    return raw
+
+
+def flash(request: Request, text: str) -> None:
+    request.session["kflash"] = text[:300]
+
+
+def take_flash(request: Request) -> str:
+    t = request.session.pop("kflash", "")
+    return f'<div class="k-note">{esc(t)}</div>' if t else ""
+
+
+def spawn(coro) -> None:
+    t = asyncio.create_task(coro)
+    _tasks.add(t)
+    t.add_done_callback(_tasks.discard)
+
+
+@app.get("/kino/manage", response_class=HTMLResponse)
+async def kino_manage(request: Request, q: str = ""):
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    tok = csrf_token(request)
+    gid = W.guild_id()
+    parts = [W.head("➕ Додати й керувати", '<a href="/kino">← до кінозалу</a>'), take_flash(request)]
+    parts.append(f"""<section class="card"><h2>Посилання</h2>
+<form method="post" action="/kino/manage/add" class="k-form">
+<input type="hidden" name="csrf" value="{esc(tok)}">
+<input class="k-in" name="link" required placeholder="toloka.to/t123456, magnet:?… або посилання на .torrent" aria-label="Посилання">
+<button type="submit">Качати</button></form>
+<p class="muted small">Серіал — після цього можна вибрати сезони й серії. 4K, 3D і роздачі понад {kino_engine.MAX_GB} ГБ не беремо.</p></section>""")
+
+    q = q.strip()[:100]
+    res_html = ""
+    if q:
+        try:
+            rels = await search_releases(q)
+        except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+            rels, res_html = [], f'<p class="k-err">Пошук не вдався: {esc(str(e))}</p>'
+        now = time.time()
+        for k in [k for k, v in _found.items() if now - v[0] > 3600]:
+            _found.pop(k, None)
+        rows = []
+        for r in rels[:25]:
+            k = secrets.token_urlsafe(9)
+            _found[k] = (now, user["id"], r)
+            tags = "".join(f'<span class="k-q">{esc(t)}</span>' for t in kino.tags_for(r))
+            rows.append(f'<li class="k-rel"><div><b>{esc(r.title)}</b><span class="k-tags">{tags}</span>'
+                        f'<span class="muted small">{kino.gb(r.size)} · {r.seeders} сідів</span></div>'
+                        f'<form method="post" action="/kino/manage/add"><input type="hidden" name="csrf" value="{esc(tok)}">'
+                        f'<input type="hidden" name="pick" value="{k}"><button type="submit">Качати</button></form></li>')
+        if rows:
+            res_html = f'<ul class="k-rels">{"".join(rows)}</ul>'
+        elif not res_html:
+            res_html = '<p class="muted">На Толоці нічого підходящого. Спробуй англійську назву.</p>'
+    parts.append(f"""<section class="card"><h2>Пошук на Толоці</h2>
+<form method="get" action="/kino/manage" class="k-form"><input class="k-in" name="q" value="{esc(q)}" placeholder="Назва фільму чи серіалу" aria-label="Назва">
+<button type="submit">Шукати</button></form>
+{('<p class="muted small">⭐ — найкраще для браузера: 1080p, H.264, з українською.</p>' if q else "")}{res_html}</section>""")
+
+    items = core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND state!='removed' ORDER BY id DESC LIMIT 60", (gid,))
+    try:
+        d = await kino_engine.disk()
+        used = d["downloads"] + d["library"]
+        pct = min(100, int(100 * used / (kino.LIMIT_GB * 2**30)))
+        disk = (f'<p class="muted small">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ · старе прибирається само, '
+                f'коли треба місце (фільми, які тиждень ніхто не дивився)</p><span class="bar"><i class="w{pct}"></i></span>')
+    except (kino.KinoError, httpx.HTTPError, KeyError):
+        disk = ""
+    rows = []
+    for it in items:
+        pct = int(100 * (it["pct"] or 0))
+        st = STATE_UA.get(it["state"], it["state"])
+        if it["state"] in ("downloading", "processing"):
+            st += f" {pct}%"
+        if it["state"] == "error" and it["error"]:
+            st += f": {it['error']}"
+        act = f'<a class="k-btn" href="/kino/manage/{it["id"]}">Відкрити</a>'
+        if it["state"] == "ready":
+            act = f'<a class="k-btn" href="/kino/{it["id"]}">▶ Дивитись</a>'
+        rows.append(f'<li class="k-item"><div><b>{esc(it["title"])}</b>'
+                    f'<span class="muted small">{esc(st)} · {kino.gb(it["size"] or 0)} · {esc(W.dirs.name(it["added_by"]))}</span></div>'
+                    f'<div class="k-acts">{act}<form method="post" action="/kino/manage/{it["id"]}/delete" class="k-del">'
+                    f'<input type="hidden" name="csrf" value="{esc(tok)}"><button type="submit" class="k-x" '
+                    f'aria-label="Видалити {esc(it["title"])}">🗑️</button></form></div></li>')
+    parts.append(f'<section class="card"><h2>Усе в кінозалі</h2>{disk}'
+                 f'<ul class="k-items">{"".join(rows) or "<li class=muted>Поки порожньо.</li>"}</ul></section>')
+    busy = any(it["state"] in ("meta", "downloading", "processing") for it in items)
+    return kpage("Керування кінозалом", "".join(parts), user, refresh=0 if q or not busy else 20)
+
+
+async def search_releases(q: str) -> list:
+    found: dict[str, kino.Release] = {}
+    async with httpx.AsyncClient() as c:
+        tm = None
+        try:
+            tms = await kino.tmdb_search(q, c) if kino.TMDB_TOKEN else []
+            tm = tms[0] if tms else None
+        except (kino.KinoError, httpx.HTTPError):
+            pass
+        queries = [q] + ([tm["original"]] if tm and tm.get("original") and tm["original"].lower() != q.lower() else [])
+        if tm and tm.get("title") and tm["title"].lower() != q.lower():
+            queries.append(tm["title"])
+        for qq in queries:
+            for r in await kino.search(qq, c, (tm or {}).get("year")):
+                found.setdefault(r.title, r)
+        if not found:
+            for qq in kino.variants(q)[1:3]:
+                for r in await kino.search(qq, c):
+                    found.setdefault(r.title, r)
+    rels = [r for r in found.values() if not r.too_big_res and not r.is3d and r.size <= kino_engine.MAX_GB * 2**30]
+    rels.sort(key=lambda r: -r.score)
+    return rels
+
+
+@app.post("/kino/manage/add")
+async def kino_manage_add(request: Request):
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    form = await post_form(request)
+    if form is None:
+        return RedirectResponse("/kino/manage", status_code=303)
+    link = (form.get("link") or [""])[0].strip()
+    pick = (form.get("pick") or [""])[0]
+    try:
+        async with httpx.AsyncClient() as c:
+            if pick:
+                hit = _found.get(pick)
+                if not hit:
+                    raise kino.KinoError("результат пошуку застарів — пошукай ще раз")
+                r = hit[2]
+                src = await kino_engine.resolve(r.link, c) if not r.link.startswith("magnet:") else \
+                    {"torrent": None, "magnet": r.link, "release": r.title}
+                src["release"] = r.title
+            else:
+                found = kino_engine.find_link(link) or link
+                src = await kino_engine.resolve(found, c)
+        iid = await kino_engine.add(core.db, W.guild_id(), user["id"], src)
+    except (kino.KinoError, httpx.HTTPError) as e:
+        flash(request, f"❌ {e}")
+        return RedirectResponse("/kino/manage", status_code=303)
+    except (ValueError, KeyError, IndexError):
+        flash(request, "❌ Це не схоже на торент.")
+        return RedirectResponse("/kino/manage", status_code=303)
+    spawn(kino_engine.finish(core.db, iid))
+    return RedirectResponse(f"/kino/manage/{iid}", status_code=303)
+
+
+@app.get("/kino/manage/{iid:int}", response_class=HTMLResponse)
+async def kino_manage_item(request: Request, iid: int):
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    it = item(iid)
+    if not it:
+        return RedirectResponse("/kino/manage")
+    tok = csrf_token(request)
+    head = W.head(esc(it["title"]) + (f" ({it['year']})" if it["year"] else ""),
+                  f'<a href="/kino/manage">← керування</a> · {esc(it["release"] or "")}')
+    st = it["state"]
+    pct = int(100 * (it["pct"] or 0))
+    refresh = 0
+    if st == "meta":
+        body = '<section class="card"><p>⏳ Беру список файлів у торенті… (до 3 хвилин)</p></section>'
+        refresh = 3
+    elif st == "choosing":
+        pick = json.loads(it["pick"] or "[]")
+        seasons: dict = {}
+        for p in pick:
+            seasons.setdefault(p.get("season") or 0, []).append(p)
+        blocks = []
+        for s_no, eps in sorted(seasons.items()):
+            boxes = "".join(
+                f'<label class="k-ep"><input type="checkbox" name="ep" value="{p["index"]}" checked data-season="{s_no}">'
+                f'<span>{("E%02d" % p["episode"]) if p.get("episode") else esc(p["name"].rsplit("/", 1)[-1][:40])}</span>'
+                f'<small>{kino.gb(p["size"])}</small></label>' for p in eps)
+            name = f"Сезон {s_no}" if s_no else "Без сезону"
+            blocks.append(f'<fieldset class="k-season"><legend><label><input type="checkbox" class="k-all" '
+                          f'data-season="{s_no}" checked> {name} · {len(eps)} сер.</label></legend>'
+                          f'<div class="k-eps-pick">{boxes}</div></fieldset>')
+        body = (f'<section class="card"><h2>Які серії качати?</h2><form method="post" action="/kino/manage/{iid}/start">'
+                f'<input type="hidden" name="csrf" value="{esc(tok)}">{"".join(blocks)}'
+                f'<p><button type="submit">⬇️ Качати вибране</button> <span class="muted small" id="kpicksum"></span></p>'
+                f'</form></section>')
+    elif st in ("downloading", "processing"):
+        what = "Качається" if st == "downloading" else "Готую до перегляду"
+        extra = ""
+        if st == "downloading" and it["speed"]:
+            extra = f" · {it['speed'] / 2**20:.1f} МБ/с".replace(".", ",")
+            if 0 < (it["eta"] or 0) < 8640000:
+                extra += f" · ще {fmt_time(it['eta'])}"
+        body = (f'<section class="card"><p><b>{what}</b> — {pct}%{extra}</p><span class="bar"><i class="w{pct}"></i></span>'
+                f'<p class="muted small">Можна закрити сторінку — бот напише в Discord, коли буде готово.</p></section>')
+        refresh = 10
+    elif st == "ready":
+        body = f'<section class="card"><p>✅ Готово!</p><p><a class="btn" href="/kino/{iid}">▶ Дивитись</a></p></section>'
+    elif st == "error":
+        body = f'<section class="card"><p class="k-err">❌ {esc(it["error"] or "невідома помилка")}</p></section>'
+    else:
+        body = '<section class="card"><p>🗑️ Видалено.</p></section>'
+    if st != "removed":
+        body += (f'<form method="post" action="/kino/manage/{iid}/delete" class="k-del"><input type="hidden" name="csrf" '
+                 f'value="{esc(tok)}"><button type="submit" class="k-x">🗑️ Видалити{" й скасувати" if st != "ready" else ""}</button></form>')
+    return kpage(it["title"], head + take_flash(request) + body, user, refresh=refresh)
+
+
+@app.post("/kino/manage/{iid:int}/start")
+async def kino_manage_start(request: Request, iid: int):
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    form = await post_form(request)
+    it = item(iid)
+    if form is None or not it or it["state"] != "choosing":
+        return RedirectResponse(f"/kino/manage/{iid}", status_code=303)
+    try:
+        allowed = {p["index"] for p in json.loads(it["pick"] or "[]")}
+        chosen = [int(x) for x in form.get("ep", []) if int(x) in allowed]
+        if not chosen:
+            raise kino.KinoError("нічого не вибрано")
+        await kino_engine.start(core.db, iid, chosen)
+    except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+        flash(request, f"❌ {e}")
+    return RedirectResponse(f"/kino/manage/{iid}", status_code=303)
+
+
+@app.post("/kino/manage/{iid:int}/delete")
+async def kino_manage_delete(request: Request, iid: int):
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    form = await post_form(request)
+    it = item(iid)
+    if form is not None and it and it["guild_id"] == W.guild_id():
+        await kino_engine.remove(core.db, iid)
+        core.db.x("UPDATE kino_items SET channel_id=NULL WHERE id=? AND channel_id=-1", (iid,))
+        flash(request, f"🗑️ Видалено: {it['title']}")
+        core.log.info("kino: %s deleted item %s via site", user["id"], iid)
+    return RedirectResponse("/kino/manage", status_code=303)

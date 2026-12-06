@@ -17,6 +17,26 @@
     });
   }
 
+  // ── Керування: вибір серій, підтвердження видалення ───────────────────────
+  document.querySelectorAll('.k-all').forEach(function (all) {
+    var boxes = document.querySelectorAll('input[name="ep"][data-season="' + all.dataset.season + '"]');
+    all.addEventListener('change', function () { boxes.forEach(function (b) { b.checked = all.checked; }); count(); });
+    boxes.forEach(function (b) {
+      b.addEventListener('change', function () {
+        var on = 0; boxes.forEach(function (x) { if (x.checked) on++; });
+        all.checked = on === boxes.length; all.indeterminate = on > 0 && on < boxes.length; count();
+      });
+    });
+  });
+  function count() {
+    var el = document.getElementById('kpicksum');
+    if (el) el.textContent = 'вибрано серій: ' + document.querySelectorAll('input[name="ep"]:checked').length;
+  }
+  count();
+  document.querySelectorAll('form.k-del').forEach(function (f) {
+    f.addEventListener('submit', function (e) { if (!confirm('Видалити з кінозалу? Файли зітруться.')) e.preventDefault(); });
+  });
+
   // ── Очікування підтвердження входу ────────────────────────────────────────
   var kw = document.getElementById('kwait');
   if (kw) {

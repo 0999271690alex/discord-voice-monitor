@@ -31,6 +31,7 @@ import fun
 import cs
 import freegames
 import kino
+import kino_engine
 import pubg
 import statham
 import steam
@@ -374,6 +375,11 @@ class MonitorBot(commands.Bot):
         intents.voice_states = True
         intents.members = True      # Server Members Intent: імена й ролі тих, хто в голосових
         intents.presences = True    # Presence Intent: час онлайн для ролі «Траву бачив на фото»
+        intents.guild_messages = True   # посилання на торенти в кінозалі
+        intents.dm_messages = True      # …або в ЛС боту
+        # Message Content Intent (привілейований) — лише якщо ввімкнений на порталі розробника; без нього
+        # бот бачить текст тільки в ЛС і коли його згадали (@mon посилання)
+        intents.message_content = os.getenv("KINO_READ_CHAT") == "1"
         super().__init__(
             command_prefix=commands.when_mentioned,
             intents=intents,
@@ -4921,6 +4927,10 @@ for _col in ("kino_channel INTEGER", "kino_role INTEGER"):
         db.c.execute(f"ALTER TABLE settings ADD COLUMN {_col}")
     except sqlite3.OperationalError:
         pass
+try:
+    db.c.execute("ALTER TABLE kino_items ADD COLUMN pick TEXT")   # серіал із сайту/посилання: список серій на вибір
+except sqlite3.OperationalError:
+    pass
 
 KINO_CHANNEL_NAME = "🎬кінозал"
 KINO_ROLE_NAME = "🍿 Кіноклуб"
@@ -5527,6 +5537,86 @@ async def kino_login_button(inter: discord.Interaction):
         pass
 
 
+class LinkPick(discord.ui.View):
+    """Серіал, доданий посиланням: усі серії одразу або вибір на сайті."""
+
+    def __init__(self, iid: int, count: int):
+        super().__init__(timeout=3600)
+        self.iid = iid
+        go = discord.ui.Button(label=f"⬇️ Усі серії ({count})", style=discord.ButtonStyle.success)
+        go.callback = self.on_all
+        self.add_item(go)
+        if WEB_URL.startswith("https://") and os.getenv("KINO_SITE"):
+            self.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="🎯 Вибрати серії на сайті",
+                                            url=f"{WEB_URL}/kino/manage/{iid}"))
+
+    async def on_all(self, inter: discord.Interaction):
+        if not isinstance(inter.user, discord.Member) or not kino_allowed(inter.user):
+            return await inter.response.send_message("🔒 Лише для кіноклубу.", ephemeral=True)
+        it = kino_item(self.iid)
+        if not it or it["state"] != "choosing":
+            return await inter.response.edit_message(content="⌛ Уже не актуально (вибрали на сайті чи прибрано).",
+                                                     view=None)
+        await inter.response.edit_message(content=f"⏳ **{it['title']}** — ставлю всі серії…", view=None)
+        try:
+            pick = json.loads(it["pick"] or "[]")
+            size = await kino_engine.start(db, self.iid, [p["index"] for p in pick], announce=False)
+        except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+            return await inter.edit_original_response(content=f"❌ {e}")
+        await inter.edit_original_response(content=f"✅ Качаю всі серії: **{it['title']}** · {kino.gb(size)}")
+        await kino_post(inter.guild, self.iid)
+
+
+@bot.listen("on_message")
+async def kino_link_drop(msg: discord.Message):
+    """Посилання (magnet, Толока, .torrent) або .torrent-файл у кінозалі, у ЛС чи з @mon → качати."""
+    if msg.author.bot or not kino.configured():
+        return
+    if msg.guild is None:
+        g = next((x for x in bot.guilds if x.get_member(msg.author.id)), None)
+        member = g.get_member(msg.author.id) if g else None
+    else:
+        g = msg.guild
+        s = db.settings(g.id)
+        here = bool(s and s["kino_channel"] == msg.channel.id)
+        if not here and not (bot.user and bot.user in msg.mentions):
+            return
+        member = msg.author if isinstance(msg.author, discord.Member) else None
+    link = kino_engine.find_link(msg.content)
+    att = next((a for a in msg.attachments if a.filename.lower().endswith(".torrent")), None)
+    if not (link or att) or not g:
+        return
+    if not member or not kino_allowed(member):
+        r = kino_role(g)
+        return await msg.reply(f"🔒 Додавати фільми може лише {r.name if r else 'кіноклуб'}.", mention_author=False)
+    note = await msg.reply("⏳ Беру роздачу…", mention_author=False)
+    try:
+        async with httpx.AsyncClient() as c:
+            if att:
+                if att.size > 10_000_000:
+                    raise kino.KinoError("завеликий .torrent")
+                data = await att.read()
+                src = {"torrent": data, "magnet": None, "release": kino_engine.torrent_info(data)["name"]}
+            else:
+                src = await kino_engine.resolve(link, c)
+        iid = await kino_engine.add(db, g.id, member.id, src)
+        await note.edit(content=f"⏳ **{kino_item(iid)['title']}** — чекаю список файлів…")
+        res = await kino_engine.finish(db, iid, announce=False)
+    except (kino.KinoError, httpx.HTTPError) as e:
+        return await note.edit(content=f"❌ {e}")
+    except (ValueError, KeyError, IndexError):
+        return await note.edit(content="❌ Це не схоже на .torrent.")
+    it = kino_item(iid)
+    if res["state"] == "error":
+        await note.edit(content=f"❌ {res['error']}")
+    elif res["state"] == "choosing":
+        await note.edit(content=f"📺 **{it['title']}** — у роздачі {res['count']} серій. Качати все чи вибрати?",
+                        view=LinkPick(iid, res["count"]))
+    else:
+        await note.edit(content=f"✅ Поставив качатись: **{it['title']}** · {kino.gb(it['size'])}. Прогрес — у кінозалі.")
+        await kino_post(g, iid)
+
+
 @tasks.loop(seconds=15)
 async def kino_loop():
     """Прогрес завантажень, передача у воркер, готовність, роздача й прибирання оригіналів."""
@@ -5535,6 +5625,15 @@ async def kino_loop():
     # вибір релізу/серій кинули на півдорозі (вікно вибору живе годину) — прибрати, щоб можна було почати знову
     for it in db.q("SELECT id FROM kino_items WHERE state IN ('meta','choosing') AND ts<?", (now_ts() - 75 * 60,)):
         await kino_remove(it["id"], announce=False)
+    # почали з сайту — опублікувати картку в кінозалі
+    for it in db.q("SELECT id, guild_id FROM kino_items WHERE channel_id=-1"):
+        kino_set(it["id"], channel_id=None)
+        g = bot.get_guild(it["guild_id"])
+        if g:
+            try:
+                await kino_post(g, it["id"])
+            except discord.HTTPException as e:
+                log.warning("kino post %s: %s", it["id"], e)
     rows = db.q("SELECT * FROM kino_items WHERE state IN ('downloading','processing') OR seeding=1")
     if not rows:
         return

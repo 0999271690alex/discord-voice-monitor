@@ -1,0 +1,331 @@
+"""Кінозал без Discord: посилання → торент → qBittorrent → вибір серій → завантаження.
+
+Спільне для бота (посилання в чаті) і сайту (/kino/manage). Стан — у таблиці kino_items, тож що почав
+сайт, те далі веде kino_loop у боті (прогрес, перепакування, «готово», роздача).
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import ipaddress
+import json
+import re
+import socket
+import time
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import httpx
+
+import kino
+
+MAX_GB = 40                  # одна роздача не більша
+KEEP_DAYS = 7                # готовий фільм не видаляємо для місця раніше
+DAY = 86400
+
+RE_MAGNET = re.compile(r"magnet:\?[^\s<>\"'`]+", re.I)
+RE_TOLOKA = re.compile(r"https?://(?:www\.)?toloka\.to/(?:t(\d+)|viewtopic\.php\?(?:\S*?&)?t=(\d+))", re.I)
+RE_TORRENT_URL = re.compile(r"https?://[^\s<>\"'`]+\.torrent(?:\?[^\s<>\"'`]*)?", re.I)
+RE_BTIH = re.compile(r"xt=urn:btih:([0-9a-f]{40}|[a-z2-7]{32})", re.I)
+
+_qbit: kino.Qbit | None = None
+
+
+def qbit() -> kino.Qbit:
+    global _qbit
+    if _qbit is None:
+        _qbit = kino.Qbit()
+    return _qbit
+
+
+def now() -> int:
+    return int(time.time())
+
+
+# ─── Посилання ──────────────────────────────────────────────────────────────
+
+def find_link(text: str) -> str | None:
+    """Перше посилання, яке вміємо взяти: magnet, сторінка Толоки або пряме .torrent."""
+    for rx in (RE_MAGNET, RE_TOLOKA, RE_TORRENT_URL):
+        m = rx.search(text or "")
+        if m:
+            return m.group(0)
+    return None
+
+
+def _bdec(b: bytes, i: int):
+    c = b[i:i + 1]
+    if c == b"i":
+        j = b.index(b"e", i)
+        return int(b[i + 1:j]), j + 1
+    if c == b"l":
+        i += 1
+        out = []
+        while b[i:i + 1] != b"e":
+            v, i = _bdec(b, i)
+            out.append(v)
+        return out, i + 1
+    if c == b"d":
+        i += 1
+        d = {}
+        while b[i:i + 1] != b"e":
+            k, i = _bdec(b, i)
+            v, i = _bdec(b, i)
+            d[k] = v
+        return d, i + 1
+    j = b.index(b":", i)
+    n = int(b[i:j])
+    return b[j + 1:j + 1 + n], j + 1 + n
+
+
+def torrent_info(data: bytes) -> dict:
+    """{name, size, hash} з .torrent (hash — infohash v1, як у qBittorrent)."""
+    d, _ = _bdec(data, 0)
+    info = d[b"info"]
+    k = data.index(b"4:infod") + 6
+    _, end = _bdec(data, k)
+    name = (info.get(b"name.utf-8") or info.get(b"name") or b"").decode("utf-8", "replace")
+    if b"files" in info:
+        size = sum(f.get(b"length", 0) for f in info[b"files"])
+    else:
+        size = info.get(b"length", 0)
+    return {"name": name, "size": int(size), "hash": hashlib.sha1(data[k:end]).hexdigest()}
+
+
+def magnet_info(m: str) -> dict:
+    q = parse_qs(urlsplit(m).query)
+    h = RE_BTIH.search(m)
+    hx = ""
+    if h:
+        v = h.group(1)
+        hx = v.lower() if len(v) == 40 else base64.b32decode(v.upper()).hex()
+    try:
+        size = int((q.get("xl") or ["0"])[0])
+    except ValueError:
+        size = 0
+    return {"name": unquote((q.get("dn") or [""])[0]).replace("+", " "), "size": size, "hash": hx}
+
+
+def _public_host(host: str) -> bool:
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    for inf in infos:
+        a = ipaddress.ip_address(inf[4][0])
+        if a.is_private or a.is_loopback or a.is_link_local or a.is_reserved or a.is_multicast:
+            return False
+    return True
+
+
+async def resolve(link: str, client: httpx.AsyncClient) -> dict:
+    """Посилання → {"torrent": bytes|None, "magnet": str|None, "release": назва роздачі}."""
+    link = link.strip()
+    if link.lower().startswith("magnet:"):
+        return {"torrent": None, "magnet": link, "release": magnet_info(link)["name"] or "magnet"}
+    m = RE_TOLOKA.match(link)
+    if m:
+        t = int(m.group(1) or m.group(2))
+        for attempt in range(2):
+            try:
+                d = await kino.worker("POST", "/toloka", client, json={"t": t})
+                return {"torrent": base64.b64decode(d["torrent"]), "magnet": None, "release": d["title"]}
+            except kino.KinoError as e:
+                if str(e) != "login" or attempt:
+                    raise kino.KinoError("Толока: " + ("сесія злетіла — перезайди в Jackett" if str(e) == "login" else str(e)))
+                try:
+                    await kino.search("кіно", client)       # Jackett перелогіниться на Толоці
+                except Exception:  # noqa: BLE001
+                    pass
+    u = urlsplit(link)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise kino.KinoError("не розумію це посилання (треба magnet, сторінку Толоки або .torrent)")
+    if not await asyncio.to_thread(_public_host, u.hostname):
+        raise kino.KinoError("це посилання веде у локальну мережу — не беру")
+    r = await client.get(link, timeout=30, follow_redirects=False)
+    loc = r.headers.get("location", "")
+    if r.status_code in (301, 302, 303, 307, 308) and loc.startswith("magnet:"):
+        return {"torrent": None, "magnet": loc, "release": magnet_info(loc)["name"] or "magnet"}
+    if r.status_code != 200 or not r.content.startswith(b"d") or len(r.content) > 10_000_000:
+        raise kino.KinoError(f"за посиланням немає .torrent ({r.status_code})")
+    return {"torrent": r.content, "magnet": None, "release": torrent_info(r.content)["name"]}
+
+
+def guess_title(release: str) -> tuple[str, int | None]:
+    """«Менталіст (Сезон 4) / The Mentalist (Season 4) (2011-2012) WEB-DL» → («Менталіст», 2011)."""
+    y = re.search(r"(?<!\d)(19[3-9]\d|20[0-4]\d)(?!\d)", release)
+    t = re.split(r"\s+/\s+", release)[0]
+    t = re.split(r"[(\[]|(?<!\d)(?:19[3-9]\d|20[0-4]\d)(?!\d)|\bS\d{1,2}(?:E\d+)?\b|\bseason\b|\bсезон|"
+                 r"\b(?:480|576|720|1080|2160)p\b|\b(?:web|bdrip|hdrip|webrip|dvdrip|bluray|hdtv|remux)", t, flags=re.I)[0]
+    t = re.sub(r"[._]+", " ", t).strip(" -–—:")
+    return (t or release[:60]), (int(y.group(1)) if y else None)
+
+
+async def find_tmdb(release: str, client: httpx.AsyncClient) -> dict | None:
+    if not kino.TMDB_TOKEN:
+        return None
+    title, year = guess_title(release)
+    try:
+        res = await kino.tmdb_search(title, client)
+    except (kino.KinoError, httpx.HTTPError):
+        return None
+    def norm(s: str) -> str:
+        return re.sub(r"[^\w]+", " ", (s or "").lower()).strip()
+
+    want = norm(title)
+    # лише якщо назва справді схожа — інакше краще без постера, ніж з чужим
+    res = [r for r in res if want and len(want) >= 3 and any(
+        n and (want in n or n in want) for n in (norm(r.get("title", "")), norm(r.get("original", ""))))]
+    if year:
+        for r in res:
+            if r.get("year") and abs(r["year"] - year) <= 1:
+                return r
+    return res[0] if res else None
+
+
+# ─── Місце ──────────────────────────────────────────────────────────────────
+
+async def disk() -> dict:
+    async with httpx.AsyncClient() as c:
+        return await kino.worker("GET", "/disk", c)
+
+
+async def remove(db, iid: int) -> None:
+    rows = db.q("SELECT * FROM kino_items WHERE id=?", (iid,))
+    if not rows:
+        return
+    it = rows[0]
+    try:
+        if it["hash"]:
+            await qbit().delete(it["hash"], files=True)
+        async with httpx.AsyncClient() as c:
+            await kino.worker("POST", "/delete", c, json={"id": f"k{iid}"})
+    except (kino.KinoError, httpx.HTTPError):
+        pass
+    db.x("UPDATE kino_items SET state='removed', seeding=0 WHERE id=?", (iid,))
+
+
+async def make_room(db, gid: int, need: int) -> tuple[bool, list[int]]:
+    """Звільнити місце під need байт: найстаріші готові фільми, які давно ніхто не дивився."""
+    limit = int(kino.LIMIT_GB * 2**30)
+    d = await disk()
+    used = d["downloads"] + d["library"]
+    reserved = sum(r["size"] or 0 for r in db.q(
+        "SELECT size FROM kino_items WHERE guild_id=? AND state IN ('meta','choosing','downloading')", (gid,)))
+    removed: list[int] = []
+    if limit - used - reserved >= need:
+        return True, removed
+    for it in db.q("SELECT id FROM kino_items WHERE guild_id=? AND state='ready' AND ready_ts<?"
+                   " ORDER BY COALESCE(last_watch, ready_ts)", (gid, now() - KEEP_DAYS * DAY)):
+        await remove(db, it["id"])
+        removed.append(it["id"])
+        d = await disk()
+        if limit - d["downloads"] - d["library"] - reserved >= need:
+            return True, removed
+    return False, removed
+
+
+# ─── Додати → (вибір серій) → качати ────────────────────────────────────────
+
+def _err(db, iid: int, msg: str) -> None:
+    db.x("UPDATE kino_items SET state='error', error=? WHERE id=?", (msg[:300], iid))
+
+
+async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> int:
+    """Створити запис і віддати торент qBittorrent (на паузі). Список файлів дочекається finish()."""
+    info = torrent_info(src["torrent"]) if src.get("torrent") else magnet_info(src["magnet"])
+    release = src.get("release") or info["name"] or "роздача"
+    size = info["size"]
+    p = kino.parse_release(release)
+    if size > MAX_GB * 2**30:
+        raise kino.KinoError(f"роздача {kino.gb(size)} — забагато (максимум {MAX_GB} ГБ)")
+    if p["too_big_res"]:
+        raise kino.KinoError("це 4K/2K — беремо лише до 1080p")
+    if p["is3d"]:
+        raise kino.KinoError("це 3D-версія — шукай звичайну")
+    if info["hash"] and db.q("SELECT 1 FROM kino_items WHERE hash=? AND state NOT IN ('removed','error')",
+                             (info["hash"],)):
+        raise kino.KinoError("ця роздача вже є в кінозалі")
+    ok, _ = await make_room(db, gid, size)
+    if not ok:
+        raise kino.KinoError(f"немає місця (ліміт {kino.LIMIT_GB:.0f} ГБ) — видали щось у кінозалі")
+    if tmdb is None:
+        async with httpx.AsyncClient() as c:
+            tmdb = await find_tmdb(release, c)
+    title, year = guess_title(release)
+    if tmdb:
+        title, year = tmdb["title"], tmdb.get("year") or year
+    kind = "series" if (tmdb or {}).get("kind") == "series" or p["series"] else "movie"
+    iid = db.x("INSERT INTO kino_items(guild_id, title, year, kind, tmdb_id, poster, overview, release, size, added_by,"
+               " ts, state, hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               (gid, title, year, kind, (tmdb or {}).get("id"), (tmdb or {}).get("poster"), (tmdb or {}).get("overview"),
+                release, size, uid, now(), "meta", info["hash"] or None))
+    try:
+        await qbit().add(torrent=src.get("torrent"), url=src.get("magnet"), tag=f"k{iid}", paused=True)
+    except (kino.KinoError, httpx.HTTPError) as e:
+        _err(db, iid, str(e))
+        raise
+    return iid
+
+
+async def finish(db, iid: int, announce: bool = True) -> dict:
+    """Дочекатись списку файлів → фільм одразу качати, серіал — state=choosing і список серій у pick."""
+    tag = f"k{iid}"
+    try:
+        t = None
+        for _ in range(90):                          # magnet: до 3 хв на список файлів
+            t = await qbit().by_tag(tag)
+            if t and t.get("hash") and await qbit().metadata_ready(t["hash"]):
+                break
+            await asyncio.sleep(2)
+        else:
+            raise kino.KinoError("торент не дав списку файлів (немає сідів?)")
+        db.x("UPDATE kino_items SET hash=? WHERE id=?", (t["hash"], iid))
+        files = await qbit().files(t["hash"])
+        lay = kino.layout(files)
+        if not lay["videos"]:
+            raise kino.KinoError("у роздачі немає відео")
+        if any(kino.RE_4K.search(v["name"]) for v in lay["videos"]):
+            raise kino.KinoError("файли всередині — 4K/2K")
+    except (kino.KinoError, httpx.HTTPError) as e:
+        await remove(db, iid)
+        _err(db, iid, str(e))
+        return {"state": "error", "error": str(e)}
+    if lay["series"]:
+        pick = [{"index": v["index"], "name": v["name"], "size": v["size"], "season": v.get("season"),
+                 "episode": v.get("episode")} for v in lay["videos"]]
+        db.x("UPDATE kino_items SET state='choosing', kind='series', pick=? WHERE id=?",
+             (json.dumps(pick, ensure_ascii=False), iid))
+        return {"state": "choosing", "count": len(pick)}
+    vids = sorted(lay["videos"], key=lambda v: -v["size"])
+    chosen = [v["index"] for v in vids if v["size"] >= vids[0]["size"] * 0.35][:4]   # CD1/CD2
+    await start(db, iid, chosen, announce)
+    return {"state": "downloading"}
+
+
+async def start(db, iid: int, chosen: list[int], announce: bool = True) -> int:
+    """Качати вибрані відео (і субтитри поруч), решту пропустити. → розмір у байтах."""
+    it = db.q("SELECT * FROM kino_items WHERE id=?", (iid,))[0]
+    files = await qbit().files(it["hash"])
+    by_idx = {f.get("index", i): f for i, f in enumerate(files)}
+    vids = [by_idx[i] for i in chosen if i in by_idx and kino.is_video(by_idx[i]["name"])]
+    if not vids:
+        raise kino.KinoError("нічого не вибрано")
+    keep = {f.get("index", i) for i, f in enumerate(files) if f in vids}
+    dirs = {v["name"].rsplit("/", 1)[0] if "/" in v["name"] else "" for v in vids}
+    for i, f in enumerate(files):
+        if f["name"].lower().endswith(kino.SUB_EXT) and any(f["name"].startswith(d) for d in dirs):
+            keep.add(f.get("index", i))
+    skip = [f.get("index", i) for i, f in enumerate(files) if f.get("index", i) not in keep]
+    size = sum(f["size"] for i, f in enumerate(files) if f.get("index", i) in keep)
+    await qbit().set_prio(it["hash"], skip, 0)
+    await qbit().resume(it["hash"])
+    order = []
+    for v in vids:
+        s, e = kino.episode_of(v["name"])
+        order.append({"name": v["name"], "season": s, "episode": e})
+    order.sort(key=lambda v: (v["season"] or 0, v["episode"] or 0, v["name"]))
+    # channel_id=-1 — «бот, опублікуй у кінозалі» (коли почали з сайту, а не з Discord)
+    db.x("UPDATE kino_items SET state='downloading', size=?, files=?, pick=NULL"
+         + (", channel_id=-1" if announce else "") + " WHERE id=?", (size, json.dumps(order, ensure_ascii=False), iid))
+    return size

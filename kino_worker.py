@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+import base64
+import html
 import json
 import os
 import queue
@@ -21,6 +23,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.getenv("KINO_ROOT", "/srv/kino")
@@ -195,6 +198,31 @@ def du(path: str) -> int:
     return total
 
 
+JACKETT_TOLOKA = os.path.expanduser("~/.config/Jackett/Indexers/toloka.json")
+
+
+def toloka_fetch(t: int) -> dict:
+    """Сторінка роздачі на Толоці → назва й .torrent (через сесію, яку тримає Jackett для акаунта кіноклубу)."""
+    if not 0 < t < 10**8:
+        raise ValueError("неправильний номер роздачі")
+    cfg = {x["id"]: x for x in json.load(open(JACKETT_TOLOKA, encoding="utf-8"))}
+    head = {"Cookie": cfg["cookieheader"]["value"], "User-Agent": "Mozilla/5.0 (kino)"}
+    req = urllib.request.Request(f"https://toloka.to/t{t}", headers=head)
+    page = urllib.request.urlopen(req, timeout=25).read(3_000_000).decode("utf-8", "replace")
+    if "logout" not in page:
+        raise RuntimeError("login")                     # бот попросить Jackett перелогінитись і спробує ще
+    m = re.search(r'class="maintitle"[^>]*>([^<]+)<', page)
+    dl = re.search(r"download\.php\?id=(\d+)", page)
+    if not m or not dl:
+        raise RuntimeError("на сторінці немає торента (тема без роздачі?)")
+    title = html.unescape(m.group(1)).strip()
+    req = urllib.request.Request(f"https://toloka.to/download.php?id={dl.group(1)}", headers=head)
+    data = urllib.request.urlopen(req, timeout=25).read(10_000_000)
+    if not data.startswith(b"d"):
+        raise RuntimeError("Толока не віддала .torrent (ліміт завантажень чи рейтинг?)")
+    return {"title": title, "torrent": base64.b64encode(data).decode()}
+
+
 class H(BaseHTTPRequestHandler):
     def reply(self, code: int, data) -> None:
         body = json.dumps(data, ensure_ascii=False).encode()
@@ -252,6 +280,8 @@ class H(BaseHTTPRequestHandler):
                 self.reply(200, jobs[item_id])
             elif self.path == "/probe":
                 self.reply(200, probe(safe_join(DOWNLOADS, str(d.get("file")))))
+            elif self.path == "/toloka":
+                self.reply(200, toloka_fetch(int(d.get("t") or 0)))
             elif self.path == "/delete":
                 item_id = safe_id(str(d.get("id")))
                 shutil.rmtree(os.path.join(LIBRARY, item_id), ignore_errors=True)
@@ -259,7 +289,7 @@ class H(BaseHTTPRequestHandler):
                 self.reply(200, {"ok": True})
             else:
                 self.reply(404, {"error": "not found"})
-        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired, KeyError) as e:
             self.reply(400, {"error": str(e)[:500]})
 
     def log_message(self, fmt, *args):
