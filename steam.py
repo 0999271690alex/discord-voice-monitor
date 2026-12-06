@@ -145,6 +145,51 @@ async def global_pct(appid: int, client: httpx.AsyncClient) -> dict[str, float]:
     return out
 
 
+class RateLimited(Exception):
+    pass
+
+
+# Мітки магазину Steam (categories), що стосуються гри разом
+CAT_MULTI, CAT_COOP, CAT_ONLINE_COOP, CAT_ONLINE_PVP, CAT_PVP, CAT_MMO, CAT_REMOTE = 1, 9, 38, 36, 49, 20, 44
+CAT_LAN_COOP, CAT_LAN_PVP, CAT_SPLIT, CAT_SPLIT_PVP, CAT_SPLIT_COOP, CAT_CROSS = 48, 47, 24, 37, 39, 27
+
+
+async def categories(appid: int, client: httpx.AsyncClient) -> list[int] | None:
+    """Мітки гри з магазину Steam (без ключа). None — гри немає в магазині (знята з продажу, інструмент тощо).
+    Магазин пускає ~200 запитів за 5 хв; на 429 — RateLimited."""
+    r = await client.get("https://store.steampowered.com/api/appdetails",
+                         params={"appids": appid, "filters": "categories"}, timeout=20)
+    if r.status_code in (429, 403):
+        raise RateLimited()
+    r.raise_for_status()
+    d = (r.json() or {}).get(str(appid)) or {}
+    if not d.get("success"):
+        return None
+    data = d.get("data")
+    if not isinstance(data, dict):   # гра без міток: Steam повертає порожній список замість об'єкта
+        return []
+    return [int(c["id"]) for c in data.get("categories") or [] if "id" in c]
+
+
+def together_kind(cats: list[int]) -> str | None:
+    """'coop' | 'pvp' | 'multi' | None (одиночна): як можна грати компанією по мережі."""
+    s = set(cats)
+    if s & {CAT_ONLINE_COOP, CAT_MMO}:
+        return "coop"
+    if CAT_ONLINE_PVP in s:
+        return "pvp"
+    local_only = s & {CAT_SPLIT, CAT_SPLIT_PVP, CAT_SPLIT_COOP} and not s & {CAT_CROSS, CAT_LAN_COOP, CAT_LAN_PVP}
+    if s & {CAT_MULTI, CAT_COOP, CAT_PVP} and not local_only:
+        return "coop" if CAT_COOP in s and CAT_PVP not in s else ("pvp" if CAT_PVP in s and CAT_COOP not in s else "multi")
+    return None
+
+
+def remote_together(cats: list[int]) -> bool:
+    """Remote Play Together, і гра справді на кількох (а не одиночна з випадковою міткою)."""
+    s = set(cats)
+    return CAT_REMOTE in s and bool(s & {CAT_MULTI, CAT_COOP, CAT_PVP, CAT_SPLIT, CAT_SPLIT_COOP, CAT_SPLIT_PVP})
+
+
 def capsule(appid: int) -> str | None:
     """Маленька обкладинка гри зі Steam CDN (лише для справжніх appid)."""
     return f"https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/capsule_184x69.jpg" if 0 < appid < 1 << 31 else None

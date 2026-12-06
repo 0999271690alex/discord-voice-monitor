@@ -230,6 +230,7 @@ CREATE TABLE IF NOT EXISTS steam_ach(steam_id TEXT, appid INTEGER, name TEXT, do
 CREATE TABLE IF NOT EXISTS steam_ach_got(steam_id TEXT, appid INTEGER, api TEXT, unlock INTEGER,
     PRIMARY KEY(steam_id, appid, api));
 CREATE TABLE IF NOT EXISTS steam_app(appid INTEGER PRIMARY KEY, total INTEGER, avg REAL, ts INTEGER);
+CREATE TABLE IF NOT EXISTS steam_cats(appid INTEGER PRIMARY KEY, cats TEXT, ts INTEGER);
 CREATE TABLE IF NOT EXISTS steam_ach_pct(appid INTEGER, api TEXT, pct REAL, PRIMARY KEY(appid, api));
 CREATE TABLE IF NOT EXISTS levels(guild_id INTEGER, user_id INTEGER, level INTEGER, PRIMARY KEY(guild_id, user_id));
 """)
@@ -423,6 +424,7 @@ class MonitorBot(commands.Bot):
         pubg_poll.start()
         cs_poll.start()
         steam_ach_poll.start()
+        steam_cats_poll.start()
         birthday_loop.start()
 
 
@@ -3395,6 +3397,192 @@ async def steam_top(inter: discord.Interaction, period: int = 7):
     await inter.response.send_message(embed=e, ephemeral=True, **site(f"/games?p={period}", "🎮 Ігри на сайті"))
 
 
+# ─── Що зіграти разом ───────────────────────────────────────────────────────
+
+CATS_BATCH = 70            # ігор за прохід (раз на 5 хв): магазин Steam пускає ~200 запитів за 5 хв
+CATS_STALE = 30 * DAY      # мітки гри перевіряємо раз на місяць
+WP_KINDS = {"coop": "🤝 Кооператив онлайн", "pvp": "⚔️ Онлайн PvP", "multi": "🎮 Мультиплеєр"}
+WP_SHOW = 7
+
+
+async def fetch_cats(appids: list[int], client: httpx.AsyncClient, pause: float = 1.2) -> int:
+    """Довантажити мітки магазину для ігор; → скільки вдалося (зупиняється, коли Steam каже «зачекай»)."""
+    done = 0
+    for appid in appids:
+        try:
+            cats = await steam.categories(appid, client)
+        except steam.RateLimited:
+            log.info("steam store rate limit, %d done", done)
+            break
+        except (httpx.HTTPError, ValueError) as e:
+            log.warning("steam categories failed for %s: %s", appid, e)
+            break
+        db.x("INSERT OR REPLACE INTO steam_cats(appid, cats, ts) VALUES(?, ?, ?)",
+             (appid, None if cats is None else ",".join(map(str, cats)), now_ts()))
+        done += 1
+        await asyncio.sleep(pause)
+    return done
+
+
+@tasks.loop(minutes=5)
+async def steam_cats_poll():
+    """Мітки «кооп / PvP / мультиплеєр» для ігор з бібліотек — потроху, найпопулярніші спершу."""
+    todo = [r["appid"] for r in db.q(
+        "SELECT l.appid FROM steam_library l LEFT JOIN steam_cats c ON c.appid=l.appid"
+        " WHERE c.appid IS NULL OR c.ts < ? GROUP BY l.appid"
+        " ORDER BY MAX(c.appid IS NOT NULL), SUM(l.forever) DESC LIMIT ?", (now_ts() - CATS_STALE, CATS_BATCH))]
+    if todo:
+        async with httpx.AsyncClient(headers={"Accept-Language": "en"}) as client:
+            await fetch_cats(todo, client)
+
+
+@steam_cats_poll.before_loop
+async def _cats_wait():
+    await bot.wait_until_ready()
+
+
+def game_kinds(appids) -> dict[int, str | None]:
+    """appid → 'coop' / 'pvp' / 'multi' / None (одиночна або немає в магазині); невідомі ще — відсутні в словнику."""
+    ids = list(appids)
+    out: dict[int, str | None] = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        for r in db.q(f"SELECT appid, cats FROM steam_cats WHERE appid IN ({','.join('?' * len(part))})", part):
+            out[r["appid"]] = steam.together_kind([int(c) for c in r["cats"].split(",") if c]) if r["cats"] else None
+    return out
+
+
+def remote_play(appids) -> set[int]:
+    ids = list(appids)
+    if not ids:
+        return set()
+    return {r["appid"] for r in db.q(f"SELECT appid, cats FROM steam_cats WHERE appid IN ({','.join('?' * len(ids))})", ids)
+            if r["cats"] and steam.remote_together([int(c) for c in r["cats"].split(",")])}
+
+
+def last_together(gid: int, uids: list[int], appids) -> dict[int, int]:
+    """appid → коли востаннє хоча б двоє з компанії грали в неї одночасно (≥10 хв; бот бачить лише Steam)."""
+    ids = list(appids)
+    if not ids or len(uids) < 2:
+        return {}
+    rows = db.q(f"SELECT user_id, appid, start, COALESCE(end, ?) AS end FROM games WHERE guild_id=?"
+                f" AND user_id IN ({','.join('?' * len(uids))}) AND appid IN ({','.join('?' * len(ids))})",
+                (now_ts(), gid, *uids, *ids))
+    by: dict[int, list] = {}
+    for r in rows:
+        by.setdefault(r["appid"], []).append(r)
+    out: dict[int, int] = {}
+    for appid, rs in by.items():
+        for i, x in enumerate(rs):
+            for y in rs[i + 1:]:
+                if x["user_id"] != y["user_id"]:
+                    a, b = max(x["start"], y["start"]), min(x["end"], y["end"])
+                    if b - a >= 600:
+                        out[appid] = max(out.get(appid, 0), b)
+    return out
+
+
+@bot.tree.command(name="whatplay", description="Що зіграти разом: спільні кооп- і PvP-ігри зі Steam-бібліотек компанії")
+@app_commands.describe(user1="З ким (без нікого — усі, хто з тобою у войсі)", user2="І ще хтось", user3="І ще", user4="І ще")
+@app_commands.guild_only()
+@access_check()
+async def whatplay_cmd(inter: discord.Interaction, user1: discord.Member | None = None, user2: discord.Member | None = None,
+                       user3: discord.Member | None = None, user4: discord.Member | None = None):
+    esc_ = discord.utils.escape_markdown
+    picked = [u for u in (user1, user2, user3, user4) if u and not u.bot]
+    if picked:
+        people = [inter.user] + [u for u in picked if u.id != inter.user.id]
+    else:
+        vs = getattr(inter.user, "voice", None)
+        people = [m for m in vs.channel.members if not m.bot] if vs and vs.channel else [inter.user]
+    people = list({m.id: m for m in people}.values())
+    if len(people) < 2:
+        return await inter.response.send_message(
+            "З ким граємо? `/whatplay @друг @ще` — або зайди у войс до компанії й напиши просто `/whatplay`.", ephemeral=True)
+    if not steam.KEY:
+        return await inter.response.send_message(NO_KEY, ephemeral=True)
+    libs = {m.id: {r["appid"]: r for r in steam_library_of(inter.guild_id, m.id)} for m in people}
+    no_lib = [m for m in people if not libs[m.id]]
+    have = [m for m in people if libs[m.id]]
+    if len(have) < 2:
+        return await inter.response.send_message(
+            "Потрібно хоча б двоє з відкритою бібліотекою Steam. Без неї: "
+            + ", ".join(m.mention for m in no_lib) + " — `/steam link посилання`, а в Steam → Приватність → "
+            "«Інформація про ігри: Відкрита».", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await inter.response.defer()
+    owners: dict[int, set[int]] = {}
+    for m in have:
+        for appid in libs[m.id]:
+            owners.setdefault(appid, set()).add(m.id)
+    ids = {m.id for m in have}
+    shared = [a for a, o in owners.items() if o == ids]
+    almost = [a for a, o in owners.items() if len(ids) >= 3 and len(o) == len(ids) - 1]
+    kinds = game_kinds(owners)
+    missing = sorted((a for a in shared + almost if a not in kinds),
+                     key=lambda a: -sum(libs[u][a]["forever"] for u in owners[a]))
+    if missing:   # довантажити найважливіше одразу, решту — фоном
+        async with httpx.AsyncClient(headers={"Accept-Language": "en"}) as client:
+            await fetch_cats(missing[:40], client, pause=0.2)
+        kinds = game_kinds(owners)
+
+    def hours(a: int) -> int:
+        return sum(libs[u][a]["forever"] for u in owners[a])
+
+    def recent(a: int) -> int:
+        return sum(libs[u][a]["two_weeks"] for u in owners[a])
+
+    def name(a: int) -> str:
+        return esc_(next(libs[u][a]["name"] for u in owners[a]).strip())
+
+    def ok(a: int) -> bool:
+        return bool(kinds.get(a)) and not is_farm(a)
+
+    last = last_together(inter.guild_id, list(ids), [a for a in shared + almost if ok(a)])
+
+    def line(a: int) -> str:
+        tail = f" · {fmt_hours(hours(a))} на всіх" if hours(a) >= 60 else " · ще ніхто не грав"
+        if a in last:
+            tail += f" · разом <t:{last[a]}:R>"
+        elif recent(a):
+            tail += " · 🔥 грали за 2 тижні"
+        elif hours(a) >= 600:
+            tail += " · 💤 давно не запускали"
+        return f"**{name(a)}**{tail}"
+
+    names = ", ".join(m.display_name for m in have)
+    e = discord.Embed(color=0x1B2838, title=f"🎲 Що зіграти разом — {esc_(names)}"[:256])
+    good = sorted((a for a in shared if ok(a)), key=lambda a: (-recent(a), -hours(a)))
+    for kind, title in WP_KINDS.items():
+        rows = [a for a in good if kinds[a] == kind]
+        if rows:
+            more = f"\n-# і ще {len(rows) - WP_SHOW}" if len(rows) > WP_SHOW else ""
+            e.add_field(name=f"{title} · {len(rows)}", inline=False,
+                        value=("\n".join(line(a) for a in rows[:WP_SHOW]) + more)[:1024])
+    near = sorted((a for a in almost if ok(a)), key=lambda a: (-recent(a), -hours(a)))[:4]
+    if near:
+        e.add_field(name="🛒 Майже: бракує одного", inline=False, value="\n".join(
+            f"**{name(a)}** — нема в <@{(ids - owners[a]).pop()}>" for a in near))
+    rp = remote_play(a for a, o in owners.items() if o != ids)
+    rp_list = sorted(rp - set(near), key=lambda a: -hours(a))[:3]
+    if rp_list:
+        e.add_field(name="🛋️ Remote Play Together (досить, щоб гра була в одного)", inline=False, value="\n".join(
+            f"**{name(a)}** — є в " + ", ".join(f"<@{u}>" for u in owners[a]) for a in rp_list))
+    if not e.fields:
+        e.description = ("Спільних ігор для компанії не знайшлось 😢" if not missing else
+                         "Ще з'ясовую, які зі спільних ігор мультиплеєрні — спробуй за кілька хвилин.")
+    else:
+        e.description = f"Спільних ігор: **{len(shared)}**, із них для компанії — **{len(good)}**."
+    unknown = sum(1 for a in shared if a not in kinds)
+    foot = []
+    if unknown:
+        foot.append(f"ще уточнюю мітки для {plural(unknown, 'гри', 'ігор', 'ігор')} — зазирни пізніше")
+    if no_lib:
+        foot.append("без бібліотеки Steam: " + ", ".join(m.display_name for m in no_lib))
+    foot.append("Steam не каже, на скільки гравців гра — перевір, чи влізете всі")
+    e.set_footer(text=" · ".join(foot)[:2048])
+    await inter.followup.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
 # ─── World of Tanks ─────────────────────────────────────────────────────────
 
 WOT_FIELDS = ("battles", "wins", "damage", "frags", "survived", "xp", "spotted")
@@ -4473,6 +4661,7 @@ HELP_FUN = (
     "`/wrapped [@людина]` — твій підсумок місяця / року у слайдах\n"
     "`/music top` · `/music dj` — що найчастіше грало і хто ставить найбільше\n"
     "`/steam link` — прив'язати Steam (можна кілька, адмін — і за інших); `/steam games` · `/steam top` — у що грають\n"
+    "`/whatplay [@люди]` — що зіграти разом: спільні кооп- і PvP-ігри (без людей — усі з твого войсу)\n"
     "`/wot link нік` — прив'язати World of Tanks; `/wot stats` · `/wot top` — бої, вінрейт, шкода, улюблені танки\n"
     "`/pubg link нік` — прив'язати PUBG; `/pubg stats` · `/pubg top` — матчі, перемоги, K/D, рейтинг сезону\n"
     "`/cs stats` · `/cs top` — CS2 зі Steam (K/D, HS, матчі) і FACEIT (ELO, рівень) — береться з прив'язаного Steam\n"
