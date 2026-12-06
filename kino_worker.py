@@ -127,9 +127,13 @@ def convert(item_id: str, rels: list[str]) -> None:
         cmd = ["ffmpeg", "-y", "-i", src, "-map", "0:v:0"]
         for a in audio:
             cmd += ["-map", f"0:{a['index']}"]
-        cmd += ["-c:v", "copy"]
-        if info["vcodec"] == "hevc":
-            cmd += ["-tag:v", "hvc1"]
+        if info["vcodec"] in ("h264", "hevc"):
+            cmd += ["-c:v", "copy"]
+            if info["vcodec"] == "hevc":
+                cmd += ["-tag:v", "hvc1"]
+        else:                                    # XviD/DivX/MPEG-2…: браузер не грає — перестискаємо у H.264
+            cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                    "-force_key_frames", "expr:gte(t,n_forced*6)"]
         if audio:
             cmd += ["-c:a", "aac", "-ac", "2", "-b:a", "160k"]
         default_a = next((i for i, a in enumerate(audio) if a["lang"] in ("ukr", "uk")), 0)

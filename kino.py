@@ -112,6 +112,8 @@ def score(r: Release, want_year: int | None = None) -> float:
         s -= 30
     if r.hdr:
         s -= 15
+    if re.search(r"xvid|divx|\bavi\b|dvdrip|webdlrip|\bsatrip|\btvrip", r.title, re.I):
+        s -= 20                               # старі кодеки (XviD): браузер не грає, сайт мусить перестискати
     if r.seeders == 0:
         s -= 50
     return s
