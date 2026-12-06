@@ -4937,7 +4937,7 @@ KINO_ROLE_NAME = "🍿 Кіноклуб"
 KINO_COLOR = 0xC6EF5F
 KINO_SEED_DAYS = 14          # роздаємо оригінал до рейтингу 1.0 або стільки днів, потім лишається тільки версія для сайту
 KINO_KEEP_DAYS = 7           # готовий фільм не видаляємо для місця раніше, ніж через тиждень
-KINO_MAX_GB = 40             # одна роздача не більша
+KINO_MAX_GB = kino_engine.MAX_GB   # одна роздача не більша (env KINO_MAX_GB)
 KINO_ACTIVE = ("meta", "choosing", "downloading", "processing")
 kino_qbit: kino.Qbit | None = None
 

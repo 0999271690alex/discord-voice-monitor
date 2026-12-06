@@ -30,7 +30,11 @@
   });
   function count() {
     var el = document.getElementById('kpicksum');
-    if (el) el.textContent = 'вибрано серій: ' + document.querySelectorAll('input[name="ep"]:checked').length;
+    if (!el) return;
+    var n = 0, b = 0;
+    document.querySelectorAll('input[name="ep"]:checked').forEach(function (x) { n++; b += +x.dataset.size || 0; });
+    var gb = b / 1073741824;
+    el.textContent = 'вибрано серій: ' + n + ' · ' + gb.toFixed(1).replace('.', ',') + ' ГБ';
   }
   count();
   document.querySelectorAll('form.k-del').forEach(function (f) {

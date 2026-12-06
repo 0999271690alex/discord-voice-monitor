@@ -719,10 +719,16 @@ async def kino_manage(request: Request, q: str = ""):
 <input type="hidden" name="csrf" value="{esc(tok)}">
 <input class="k-in" name="link" required placeholder="toloka.to/t123456, magnet:?… або посилання на .torrent" aria-label="Посилання">
 <button type="submit">Качати</button></form>
-<p class="muted small">Серіал — після цього можна вибрати сезони й серії. 4K, 3D і роздачі понад {kino_engine.MAX_GB} ГБ не беремо.</p></section>""")
+<p class="muted small">Серіал — після цього вибираєш сезони й серії (за раз до {kino_engine.MAX_GB:.0f} ГБ). 4K і 3D не беремо.</p></section>""")
 
-    q = q.strip()[:100]
+    q = q.strip()[:500]
     res_html = ""
+    pasted = kino_engine.find_link(q) if q else None
+    if pasted:                                   # вставили посилання в пошук — підставити у форму вище
+        parts[1] = '<div class="k-note">Це посилання, а не назва — я вставив його в поле «Посилання». Тисни «Качати».</div>'
+        parts[2] = parts[2].replace('name="link" required', f'name="link" required value="{esc(pasted)}"')
+        q = ""
+    q = q[:100]
     if q:
         try:
             rels = await search_releases(q)
@@ -745,7 +751,7 @@ async def kino_manage(request: Request, q: str = ""):
         elif not res_html:
             res_html = '<p class="muted">На Толоці нічого підходящого. Спробуй англійську назву.</p>'
     parts.append(f"""<section class="card"><h2>Пошук на Толоці</h2>
-<form method="get" action="/kino/manage" class="k-form"><input class="k-in" name="q" value="{esc(q)}" placeholder="Назва фільму чи серіалу" aria-label="Назва">
+<form method="get" action="/kino/manage" class="k-form"><input class="k-in" name="q" value="{esc(q)}" placeholder="Назва фільму чи серіалу (або посилання)" aria-label="Назва">
 <button type="submit">Шукати</button></form>
 {('<p class="muted small">⭐ — найкраще для браузера: 1080p, H.264, з українською.</p>' if q else "")}{res_html}</section>""")
 
@@ -799,7 +805,8 @@ async def search_releases(q: str) -> list:
             for qq in kino.variants(q)[1:3]:
                 for r in await kino.search(qq, c):
                     found.setdefault(r.title, r)
-    rels = [r for r in found.values() if not r.too_big_res and not r.is3d and r.size <= kino_engine.MAX_GB * 2**30]
+    rels = [r for r in found.values() if not r.too_big_res and not r.is3d
+            and (r.size <= kino_engine.MAX_GB * 2**30 or r.series)]      # великі серіали — вибір серій потім
     rels.sort(key=lambda r: -r.score)
     return rels
 
@@ -857,18 +864,19 @@ async def kino_manage_item(request: Request, iid: int):
         refresh = 3
     elif st == "choosing":
         pick = json.loads(it["pick"] or "[]")
+        on = " checked" if sum(p["size"] for p in pick) <= kino_engine.MAX_GB * 2**30 else ""   # велика збірка — нічого не вибрано
         seasons: dict = {}
         for p in pick:
             seasons.setdefault(p.get("season") or 0, []).append(p)
         blocks = []
         for s_no, eps in sorted(seasons.items()):
             boxes = "".join(
-                f'<label class="k-ep"><input type="checkbox" name="ep" value="{p["index"]}" checked data-season="{s_no}">'
+                f'<label class="k-ep"><input type="checkbox" name="ep" value="{p["index"]}"{on} data-season="{s_no}" data-size="{p["size"]}">'
                 f'<span>{("E%02d" % p["episode"]) if p.get("episode") else esc(p["name"].rsplit("/", 1)[-1][:40])}</span>'
                 f'<small>{kino.gb(p["size"])}</small></label>' for p in eps)
             name = f"Сезон {s_no}" if s_no else "Без сезону"
             blocks.append(f'<fieldset class="k-season"><legend><label><input type="checkbox" class="k-all" '
-                          f'data-season="{s_no}" checked> {name} · {len(eps)} сер.</label></legend>'
+                          f'data-season="{s_no}"{on}> {name} · {len(eps)} сер. · {kino.gb(sum(p["size"] for p in eps))}</label></legend>'
                           f'<div class="k-eps-pick">{boxes}</div></fieldset>')
         body = (f'<section class="card"><h2>Які серії качати?</h2><form method="post" action="/kino/manage/{iid}/start">'
                 f'<input type="hidden" name="csrf" value="{esc(tok)}">{"".join(blocks)}'
