@@ -201,8 +201,9 @@ async def kino_catalog(request: Request):
                      "WHERE w.uid=? AND k.state='ready' AND w.pos>60 AND w.pos<w.dur*0.93 ORDER BY w.ts DESC LIMIT 6",
                      (uid,))
     by_id = {r["id"]: r for r in ready}
+    tok = csrf_token(request)
 
-    parts = [W.head("🎬 Кінозал", "Фільми й серіали кіноклубу. Додати — кнопкою праворуч або посиланням у каналі кінозалу.",
+    parts = [take_flash(request), W.head("🎬 Кінозал", "Фільми й серіали кіноклубу. Додати — кнопкою праворуч або посиланням у каналі кінозалу.",
                     '<div class="k-headr"><input id="kq" class="k-search" type="search" placeholder="Пошук у кінозалі…" '
                     'aria-label="Пошук у кінозалі"><a class="btn" href="/kino/manage">➕ Додати / керувати</a></div>')]
     if not via_tailnet(request):
@@ -250,9 +251,10 @@ async def kino_catalog(request: Request):
             n_seen = seen.get(it["id"], 0)
             eye = f'<span class="k-seen">👁 {n_seen}</span>' if n_seen else ""
             name = it["title"] + (f" ({it['year']})" if it["year"] else "")
-            cards.append(f'<a class="k-film" href="/kino/{it["id"]}" data-name="{esc(name.lower())}">'
+            cards.append(f'<div class="k-cell" data-name="{esc(name.lower())}"><a class="k-film" href="/kino/{it["id"]}">'
                          f'<span class="k-pwrap">{poster_html(it)}{eye}</span>'
-                         f'<span class="k-name">{esc(name)}</span><span class="k-tags">{"".join(tags)}</span></a>')
+                         f'<span class="k-name">{esc(name)}</span><span class="k-tags">{"".join(tags)}</span></a>'
+                         f'{del_form(it, tok, "/kino", "k-x k-xmini", "🗑️")}</div>')
         parts.append(f'<section><div class="k-grid" id="kgrid">{"".join(cards)}</div>'
                      '<p class="muted" id="knone" hidden>Нічого не знайшлося.</p></section>')
     elif not busy:
@@ -375,7 +377,8 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 <h1 class="k-h1">{esc(name)}</h1>
 <p class="muted small">{" · ".join(sub)}</p>
 {f'<p class="small">{esc(it["overview"])}</p>' if it["overview"] else ""}
-<p class="muted small">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p></div>
+<p class="muted small">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>
+{del_form(it, csrf_token(request), "/kino", "k-x", "🗑️ Видалити з кінозалу")}</div>
 <section class="card"><h2>Хто дивився</h2>{who}</section>
 {eps}
 </aside>"""
@@ -939,4 +942,14 @@ async def kino_manage_delete(request: Request, iid: int):
         core.db.x("UPDATE kino_items SET channel_id=NULL WHERE id=? AND channel_id=-1", (iid,))
         flash(request, f"🗑️ Видалено: {it['title']}")
         core.log.info("kino: %s deleted item %s via site", user["id"], iid)
-    return RedirectResponse("/kino/manage", status_code=303)
+    back = (form or {}).get("back", [""])
+    back = back[0] if isinstance(back, list) and back else ""
+    return RedirectResponse("/kino" if back == "/kino" else "/kino/manage", status_code=303)
+
+
+def del_form(it, tok: str, back: str, cls: str, label: str) -> str:
+    """Кнопка «видалити» (POST з CSRF; підтвердження питає kino.js)."""
+    aria = f' aria-label="Видалити {esc(it["title"])}" title="Видалити"' if label == "🗑️" else ""
+    return (f'<form method="post" action="/kino/manage/{it["id"]}/delete" class="k-del">'
+            f'<input type="hidden" name="csrf" value="{esc(tok)}"><input type="hidden" name="back" value="{esc(back)}">'
+            f'<button type="submit" class="{cls}"{aria}>{label}</button></form>')

@@ -352,3 +352,20 @@ figure > figcaption h2 { margin: 0 0 12px; }
 .mates li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
 .mates li .num { margin-left: auto; color: var(--text-3); }
 .places li + li, .mates li + li { margin-top: 0; }
+
+/* ── меню: головні пункти + «Ще ▾» ── */
+.nav { overflow: visible; flex-wrap: wrap; align-items: center; }
+.nav .more { position: relative; }
+.nav .more summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; min-height: 40px;
+  padding: 0 12px; border-radius: 10px; font-weight: 600; font-size: 14px; color: var(--text-2); white-space: nowrap; }
+.nav .more summary::-webkit-details-marker { display: none; }
+.nav .more summary:hover, .nav .more[open] summary { background: var(--surface-2); color: var(--text); }
+.nav .more summary.on { background: var(--accent); color: var(--accent-ink); }
+.nav .more-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; min-width: 190px; display: grid;
+  gap: 2px; padding: 6px; background: var(--surface, var(--bg)); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
+.nav .more-menu a { min-height: 40px; }
+@media (max-width: 720px) {
+  .nav .more summary { min-height: 44px; }
+  .nav .more-menu { right: auto; left: 0; }
+}

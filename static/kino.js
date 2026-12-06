@@ -7,7 +7,7 @@
   if (q) {
     q.addEventListener('input', function () {
       var v = q.value.trim().toLowerCase(), any = false;
-      document.querySelectorAll('#kgrid .k-film').forEach(function (a) {
+      document.querySelectorAll('#kgrid .k-cell').forEach(function (a) {
         var ok = !v || a.dataset.name.indexOf(v) >= 0;
         a.hidden = !ok;
         if (ok) any = true;

@@ -84,7 +84,8 @@ def _load_static() -> dict[str, tuple[bytes, str, str]]:
     out = {}
     for name, ctype in (("app.css", "text/css"), ("app2.css", "text/css"), ("app.js", "text/javascript"),
                         ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
-                        ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript")):
+                        ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript"),
+                        ("nav.js", "text/javascript")):
         with open(os.path.join(STATIC, name), "rb") as f:
             data = f.read()
         if name in ("app.css", "app2.css"):
@@ -264,8 +265,10 @@ esc = html.escape
 CUR = ' aria-current="page"'
 NUM = ' class="num"'
 
-NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/graph", "Хто з ким"), ("/games", "Ігри"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2"), ("/history", "Історія"),
-       ("/moderation", "Модерація"), ("/music", "Музика"), ("/records", "Рекорди"), ("/birthdays", "🎂 ДН"), ("/kino", "🎬 Кіно")]
+NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/kino", "🎬 Кіно"), ("/games", "Ігри"), ("/music", "Музика"),
+       ("/records", "Рекорди")]
+NAV_MORE = [("/graph", "Хто з ким"), ("/history", "Історія"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2"),
+            ("/moderation", "Модерація"), ("/birthdays", "🎂 ДН")]
 
 
 def page(title: str, body: str, user: dict | None = None, active: str = "", charts: bool = False,
@@ -273,6 +276,10 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
     nav = ""
     if user and not user.get("denied"):
         links = "".join(f'<a href="{h}"{CUR if h == active else ""}>{t}</a>' for h, t in NAV)
+        cur = next((t for h, t in NAV_MORE if h == active), "")
+        more = "".join(f'<a href="{h}"{CUR if h == active else ""}>{t}</a>' for h, t in NAV_MORE)
+        links += (f'<details class="more"><summary{" class=on" if cur else ""}>{("Ще · " + cur) if cur else "Ще"}'
+                  f'<span aria-hidden="true"> ▾</span></summary><div class="more-menu">{more}</div></details>')
         nav = f'<nav class="nav" aria-label="Розділи сайту">{links}</nav>'
     me = ""
     if user:
@@ -282,6 +289,7 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
             else '<span class="logo" aria-hidden="true">📊</span>')
     scripts = (f'<script src="{asset("chart.umd.min.js")}" defer></script>'
                f'<script src="{asset("app.js")}" defer></script>') if charts else ""
+    scripts += f'<script src="{asset("nav.js")}" defer></script>'
     old = _ui.get() == "old"
     css = "app.css" if old else "app2.css"
     fonts = "" if old else ('<link rel="preload" href="/static/onest-cyr.woff2" as="font" type="font/woff2" crossorigin>'

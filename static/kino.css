@@ -106,7 +106,7 @@ section + section, .card + section, section + .card { margin-top: 18px; }
   .k-search { width: 100%; }
   .k-code { font-size: 32px; }
 }
-.k-film[hidden] { display: none; }
+.k-film[hidden], .k-cell[hidden] { display: none; }
 @media (max-width: 900px) { .k-poster.side { display: none; } }
 
 /* Керування */
@@ -134,3 +134,12 @@ section + section, .card + section, section + .card { margin-top: 18px; }
 .k-ep small { color: var(--k-t3); margin-left: auto; font-size: 11px; }
 .k-ep input, .k-season legend input { accent-color: var(--k-accent); width: 18px; height: 18px; }
 section.card + .k-del { display: block; margin-top: 14px; }
+
+/* кнопка видалення на картці каталогу */
+.k-cell { position: relative; }
+.k-cell .k-del { position: absolute; top: 6px; left: 6px; }
+.k-xmini { width: 36px; height: 36px; padding: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .6);
+  border: 1px solid rgba(255, 255, 255, .18); opacity: 0; transition: opacity .15s; }
+.k-cell:hover .k-xmini, .k-xmini:focus-visible { opacity: 1; }
+@media (hover: none) { .k-xmini { opacity: .85; } }
+.k-side .k-del { display: block; margin-top: 12px; }
