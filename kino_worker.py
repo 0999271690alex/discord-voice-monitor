@@ -100,6 +100,14 @@ def run_ffmpeg(cmd: list[str], dur: float, st: dict, base: float, share: float) 
         raise RuntimeError("ffmpeg: " + err.strip()[-400:])
 
 
+def sub_label(rest: str, lang: str) -> str:
+    """Назва зовнішніх субтитрів із хвоста імені файлу: «.ukr» → «Українські», «.Forced.eng» → «Forced.eng»."""
+    rest = rest.strip(" ._-")
+    if not rest or rest.lower() in ("ukr", "uk", "ua", "укр"):
+        return "Українські" if lang == "ukr" else "Субтитри"
+    return rest[:40]
+
+
 def convert(item_id: str, rels: list[str]) -> None:
     st = jobs[item_id]
     out_root = os.path.join(LIBRARY, item_id)
@@ -151,7 +159,7 @@ def convert(item_id: str, rels: list[str]) -> None:
                                    capture_output=True, text=True, timeout=300)
                 if r.returncode == 0:
                     lang = "ukr" if re.search(r"ukr|укр|\.uk\.", f, re.I) else "und"
-                    subs.append({"file": f"sub{j}.vtt", "lang": lang, "label": f[len(stem):].strip(" ._-")[:40] or "Субтитри"})
+                    subs.append({"file": f"sub{j}.vtt", "lang": lang, "label": sub_label(f[len(stem):-4], lang)})
         files.append({"n": n, "src": rel, "width": info["width"], "height": info["height"], "vcodec": info["vcodec"],
                       "hdr": info["hdr"], "duration": round(info["duration"]),
                       "audio": [{"i": i, "lang": a["lang"], "label": label(a, i + 1)} for i, a in enumerate(audio)],

@@ -83,10 +83,11 @@ def _bar_classes() -> str:
 def _load_static() -> dict[str, tuple[bytes, str, str]]:
     out = {}
     for name, ctype in (("app.css", "text/css"), ("app2.css", "text/css"), ("app.js", "text/javascript"),
-                        ("chart.umd.min.js", "text/javascript")):
+                        ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
+                        ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript")):
         with open(os.path.join(STATIC, name), "rb") as f:
             data = f.read()
-        if name.endswith(".css"):
+        if name in ("app.css", "app2.css"):
             data += b"\n" + _bar_classes().encode()
         out[name] = (data, ctype + "; charset=utf-8", hashlib.sha256(data).hexdigest()[:10])
     for name in ("unbounded-cyr.woff2", "unbounded-lat.woff2", "onest-cyr.woff2", "onest-lat.woff2"):
@@ -109,8 +110,9 @@ def asset(name: str) -> str:
     return f"/static/{name}?v={ASSETS[name][2]}"
 
 
-CSP = ("default-src 'self'; img-src 'self' https://cdn.discordapp.com https://*.steamstatic.com https://*.wgcdn.co https://api.worldoftanks.eu https://api.worldoftanks.com https://api.worldoftanks.asia data:; script-src 'self'; "
-       "style-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+_WSS = " wss://" + WEB_URL.split("://", 1)[-1] if WEB_URL.startswith("https://") else ""
+CSP = ("default-src 'self'; media-src 'self' blob:; img-src 'self' https://image.tmdb.org https://cdn.discordapp.com https://*.steamstatic.com https://*.wgcdn.co https://api.worldoftanks.eu https://api.worldoftanks.com https://api.worldoftanks.asia data:; script-src 'self'; "
+       f"style-src 'self'; connect-src 'self'{_WSS}; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'; object-src 'none'")
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -133,7 +135,17 @@ async def security_headers(request: Request, call_next):
     return resp
 
 
-app.add_middleware(GZipMiddleware, minimum_size=800)
+class _GZip(GZipMiddleware):
+    """Відео (кінозал) не стискаємо — марна робота процесора."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith("/kino/m/"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
+app.add_middleware(_GZip, minimum_size=800)
 app.add_middleware(SessionMiddleware, secret_key=_secret_key(), session_cookie="vm_session",
                    max_age=14 * 86400, same_site="lax", https_only=HTTPS)
 
@@ -253,7 +265,7 @@ CUR = ' aria-current="page"'
 NUM = ' class="num"'
 
 NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/graph", "Хто з ким"), ("/games", "Ігри"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2"), ("/history", "Історія"),
-       ("/moderation", "Модерація"), ("/music", "Музика"), ("/records", "Рекорди"), ("/birthdays", "🎂 ДН")]
+       ("/moderation", "Модерація"), ("/music", "Музика"), ("/records", "Рекорди"), ("/birthdays", "🎂 ДН"), ("/kino", "🎬 Кіно")]
 
 
 def page(title: str, body: str, user: dict | None = None, active: str = "", charts: bool = False,
@@ -584,6 +596,9 @@ async def login(request: Request):
                     '<p>У <code>.env</code> бракує <code>DISCORD_CLIENT_SECRET</code>.</p></div>', status=503)
     state = secrets.token_urlsafe(24)
     request.session["state"] = state
+    nxt = request.query_params.get("next", "")
+    if nxt.startswith("/") and not nxt.startswith("//") and chr(92) not in nxt:
+        request.session["next"] = nxt
     q = urlencode({"client_id": CLIENT_ID, "response_type": "code", "redirect_uri": REDIRECT_URI,
                    "scope": "identify", "state": state, "prompt": "none"})
     return RedirectResponse(f"https://discord.com/oauth2/authorize?{q}")
@@ -592,6 +607,7 @@ async def login(request: Request):
 @app.get("/callback")
 async def callback(request: Request, code: str = "", state: str = ""):
     expected = request.session.pop("state", None)
+    nxt = request.session.pop("next", "/")
     if not code or not expected or not secrets.compare_digest(state, expected):
         return RedirectResponse("/login-page")
     async with httpx.AsyncClient(timeout=15) as c:
@@ -606,7 +622,7 @@ async def callback(request: Request, code: str = "", state: str = ""):
     request.session.clear()
     request.session["uid"] = int(me["id"])
     _access.pop(int(me["id"]), None)
-    return RedirectResponse("/")
+    return RedirectResponse(nxt)
 
 
 @app.get("/logout")
@@ -1609,3 +1625,6 @@ def records_html(gid: int) -> str:
             f'{table("Хто має найбільше досягнень", ["Місце", "Хто", "", "#Досягнень"], ar) if ar else empty("Поки ні в кого", "🥚")}</section>'
             f'<section class="card" aria-labelledby="r2"><h2 id="r2">💎 Від найрідкісніших</h2>'
             f'{table("Досягнення за рідкісністю", ["Досягнення", "Умова", "#У скількох"], rl)}</section></div>')
+
+
+import kinoweb  # noqa: E402,F401 — кінозал (/kino): маршрути реєструються при імпорті

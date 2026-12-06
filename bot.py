@@ -4909,6 +4909,11 @@ CREATE TABLE IF NOT EXISTS kino_items(
     error TEXT, channel_id INTEGER, msg_id INTEGER, ready_ts INTEGER, last_watch INTEGER, meta TEXT,
     seeding INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS kino_items_guild ON kino_items(guild_id, state);
+CREATE TABLE IF NOT EXISTS kino_login(
+    token TEXT PRIMARY KEY, uid INTEGER, code TEXT, ts INTEGER, state TEXT, ip TEXT);
+CREATE TABLE IF NOT EXISTS kino_watch(
+    uid INTEGER, item_id INTEGER, n INTEGER, pos REAL, dur REAL, ts INTEGER,
+    PRIMARY KEY(uid, item_id, n));
 """
 db.c.executescript(KINO_SCHEMA)
 for _col in ("kino_channel INTEGER", "kino_role INTEGER"):
@@ -5163,7 +5168,7 @@ class SeasonPick(discord.ui.View):
     """Серіал: які сезони, а в кожному — усі серії чи вибрані."""
 
     def __init__(self, iid: int, lay: dict):
-        super().__init__(timeout=900)
+        super().__init__(timeout=3600)
         self.iid, self.lay = iid, lay
         self.seasons = list(lay["seasons"])
         self.picked: dict[int, list[int] | None] = {}     # сезон → None (усі) або номери серій (1-based у списку)
@@ -5206,7 +5211,7 @@ class SeasonPick(discord.ui.View):
 
 class EpisodePick(discord.ui.View):
     def __init__(self, sp: SeasonPick):
-        super().__init__(timeout=900)
+        super().__init__(timeout=3600)
         self.sp = sp
         for s in list(sp.picked)[:4]:                     # у повідомленні — до 5 рядів
             eps = sp.lay["seasons"][s]
@@ -5275,7 +5280,7 @@ class TitlePick(discord.ui.View):
     """«Можливо, ти мав на увазі…» — варіанти з TMDB."""
 
     def __init__(self, options: list[dict]):
-        super().__init__(timeout=600)
+        super().__init__(timeout=3600)
         self.options = options
         sel = discord.ui.Select(placeholder="Вибери фільм чи серіал", options=[
             discord.SelectOption(label=f"{o['title']} ({o['year'] or '?'})"[:100], value=str(i),
@@ -5293,7 +5298,7 @@ class TitlePick(discord.ui.View):
 
 class ReleasePick(discord.ui.View):
     def __init__(self, title: str, tmdb: dict | None, rels: list[kino.Release]):
-        super().__init__(timeout=600)
+        super().__init__(timeout=3600)
         self.title, self.tmdb, self.rels = title, tmdb, rels
         opts = []
         for i, r in enumerate(rels[:20]):
@@ -5491,11 +5496,41 @@ async def setup_kino(inter: discord.Interaction, channel: discord.TextChannel | 
         f"Видай роль тим, хто дивитиметься. Додавати: `/кіно знайти назва`.", ephemeral=True)
 
 
+@bot.listen("on_interaction")
+async def kino_login_button(inter: discord.Interaction):
+    """Кнопки «Так, це я / Ні» з ЛС — вхід у кінозал на телефоні чи телевізорі (запит створює сайт)."""
+    if inter.type != discord.InteractionType.component:
+        return
+    cid = str((inter.data or {}).get("custom_id", ""))
+    if not cid.startswith("kinologin:"):
+        return
+    _, verdict, token = (cid.split(":", 2) + ["", ""])[:3]
+    rows = db.q("SELECT * FROM kino_login WHERE token=?", (token,))
+    r = rows[0] if rows else None
+    if not r or r["uid"] != inter.user.id:
+        text = "⌛ Цей запит уже недійсний."
+    elif r["state"] != "pending" or now_ts() - r["ts"] > 180:
+        text = "⌛ Запит застарів — спробуй увійти ще раз."
+    elif verdict == "ok":
+        db.x("UPDATE kino_login SET state='ok' WHERE token=?", (token,))
+        text = f"✅ Вхід у кінозал підтверджено (код {r['code']}). Приємного перегляду!"
+    else:
+        db.x("UPDATE kino_login SET state='no' WHERE token=?", (token,))
+        text = "🚫 Вхід відхилено. Якщо таке повторюється — скажи адміну."
+    try:
+        await inter.response.edit_message(content=text, view=None)
+    except discord.HTTPException:
+        pass
+
+
 @tasks.loop(seconds=15)
 async def kino_loop():
     """Прогрес завантажень, передача у воркер, готовність, роздача й прибирання оригіналів."""
     if not kino.configured():
         return
+    # вибір релізу/серій кинули на півдорозі (вікно вибору живе годину) — прибрати, щоб можна було почати знову
+    for it in db.q("SELECT id FROM kino_items WHERE state IN ('meta','choosing') AND ts<?", (now_ts() - 75 * 60,)):
+        await kino_remove(it["id"], announce=False)
     rows = db.q("SELECT * FROM kino_items WHERE state IN ('downloading','processing') OR seeding=1")
     if not rows:
         return

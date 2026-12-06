@@ -1,0 +1,110 @@
+/* Кінозал (/kino). Кольори — зі стилю «табло» (app2.css); запасні значення для старого вигляду. */
+:root {
+  --k-accent: var(--accent, #c6ef5f); --k-ink: var(--accent-ink, #151a06); --k-soft: var(--accent-soft, rgba(198, 239, 95, .12));
+  --k-s1: var(--surface, #1c1b18); --k-s2: var(--surface-2, #24221f); --k-s3: var(--surface-3, #2e2b27);
+  --k-line: var(--line, #2f2c28); --k-line2: var(--line-2, #403c36);
+  --k-t2: var(--text-2, #c4beb2); --k-t3: var(--text-3, #9d978b); --k-disp: var(--display, inherit);
+}
+
+.k-search { background: var(--k-s1); border: 1px solid var(--k-line2); color: inherit; border-radius: 10px;
+  padding: 10px 14px; font: inherit; width: 280px; max-width: 100%; }
+.k-note { background: rgba(232, 184, 74, .12); border: 1px solid rgba(232, 184, 74, .4); border-radius: 12px;
+  padding: 12px 16px; margin-bottom: 16px; }
+section + section, .card + section, section + .card { margin-top: 18px; }
+
+/* Каталог */
+.k-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 20px 14px; margin-top: 18px; }
+.k-film { color: inherit; display: grid; gap: 7px; align-content: start; }
+.k-film:hover { text-decoration: none; }
+.k-film:hover .k-poster, .k-film:focus-visible .k-poster { outline: 2px solid var(--k-accent); outline-offset: 2px; }
+.k-pwrap { position: relative; display: block; }
+.k-poster { aspect-ratio: 2 / 3; border-radius: 12px; position: relative; overflow: hidden; border: 1px solid var(--k-line);
+  display: flex; align-items: flex-end; padding: 12px; }
+.k-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.k-poster img + .k-ttl { display: none; }
+.k-ttl { position: relative; font: 800 16px/1.15 var(--k-disp); text-shadow: 0 2px 12px rgba(0, 0, 0, .6); overflow-wrap: anywhere; }
+.k-seen { position: absolute; top: 8px; right: 8px; background: rgba(0, 0, 0, .65); border-radius: 999px; padding: 2px 9px; font-size: 12px; }
+.k-name { font-weight: 700; line-height: 1.25; }
+.k-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.k-q { font: 700 11px/1.6 var(--font, inherit); padding: 0 7px; border-radius: 6px; background: var(--k-s3); color: var(--k-t2);
+  border: 1px solid var(--k-line2); }
+.k-q.hd { color: var(--k-accent); border-color: rgba(198, 239, 95, .35); }
+.g1 { background: linear-gradient(160deg, #2c3e50, #0b1320 70%); }
+.g2 { background: linear-gradient(160deg, #7b2d26, #1b0b09 70%); }
+.g3 { background: linear-gradient(160deg, #1e5631, #08160d 70%); }
+.g4 { background: linear-gradient(160deg, #5c4b8a, #120d22 70%); }
+.g5 { background: linear-gradient(160deg, #a66b16, #1f1404 70%); }
+.g6 { background: linear-gradient(160deg, #135a72, #04141a 70%); }
+.g7 { background: linear-gradient(160deg, #6d1b4d, #17040f 70%); }
+.g8 { background: linear-gradient(160deg, #3f4a3c, #0e110d 70%); }
+
+.k-conts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 12px; }
+.k-cont { display: grid; grid-template-columns: 64px 1fr; gap: 12px; align-items: center; color: inherit; background: var(--k-s2);
+  border: 1px solid var(--k-line); border-radius: 12px; padding: 8px; }
+.k-cont:hover { text-decoration: none; border-color: var(--k-accent); }
+.k-cont > span { display: grid; gap: 4px; min-width: 0; }
+.k-poster.mini { padding: 6px; border-radius: 8px; }
+.k-poster.mini .k-ttl { font-size: 9px; }
+.k-thin { height: 4px; }
+.k-thin i, .k-dl .bar i { background: var(--k-accent); }
+.k-dls { display: grid; gap: 16px; }
+.k-dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: center; }
+.k-dl .bar { grid-column: 1 / -1; }
+.k-dl .k-check i { background: var(--gold, #e8b84a); }
+.k-pct { font: 700 15px var(--k-disp); }
+
+/* Сторінка фільму */
+.k-watch { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start; }
+.k-main { display: grid; gap: 10px; min-width: 0; }
+.k-player { position: relative; background: #000; border-radius: 14px; overflow: hidden; border: 1px solid var(--k-line); }
+.k-player video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+.k-over { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .7); text-align: center; padding: 20px; }
+.k-over[hidden], .k-toast[hidden], .k-hevc[hidden] { display: none; }
+.k-over button, .k-room, .k-btn { font: 700 15px var(--font, inherit); border-radius: 10px; cursor: pointer; }
+.k-over button { background: var(--k-accent); color: var(--k-ink); border: 0; padding: 14px 26px; font-size: 18px; }
+.k-toast { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: rgba(0, 0, 0, .78); color: #fff;
+  border-radius: 999px; padding: 6px 14px; font-size: 14px; pointer-events: none; max-width: 90%; text-align: center; }
+.k-ctl { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.k-sp { flex: 1; }
+.k-room { background: var(--k-s2); color: var(--k-t2); border: 1px solid var(--k-line2); padding: 8px 14px; }
+.k-room[aria-pressed="true"] { background: var(--k-soft); color: var(--k-accent); border-color: rgba(198, 239, 95, .45); }
+.k-peers { display: flex; gap: 4px; align-items: center; }
+.k-peers img { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--k-accent); }
+.k-sel { display: inline-flex; gap: 6px; align-items: center; color: var(--k-t2); }
+.k-sel select { background: var(--k-s2); color: inherit; border: 1px solid var(--k-line2); border-radius: 8px; padding: 7px 8px; font: inherit; max-width: 200px; }
+.k-btn { display: inline-flex; align-items: center; background: var(--k-s2); color: inherit; border: 1px solid var(--k-line2); padding: 8px 14px; }
+.k-btn:hover { text-decoration: none; border-color: var(--k-accent); }
+.k-hevc { background: rgba(255, 138, 122, .1); border: 1px solid rgba(255, 138, 122, .4); border-radius: 12px; padding: 12px 16px; line-height: 1.7; }
+.k-url { width: 100%; background: var(--k-s1); color: inherit; border: 1px solid var(--k-line2); border-radius: 8px; padding: 6px 8px; font: 12px monospace; }
+.k-side { display: grid; gap: 14px; }
+.k-side .card + section, .k-side section + section { margin-top: 0; }
+.k-poster.side { aspect-ratio: 16 / 10; margin-bottom: 12px; }
+.k-poster.side img { object-position: center 20%; }
+.k-h1 { font-size: 20px; margin: 0 0 4px; }
+.k-who { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.k-who li { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.k-eps { display: flex; flex-wrap: wrap; gap: 6px; max-height: 340px; overflow: auto; }
+.k-eps a { padding: 5px 10px; border-radius: 8px; background: var(--k-s2); border: 1px solid var(--k-line); color: var(--k-t2); font-size: 13px; }
+.k-eps a[aria-current] { background: var(--k-accent); color: var(--k-ink); border-color: var(--k-accent); font-weight: 700; }
+
+/* Вхід */
+.k-login { max-width: 760px; margin: 6vh auto; text-align: center; }
+.k-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; margin: 22px 0; }
+.k-person { display: grid; justify-items: center; gap: 8px; padding: 14px 8px; background: var(--k-s2); color: inherit;
+  border: 1px solid var(--k-line); border-radius: 14px; font: 600 14px var(--font, inherit); cursor: pointer; }
+.k-person:hover, .k-person:focus-visible { border-color: var(--k-accent); outline: none; filter: none; }
+.k-person img { width: 56px; height: 56px; border-radius: 50%; }
+.k-person span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-code { font: 800 40px var(--k-disp); letter-spacing: .05em; margin: 10px 0; }
+
+@media (max-width: 900px) {
+  .k-watch { grid-template-columns: 1fr; }
+  .k-player { border-radius: 0; margin: 0 -14px; border-left: 0; border-right: 0; }
+}
+@media (max-width: 720px) {
+  .k-grid { grid-template-columns: repeat(2, 1fr); gap: 14px 10px; }
+  .k-search { width: 100%; }
+  .k-code { font-size: 32px; }
+}
+.k-film[hidden] { display: none; }
+@media (max-width: 900px) { .k-poster.side { display: none; } }
