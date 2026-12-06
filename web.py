@@ -1013,7 +1013,7 @@ def tanks_html(gid: int, p: int) -> str:
         if len(serious) >= 2:   # «найкращий» серед одного — не змагання; рахуємо в середньому за 1 бій
             best = [("🎯 Найкращий вінрейт", max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"]),
                      lambda st: f"{st['wins'] * 100 / st['battles']:.1f}%"),
-                    ("💥 Найбільше шкоди за бій", max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"]),
+                    ("💥 Найбільша середня шкода за бій", max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"]),
                      lambda st: f"{st['damage'] / st['battles']:.0f}"),
                     ("🔪 Найбільше фрагів за бій", max(serious, key=lambda x: x[1]["frags"] / x[1]["battles"]),
                      lambda st: f"{st['frags'] / st['battles']:.2f}")]

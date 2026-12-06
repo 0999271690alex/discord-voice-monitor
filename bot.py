@@ -1116,7 +1116,7 @@ def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
             wr = max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"])
             dmg = max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"])
             lines.append(f"🎯 Найкращий вінрейт — <@{wr[0]}>: {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}% ({plural(wr[1]['battles'], 'бій', 'бої', 'боїв')})")
-            lines.append(f"💥 Найбільше шкоди за бій — <@{dmg[0]}>: {dmg[1]['damage'] / dmg[1]['battles']:.0f} ({plural(dmg[1]['battles'], 'бій', 'бої', 'боїв')})")
+            lines.append(f"💥 Найбільша середня шкода за бій — <@{dmg[0]}>: {dmg[1]['damage'] / dmg[1]['battles']:.0f} ({plural(dmg[1]['battles'], 'бій', 'бої', 'боїв')})")
         battles = sum(s["battles"] for _, s in tankers)
         cj = fun.count_joke(battles, used)
         lines.append(f"-# Разом {plural(battles, 'бій', 'бої', 'боїв')}" + (f" — {cj}" if cj else ""))
@@ -3883,7 +3883,7 @@ async def wot_top(inter: discord.Interaction, period: int = 7):
         dmg = max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"])
         e.add_field(name="🎯 Найкращий вінрейт",
                     value=f"<@{wr[0]}> — {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}% ({plural(wr[1]['battles'], 'бій', 'бої', 'боїв')})")
-        e.add_field(name="💥 Найбільше шкоди за бій",
+        e.add_field(name="💥 Найбільша середня шкода за бій",
                     value=f"<@{dmg[0]}> — {dmg[1]['damage'] / dmg[1]['battles']:.0f} ({plural(dmg[1]['battles'], 'бій', 'бої', 'боїв')})")
     await inter.response.send_message(embed=e, ephemeral=True, **site(f"/tanks?p={period}", "🪖 Танки на сайті"))
 
