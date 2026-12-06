@@ -5,7 +5,8 @@
 
 Що вважається проблемою:
 - сервіс не active (systemd уже здався після серії падінь) → reset-failed + restart;
-- бот запущений, але понад HANG_MIN хв не на зв'язку з Discord (meta gateway_alive) → restart;
+- бот статистики чи музичний бот запущений, але понад HANG_MIN хв не на зв'язку з Discord
+  (meta gateway_alive / /opt/music-bot/data/alive) → restart;
 - сайт не відповідає на /healthz локально двічі поспіль → restart voicemon-web;
 - сайт працює локально, але не відкривається ззовні (Tailscale Funnel) → restart tailscaled;
 - на диску менше ніж DISK_MIN_PCT % вільного місця → лише сповіщення.
@@ -85,6 +86,14 @@ def meta(key: str) -> str | None:
         return None
 
 
+def music_alive() -> str | None:
+    """Пульс музичного бота (/opt/music-bot пише data/alive щохвилини, поки на зв'язку з Discord)."""
+    try:
+        return open(os.getenv("MUSIC_ALIVE", "/opt/music-bot/data/alive")).read().strip() or None
+    except OSError:
+        return None
+
+
 def owner_id(st: dict) -> str | None:
     if ENV.get("WATCHDOG_USER"):
         return ENV["WATCHDOG_USER"]
@@ -137,18 +146,18 @@ def check(st: dict) -> dict[str, str]:
         if state not in ("active", "activating", "reloading"):
             problems[unit] = restart(st, unit, f"не працює ({state})")
 
-    if "voicemon" not in problems:
-        alive = meta("gateway_alive")
-        _, since = sh("systemctl", "show", "voicemon", "-p", "ActiveEnterTimestampMonotonic", "--value")
-        _, up = sh("cat", "/proc/uptime")
+    for unit, alive in (("voicemon", meta("gateway_alive")), ("musicbot", music_alive())):
+        if unit in problems:
+            continue
+        _, since = sh("systemctl", "show", unit, "-p", "ActiveEnterTimestampMonotonic", "--value")
         try:
-            up_for = float(up.split()[0]) - int(since or 0) / 1e6
-        except ValueError:
+            up_for = float(open("/proc/uptime").read().split()[0]) - int(since or 0) / 1e6
+        except (OSError, ValueError):
             up_for = 0
         if up_for > HANG_MIN * 60 and (not alive or time.time() - int(alive) > HANG_MIN * 60):
             mins = int((time.time() - int(alive)) // 60) if alive else None
-            problems["voicemon-hang"] = restart(
-                st, "voicemon", f"запущений, але {f'{mins} хв' if mins else 'давно'} без зв'язку з Discord")
+            problems[f"{unit}-hang"] = restart(
+                st, unit, f"запущений, але {f'{mins} хв' if mins else 'давно'} без зв'язку з Discord (завис)")
 
     if "voicemon-web" not in problems:
         if http_ok("http://127.0.0.1:8080/healthz"):
@@ -193,7 +202,7 @@ def main() -> None:
     fixed = [k for k in was if k not in now]
     if fixed:
         notify(st, "🐕 Сторож: ✅ знову все працює (" + ", ".join(
-            SERVICES.get(k, {"voicemon-hang": "бот статистики", "web-hang": "сайт", "funnel": "доступ ззовні",
+            SERVICES.get(k, {"voicemon-hang": "бот статистики", "musicbot-hang": "музичний бот", "web-hang": "сайт", "funnel": "доступ ззовні",
                              "disk": "місце на диску"}.get(k, k)) for k in fixed) + ").")
     st["open"] = {k: (v or was.get(k, "")) for k, v in now.items()}
     st["last_run"] = int(time.time())
