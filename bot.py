@@ -1111,12 +1111,12 @@ def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
         best = tank_of_week(guild.id, since, now)
         if len(best) >= 2:
             lines.insert(0, f"🏆 **Танкіст {'тижня' if days == 7 else 'періоду'} — <@{best[0][0]}>**: {tank_short(best[0][1])}")
-        serious = [(u, s) for u, s in tankers if s["battles"] >= 10]
+        serious = [(u, s) for u, s in tankers if s["battles"]]
         if len(serious) >= 2:   # «найкращий» серед одного — не змагання
             wr = max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"])
             dmg = max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"])
-            lines.append(f"🎯 Найкращий вінрейт — <@{wr[0]}>: {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}%")
-            lines.append(f"💥 Найбільше шкоди за бій — <@{dmg[0]}>: {dmg[1]['damage'] / dmg[1]['battles']:.0f}")
+            lines.append(f"🎯 Найкращий вінрейт — <@{wr[0]}>: {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}% ({plural(wr[1]['battles'], 'бій', 'бої', 'боїв')})")
+            lines.append(f"💥 Найбільше шкоди за бій — <@{dmg[0]}>: {dmg[1]['damage'] / dmg[1]['battles']:.0f} ({plural(dmg[1]['battles'], 'бій', 'бої', 'боїв')})")
         battles = sum(s["battles"] for _, s in tankers)
         cj = fun.count_joke(battles, used)
         lines.append(f"-# Разом {plural(battles, 'бій', 'бої', 'боїв')}" + (f" — {cj}" if cj else ""))
@@ -3877,13 +3877,14 @@ async def wot_top(inter: discord.Interaction, period: int = 7):
         return await inter.response.send_message(embed=e, ephemeral=True)
     medals = ["🥇", "🥈", "🥉"] + [f"{i}." for i in range(4, 11)]
     e.description = "\n".join(f"{medals[i]} <@{u}> — {wot_line(s)}" for i, (u, s) in enumerate(rank[:10]))
-    serious = [(u, s) for u, s in rank if s["battles"] >= 10]
+    serious = [(u, s) for u, s in rank if s["battles"]]
     if len(serious) >= 2:
         wr = max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"])
         dmg = max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"])
-        e.add_field(name="🎯 Найкращий вінрейт (від 10 боїв)",
-                    value=f"<@{wr[0]}> — {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}%")
-        e.add_field(name="💥 Найбільше шкоди за бій (від 10 боїв)", value=f"<@{dmg[0]}> — {dmg[1]['damage'] / dmg[1]['battles']:.0f}")
+        e.add_field(name="🎯 Найкращий вінрейт",
+                    value=f"<@{wr[0]}> — {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}% ({plural(wr[1]['battles'], 'бій', 'бої', 'боїв')})")
+        e.add_field(name="💥 Найбільше шкоди за бій",
+                    value=f"<@{dmg[0]}> — {dmg[1]['damage'] / dmg[1]['battles']:.0f} ({plural(dmg[1]['battles'], 'бій', 'бої', 'боїв')})")
     await inter.response.send_message(embed=e, ephemeral=True, **site(f"/tanks?p={period}", "🪖 Танки на сайті"))
 
 
