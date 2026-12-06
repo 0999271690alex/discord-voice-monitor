@@ -775,6 +775,8 @@ async def _send(channel, text: str) -> None:
 @tasks.loop(seconds=60)
 async def heartbeat():
     db.set_meta("last_alive", now_ts())
+    if bot.is_ready() and not bot.is_closed():  # для сторожа: бот не просто живий, а й на зв'язку з Discord
+        db.set_meta("gateway_alive", now_ts())
 
 
 @tasks.loop(minutes=10)

@@ -1,0 +1,8 @@
+[Unit]
+Description=Сторож voice-monitor: перевіряє ботів і сайт, піднімає впале, пише в ПП Discord
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/voice-monitor/watchdog.py
+TimeoutStartSec=170
