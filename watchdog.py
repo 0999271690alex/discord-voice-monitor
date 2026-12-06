@@ -28,7 +28,7 @@ import urllib.request
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.getenv("WATCHDOG_STATE", "/var/lib/voicemon-watchdog/state.json")
 DB = os.path.join(BASE, "data", "voice.db")
-HANG_MIN = 6
+HANG_MIN = int(os.getenv("WATCHDOG_HANG_MIN", "6"))
 MAX_RESTARTS = 3
 DISK_MIN_PCT = 10
 API = "https://discord.com/api/v10"
@@ -53,7 +53,10 @@ SERVICES = {"voicemon": "бот статистики", "voicemon-web": "сайт
 
 
 def sh(*cmd: str) -> tuple[int, str]:
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return 124, "timeout"
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
@@ -123,13 +126,15 @@ def notify(st: dict, text: str) -> None:
     print("ALERT:", text)
 
 
-def restart(st: dict, unit: str, why: str) -> str:
+def restart(st: dict, unit: str, why: str, kill: bool = False) -> str:
     """Перезапустити з обмеженням частоти → текст для сповіщення."""
     now = time.time()
     hist = [t for t in st.setdefault("restarts", {}).get(unit, []) if now - t < 3600]
     if len(hist) >= MAX_RESTARTS:
         st["restarts"][unit] = hist
         return f"🆘 **{SERVICES.get(unit, unit)}**: {why}. Уже {len(hist)} перезапуски за годину — не допомагає, глянь сам."
+    if kill:  # завислий процес може не реагувати на SIGTERM — не чекаємо 90 с
+        sh("systemctl", "kill", "--signal=SIGKILL", unit)
     sh("systemctl", "reset-failed", unit)
     code, out = sh("systemctl", "restart", unit)
     st["restarts"][unit] = hist + [now]
@@ -149,15 +154,17 @@ def check(st: dict) -> dict[str, str]:
     for unit, alive in (("voicemon", meta("gateway_alive")), ("musicbot", music_alive())):
         if unit in problems:
             continue
-        _, since = sh("systemctl", "show", unit, "-p", "ActiveEnterTimestampMonotonic", "--value")
-        try:
-            up_for = float(open("/proc/uptime").read().split()[0]) - int(since or 0) / 1e6
-        except (OSError, ValueError):
-            up_for = 0
+        # Скільки процес уже живе: у LXC і /proc/uptime, і ps etimes брешуть (годинник хоста),
+        # тож запам'ятовуємо PID і коли вперше його побачили.
+        _, pid = sh("systemctl", "show", unit, "-p", "MainPID", "--value")
+        seen = st.setdefault("pids", {})
+        if seen.get(unit, [None])[0] != pid:
+            seen[unit] = [pid, time.time()]
+        up_for = time.time() - seen[unit][1]
         if up_for > HANG_MIN * 60 and (not alive or time.time() - int(alive) > HANG_MIN * 60):
             mins = int((time.time() - int(alive)) // 60) if alive else None
             problems[f"{unit}-hang"] = restart(
-                st, unit, f"запущений, але {f'{mins} хв' if mins else 'давно'} без зв'язку з Discord (завис)")
+                st, unit, f"запущений, але {f'{mins} хв' if mins else 'давно'} без зв'язку з Discord (завис)", kill=True)
 
     if "voicemon-web" not in problems:
         if http_ok("http://127.0.0.1:8080/healthz"):
