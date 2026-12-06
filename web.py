@@ -1374,9 +1374,12 @@ def profile_html(gid: int, uid: int, p: int) -> str:
     out.append(pubg_section(gid, uid, since, now, p))
     out.append(cs_section(gid, uid, since, now, p))
 
+    def hidden(a):   # секретне й ще не отримане — не видно навіть назви
+        return a.secret and a.key not in got
+
     achs = "".join(
-        f'<li class="ach tier-{a.tier}{"" if a.key in got else " locked"}"><span class="ico" aria-hidden="true">{esc(a.name.split(" ")[0])}</span>'
-        f'<div><strong>{esc(" ".join(a.name.split(" ")[1:]))}</strong>'
+        f'<li class="ach tier-{a.tier}{"" if a.key in got else " locked"}"><span class="ico" aria-hidden="true">{"🔒" if hidden(a) else esc(a.name.split(" ")[0])}</span>'
+        f'<div><strong>{"???" if hidden(a) else esc(" ".join(a.name.split(" ")[1:]))}</strong>'
         f' <span class="tier">{core.TIERS[a.tier][0]} {core.TIERS[a.tier][1]}</span>'
         f'<span class="sr-only">{" — отримано" if a.key in got else " — ще не отримано"}</span><br>'
         f'<span class="muted small">{esc("???" if a.secret and a.key not in got else a.desc)}'
@@ -1597,7 +1600,7 @@ def records_html(gid: int) -> str:
           f'<br><span class="muted small">{esc(core.tier_counts(r["ks"].split(",")))}</span></td><td>{bar(r["n"], total_a)}</td>'
           f'<td class="num">{r["n"]} з {total_a}</td></tr>' for i, r in enumerate(ach)]
     cnt = {r["key"]: r["n"] for r in core.db.q("SELECT key, COUNT(*) n FROM achievements WHERE guild_id=? GROUP BY key", (gid,))}
-    rl = [f'<tr><th scope="row">{esc(core.ach_label(a))}</th><td class="muted small">{esc("???" if a.secret and not cnt.get(a.key) else a.desc)}'
+    rl = [f'<tr><th scope="row">{esc(core.ach_label(a) if not a.secret or cnt.get(a.key) else core.TIERS[a.tier][0] + " ???")}</th><td class="muted small">{esc("???" if a.secret and not cnt.get(a.key) else a.desc)}'
           f'</td><td class="num">{cnt.get(a.key, 0)}</td></tr>'
           for a in sorted(core.ACHIEVEMENTS, key=lambda a: cnt.get(a.key, 0))]
     return (head("Рекорди сервера", "Найкращі результати за весь час і хто збирає досягнення")

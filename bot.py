@@ -2270,6 +2270,7 @@ TIERS = {
     "gold": ("🥇", "Золото", 0xF1C40F),
     "silver": ("🥈", "Срібло", 0xBDC3C7),
     "bronze": ("🥉", "Бронза", 0xCD7F32),
+    "shame": ("🤡", "Ганьба", 0x9B59B6),     # дурні ачівки — у платину не входять
 }
 TIER_ORDER = list(TIERS)  # від найціннішого
 
@@ -2310,6 +2311,27 @@ for _key, _tier in {
     "h1000": "gold", "streak30": "gold", "marathon": "gold", "t444": "gold",
 }.items():
     next(a for a in ACHIEVEMENTS if a.key == _key).tier = _tier
+# 🤡 Ганьба: дурні досягнення. У платину не входять.
+_SHAME = [
+    Ach("furniture", "🪑 Меблі", "3 години у войсі з вимкненим мікрофоном від входу до виходу",
+        lambda p: p["furniture"]),
+    Ach("owl5", "🦉 Сова-алкоголік", "сидіти у войсі о 5 ранку в будній день", lambda p: p["owl5"]),
+    Ach("doors", "🚪 Двері", "зайти у войс 10 разів за годину", lambda p: p["doors"], secret=True),
+    Ach("ghost", "👻 Привид", "годину сидіти в каналі самому — і ніхто не прийшов", lambda p: p["ghost"]),
+    Ach("deafcat", "🎧 Глухий кіт", "2 години у войсі з вимкненим звуком і не виходити", lambda p: p["deafcat"],
+        secret=True),
+    Ach("sleepless", "🧟 Не спить", "12+ годин у войсі за одну добу", lambda p: p["sleepless"]),
+    Ach("dumped", "💔 Кинули", "усі розбіглись із каналу, а ти лишився сам", lambda p: p.get("dumped", False),
+        secret=True),
+    Ach("forgot", "🗑️ Купив і забув", "10 ігор у Steam, які жодного разу не запускав", lambda p: p["forgot"] >= 10),
+    Ach("onegame", "🔁 Одна гра на все життя", "90% ігрового часу за місяць — в одній грі (від 10 год)",
+        lambda p: p["onegame"]),
+    Ach("openclose", "🧪 Відкрив і закрив", "запустити гру менш ніж на 2 хвилини", lambda p: p["openclose"]),
+    Ach("schizo", "🎮 Шизофренік", "5 різних ігор за один вечір (6 годин)", lambda p: p["schizo"], secret=True),
+]
+for _a in _SHAME:
+    _a.tier = "shame"
+ACHIEVEMENTS += _SHAME
 PLATINUM = Ach("plat", "💎 Легенда сервера", "зібрати всі інші досягнення (крім ігрових) — платина",
                lambda p: False, tier="platinum")
 ACHIEVEMENTS.append(PLATINUM)
@@ -2369,7 +2391,8 @@ def user_profile(gid: int, uid: int, now: int) -> dict:
         for d, step in hour_chunks(r["start"], r["end"]):
             if d.hour < 5:
                 nights[d.date()] = nights.get(d.date(), 0) + step
-    days = {d for d, s in per_day(rows, 0, now).items() if s >= 60}
+    daily = per_day(rows, 0, now)
+    days = {d for d, s in daily.items() if s >= 60}
     _, best = streaks(days)
 
     def cnt(sql: str, *params) -> int:
@@ -2392,6 +2415,66 @@ def user_profile(gid: int, uid: int, now: int) -> dict:
         "did_mod": cnt(f"SELECT COUNT(*) FROM events WHERE guild_id=? AND actor_id=? AND kind IN ({mod})", *MOD_KINDS),
         "crowd": crowd_best(gid, uid, now, SOUL_CROWD),
         "perfect": len(perfect_games(gid, uid)),
+        **shame_profile(gid, uid, now, rows, daily, seg, live),
+    }
+
+
+def shame_profile(gid: int, uid: int, now: int, rows, daily: dict, seg, live: dict) -> dict:
+    """Дані для 🤡-досягнень."""
+    # 🪑 сесія 3+ год, увесь час у муті (рядок живої сесії в базі ще без підсумків — беремо з трекера)
+    furniture = deafcat = False
+    for r in rows:
+        dur = r["end"] - r["start"]
+        muted, deaf = (live["muted"], live["deafened"]) if r["live"] else (r["muted"] or 0, r["deafened"] or 0)
+        furniture |= dur >= 3 * HOUR and muted >= dur - 60
+        deafcat |= deaf >= 2 * HOUR
+    # 🦉 сесія, що проходить через 5:00 буднього дня
+    owl5 = False
+    for r in rows:
+        d = dt.datetime.fromtimestamp(r["start"], TZ).date()
+        while not owl5 and dt.datetime.combine(d, dt.time(5), TZ).timestamp() < r["end"]:
+            t5 = dt.datetime.combine(d, dt.time(5), TZ).timestamp()
+            owl5 = r["start"] < t5 and d.weekday() < 5
+            d += dt.timedelta(days=1)
+        if owl5:
+            break
+    # 🚪 10 заходів за годину
+    joins = [r[0] for r in db.q("SELECT ts FROM events WHERE guild_id=? AND user_id=? AND kind='join' ORDER BY ts",
+                                (gid, uid))]
+    doors = any(joins[i + 9] - joins[i] <= HOUR for i in range(len(joins) - 9))
+    # 👻 зараз сам у каналі вже годину
+    ghost = False
+    if seg and not any(s.channel_id == seg.channel_id for (g, u), s in tracker.open.items() if g == gid and u != uid):
+        last = db.q("SELECT MAX(end) FROM sessions WHERE guild_id=? AND channel_id=? AND user_id!=? AND end>?",
+                    (gid, seg.channel_id, uid, seg.start))[0][0]
+        ghost = now - max(seg.start, last or 0) >= HOUR
+    # ігри
+    games = db.q("SELECT appid, start, COALESCE(end, ?) e, end IS NULL live FROM games WHERE guild_id=? AND user_id=?"
+                 " ORDER BY start", (now, gid, uid))
+    openclose = any(not g["live"] and 0 < g["e"] - g["start"] < 120 for g in games)
+    schizo = False
+    for i, g in enumerate(games):
+        seen = set()
+        for x in games[i:]:
+            if x["start"] - g["start"] > 6 * HOUR:
+                break
+            seen.add(x["appid"])
+        if len(seen) >= 5:
+            schizo = True
+            break
+    month: dict[int, int] = {}
+    for g in games:
+        t = min(g["e"], now) - max(g["start"], now - 30 * DAY)
+        if t > 0:
+            month[g["appid"]] = month.get(g["appid"], 0) + t
+    tot = sum(month.values())
+    forgot = db.q("SELECT COUNT(DISTINCT appid) FROM steam_library WHERE guild_id=? AND user_id=? AND forever=0",
+                  (gid, uid))[0][0]
+    return {
+        "furniture": furniture, "deafcat": deafcat, "owl5": owl5, "doors": doors, "ghost": ghost,
+        "sleepless": max(daily.values(), default=0) >= 12 * HOUR,
+        "openclose": openclose, "schizo": schizo, "forgot": forgot,
+        "onegame": tot >= 10 * HOUR and max(month.values()) >= 0.9 * tot,
     }
 
 
@@ -2426,7 +2509,7 @@ def check_achievements(guild: discord.Guild, uid: int, **flags) -> list[Ach]:
     p = user_profile(guild.id, uid, now)
     p.update(flags)
     new = [a for a in todo if a is not PLATINUM and a.test(p)]
-    others = {a.key for a in ACHIEVEMENTS if a is not PLATINUM and not a.steam}
+    others = {a.key for a in ACHIEVEMENTS if a is not PLATINUM and not a.steam and a.tier != "shame"}
     if PLATINUM.key not in have and others <= set(have) | {a.key for a in new}:
         new.append(PLATINUM)
     for a in new:
@@ -2522,6 +2605,14 @@ def after_voice_change(g: discord.Guild, uid: int, before_ch, after_ch, dur: int
         check_level(g, uid)
     if before_ch and dur is not None:
         update_record(g, "longest_session", dur, uid, ts)
+    if before_ch and (after_ch is None or after_ch.id != before_ch.id):
+        # 💔 «Кинули»: людина лишилась у каналі сама, а за 15 хв звідти пішли ще хоча б двоє
+        left = [u for (gid, u), seg in tracker.open.items() if gid == g.id and seg.channel_id == before_ch.id]
+        if len(left) == 1:
+            gone = db.q("SELECT COUNT(DISTINCT user_id) FROM sessions WHERE guild_id=? AND channel_id=? AND user_id!=?"
+                        " AND end>=?", (g.id, before_ch.id, left[0], ts - 15 * 60))[0][0]
+            if gone >= 2:
+                check_achievements(g, left[0], dumped=True)
     if before_ch and not after_ch:
         bot.last_left[key] = ts
     flags: dict = {}

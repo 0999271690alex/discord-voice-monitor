@@ -188,6 +188,8 @@ details.table-view table { margin-top: 8px; font-size: 13px; }
 .ach.tier-bronze { border-left: 3px solid #cd7f32; }
 .ach.tier-silver { border-left: 3px solid #bdc3c7; }
 .ach.tier-gold { border-left: 3px solid #f1c40f; }
+.ach.tier-shame { border-left: 3px solid #9b59b6; }
+.ach.tier-shame:not(.locked) .tier { background: rgba(155, 89, 182, .2); color: #d2a8e6; }
 .ach.tier-gold:not(.locked) .tier { background: rgba(241, 196, 15, .18); color: #f7dc6f; }
 .ach.tier-platinum { grid-column: 1 / -1; border: 1px solid rgba(143, 211, 244, .5);
   background: linear-gradient(135deg, rgba(143, 211, 244, .14), rgba(155, 89, 182, .14)); }
