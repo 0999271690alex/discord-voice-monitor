@@ -1112,7 +1112,7 @@ def summary_embed(guild: discord.Guild, days: int) -> discord.Embed:
         if len(best) >= 2:
             lines.insert(0, f"🏆 **Танкіст {'тижня' if days == 7 else 'періоду'} — <@{best[0][0]}>**: {tank_short(best[0][1])}")
         serious = [(u, s) for u, s in tankers if s["battles"] >= 10]
-        if serious:
+        if len(serious) >= 2:   # «найкращий» серед одного — не змагання
             wr = max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"])
             dmg = max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"])
             lines.append(f"🎯 Найкращий вінрейт — <@{wr[0]}>: {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}%")
@@ -3878,12 +3878,12 @@ async def wot_top(inter: discord.Interaction, period: int = 7):
     medals = ["🥇", "🥈", "🥉"] + [f"{i}." for i in range(4, 11)]
     e.description = "\n".join(f"{medals[i]} <@{u}> — {wot_line(s)}" for i, (u, s) in enumerate(rank[:10]))
     serious = [(u, s) for u, s in rank if s["battles"] >= 10]
-    if serious:
+    if len(serious) >= 2:
         wr = max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"])
         dmg = max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"])
         e.add_field(name="🎯 Найкращий вінрейт (від 10 боїв)",
                     value=f"<@{wr[0]}> — {wr[1]['wins'] * 100 / wr[1]['battles']:.1f}%")
-        e.add_field(name="💥 Найбільше шкоди за бій", value=f"<@{dmg[0]}> — {dmg[1]['damage'] / dmg[1]['battles']:.0f}")
+        e.add_field(name="💥 Найбільше шкоди за бій (від 10 боїв)", value=f"<@{dmg[0]}> — {dmg[1]['damage'] / dmg[1]['battles']:.0f}")
     await inter.response.send_message(embed=e, ephemeral=True, **site(f"/tanks?p={period}", "🪖 Танки на сайті"))
 
 

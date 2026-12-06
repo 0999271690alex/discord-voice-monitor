@@ -55,6 +55,7 @@ CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
 WEB_URL = os.getenv("WEB_URL", "http://localhost:8080").rstrip("/")
 REDIRECT_URI = WEB_URL + "/callback"
 HTTPS = WEB_URL.startswith("https")
+WOT_MIN = 10                     # «найкращі» серед танкістів — від стількох боїв за період
 ADMIN_BITS = 0x8 | 0x20          # Administrator | Manage Server
 CACHE_TTL = 600                   # с: учасники, канали, ролі з Discord
 ACCESS_TTL = 300                  # с: як часто перевіряти, чи доступ досі є
@@ -1009,8 +1010,11 @@ def tanks_html(gid: int, p: int) -> str:
         out.append(f'<section class="card" aria-labelledby="tk-h"><h2 id="tk-h">🏆 Танкісти {PERIOD_IN[p]}</h2>'
                    + table("Гравці за кількістю боїв", ["Місце", "Хто", "", "#Боїв", "#Перемог", "#Шкода/бій", "#Фраги/бій",
                                                          "Улюблений танк"], trs) + "</section>")
-        serious = [(u, st) for u, st in ranking if st["battles"] >= 10]
-        if serious:
+        serious = [(u, st) for u, st in ranking if st["battles"] >= WOT_MIN]
+        if len(serious) < 2 and len(ranking) >= 2:   # «найкращий» серед одного — не змагання
+            out.append(f'<p class="muted small">🎯 Найкращий вінрейт, шкода й фраги рахуються серед тих, хто зіграв '
+                       f'від {WOT_MIN} боїв, — з’являться, коли таких буде хоча б двоє.</p>')
+        if len(serious) >= 2:
             best = [("🎯 Найкращий вінрейт", max(serious, key=lambda x: x[1]["wins"] / x[1]["battles"]),
                      lambda st: f"{st['wins'] * 100 / st['battles']:.1f}%"),
                     ("💥 Найбільше шкоди за бій", max(serious, key=lambda x: x[1]["damage"] / x[1]["battles"]),
@@ -1018,7 +1022,10 @@ def tanks_html(gid: int, p: int) -> str:
                     ("🔪 Найбільше фрагів за бій", max(serious, key=lambda x: x[1]["frags"] / x[1]["battles"]),
                      lambda st: f"{st['frags'] / st['battles']:.2f}")]
             out.append('<div class="stack"></div><div class="grid kpis">'
-                       + "".join(kpi(t, esc(f(st)), who(u)) for t, (u, st), f in best) + "</div>")
+                       + "".join(kpi(t, esc(f(st)), who(u)) for t, (u, st), f in best) + "</div>"
+                       + f'<p class="muted small">Серед тих, хто зіграв від {WOT_MIN} боїв'
+                       + (f" (не враховані: {esc(', '.join(dirs.name(u) for u, st in ranking if st['battles'] < WOT_MIN))})"
+                          if len(serious) < len(ranking) else "") + ".</p>")
     if p != 0:
         career = core.wot_ranking(gid, 0, now)
         if career:
