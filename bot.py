@@ -16,6 +16,7 @@ import os
 import random
 import re
 import sqlite3
+import xml.etree.ElementTree as ET
 import time
 from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
@@ -29,6 +30,7 @@ import httpx
 import fun
 import cs
 import freegames
+import kino
 import pubg
 import statham
 import steam
@@ -412,6 +414,7 @@ class MonitorBot(commands.Bot):
         self.tree.add_command(roles_group)
         self.tree.add_command(music_group)
         self.tree.add_command(birthday_group)
+        self.tree.add_command(kino_group)
         synced = await self.tree.sync()
         log.info("synced %d slash commands", len(synced))
         flush_logs.start()
@@ -426,6 +429,7 @@ class MonitorBot(commands.Bot):
         steam_ach_poll.start()
         steam_cats_poll.start()
         birthday_loop.start()
+        kino_loop.start()
 
 
     async def close(self) -> None:
@@ -4891,6 +4895,671 @@ class MonHelpLayout(discord.ui.LayoutView):
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 async def monhelp_cmd(inter: discord.Interaction):
     await inter.response.send_message(view=MonHelpLayout(), ephemeral=True)
+
+
+# ─── Кіно ───────────────────────────────────────────────────────────────────
+# Пошук на Толоці (Jackett) → qBittorrent у контейнері kino → кіно-воркер перепаковує у HLS → сайт.
+# Додавати й дивитись може лише роль кіноклубу (або адмін). Місце обмежене KINO_LIMIT_GB.
+
+KINO_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kino_items(
+    id INTEGER PRIMARY KEY, guild_id INTEGER, hash TEXT, title TEXT, year INTEGER, kind TEXT,
+    tmdb_id INTEGER, poster TEXT, overview TEXT, release TEXT, size INTEGER DEFAULT 0, files TEXT,
+    added_by INTEGER, ts INTEGER, state TEXT, pct REAL DEFAULT 0, speed INTEGER DEFAULT 0, eta INTEGER DEFAULT 0,
+    error TEXT, channel_id INTEGER, msg_id INTEGER, ready_ts INTEGER, last_watch INTEGER, meta TEXT,
+    seeding INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS kino_items_guild ON kino_items(guild_id, state);
+"""
+db.c.executescript(KINO_SCHEMA)
+for _col in ("kino_channel INTEGER", "kino_role INTEGER"):
+    try:
+        db.c.execute(f"ALTER TABLE settings ADD COLUMN {_col}")
+    except sqlite3.OperationalError:
+        pass
+
+KINO_CHANNEL_NAME = "🎬кінозал"
+KINO_ROLE_NAME = "🍿 Кіноклуб"
+KINO_COLOR = 0xC6EF5F
+KINO_SEED_DAYS = 14          # роздаємо оригінал до рейтингу 1.0 або стільки днів, потім лишається тільки версія для сайту
+KINO_KEEP_DAYS = 7           # готовий фільм не видаляємо для місця раніше, ніж через тиждень
+KINO_MAX_GB = 40             # одна роздача не більша
+KINO_ACTIVE = ("meta", "choosing", "downloading", "processing")
+kino_qbit: kino.Qbit | None = None
+
+
+def qbit() -> kino.Qbit:
+    global kino_qbit
+    if kino_qbit is None:
+        kino_qbit = kino.Qbit()
+    return kino_qbit
+
+
+def kino_role(g: discord.Guild) -> discord.Role | None:
+    s = db.settings(g.id)
+    return g.get_role(s["kino_role"]) if s and s["kino_role"] else None
+
+
+def kino_allowed(m: discord.Member) -> bool:
+    if m.guild_permissions.manage_guild:
+        return True
+    r = kino_role(m.guild)
+    return bool(r and r in m.roles)
+
+
+def kino_item(iid: int) -> sqlite3.Row | None:
+    r = db.q("SELECT * FROM kino_items WHERE id=?", (iid,))
+    return r[0] if r else None
+
+
+def kino_set(iid: int, **kw) -> None:
+    db.x(f"UPDATE kino_items SET {', '.join(k + '=?' for k in kw)} WHERE id=?", (*kw.values(), iid))
+
+
+def kino_bar(p: float, n: int = 16) -> str:
+    k = round(max(0.0, min(1.0, p)) * n)
+    return "▰" * k + "▱" * (n - k)
+
+
+def kino_embed(it: sqlite3.Row) -> discord.Embed:
+    name = it["title"] + (f" ({it['year']})" if it["year"] else "")
+    st = it["state"]
+    e = discord.Embed(color=KINO_COLOR, title=("📺 " if it["kind"] == "series" else "🎬 ") + name)
+    if it["poster"]:
+        e.set_thumbnail(url=it["poster"])
+    who = f"додав(-ла) <@{it['added_by']}>"
+    size = kino.gb(it["size"]) if it["size"] else "?"
+    if st in ("meta", "choosing"):
+        e.description = f"⏳ Готую торент… · {who}"
+    elif st == "downloading":
+        eta = fmt_dur(it["eta"]) if 0 < it["eta"] < 8640000 else "рахую…"
+        e.description = (f"⬇️ **Качається** · {who}\n`{kino_bar(it['pct'])}` **{it['pct'] * 100:.0f}%**\n"
+                         f"-# {size} · {it['speed'] / 2**20:.1f} МБ/с · лишилось {eta}".replace(".", ",", 1))
+    elif st == "processing":
+        e.description = (f"🔧 **Готую до перегляду** · {who}\n`{kino_bar(it['pct'])}` **{it['pct'] * 100:.0f}%**\n"
+                         "-# перевіряю якість, перепаковую звук і субтитри — відео не перестискається")
+    elif st == "ready":
+        e.description = f"✅ **Готово — можна дивитись!** · {who}\n-# {size}"
+        if it["overview"]:
+            e.add_field(name="Про що", value=it["overview"][:400], inline=False)
+    elif st == "error":
+        e.color = 0xFF8A7A
+        e.description = f"❌ **Не вийшло:** {it['error'] or 'невідома помилка'}\n-# {who}"
+    elif st == "removed":
+        e.color = 0x9D978B
+        e.description = "🗑️ Видалено (звільняли місце або видалили вручну)."
+    if it["release"]:
+        e.set_footer(text=it["release"][:200])
+    return e
+
+
+def kino_watch_view(it: sqlite3.Row) -> discord.ui.View | None:
+    if it["state"] != "ready" or not WEB_URL.startswith("https://") or not os.getenv("KINO_SITE"):
+        return None
+    v = discord.ui.View(timeout=None)
+    v.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="▶️ Дивитись", url=f"{WEB_URL}/kino/{it['id']}"))
+    return v
+
+
+async def kino_refresh_msg(iid: int) -> None:
+    it = kino_item(iid)
+    if not it or not it["channel_id"] or not it["msg_id"]:
+        return
+    ch = bot.get_channel(it["channel_id"])
+    if not ch:
+        return
+    try:
+        msg = ch.get_partial_message(it["msg_id"])
+        await msg.edit(embed=kino_embed(it), view=kino_watch_view(it))
+    except discord.HTTPException as e:
+        log.warning("kino msg edit %s: %s", iid, e)
+
+
+async def kino_post(g: discord.Guild, iid: int) -> None:
+    s = db.settings(g.id)
+    ch = bot.get_channel(s["kino_channel"]) if s and s["kino_channel"] else None
+    it = kino_item(iid)
+    if not ch or not it:
+        return
+    msg = await ch.send(embed=kino_embed(it), allowed_mentions=discord.AllowedMentions.none())
+    kino_set(iid, channel_id=ch.id, msg_id=msg.id)
+
+
+async def kino_disk() -> int:
+    async with httpx.AsyncClient() as c:
+        d = await kino.worker("GET", "/disk", c)
+    return d["downloads"] + d["library"]
+
+
+async def kino_make_room(g: discord.Guild, need: int) -> tuple[bool, list[str]]:
+    """Звільнити місце під need байт: найстаріші готові фільми, які давно ніхто не дивився."""
+    limit = int(kino.LIMIT_GB * 2**30)
+    used = await kino_disk()
+    reserved = sum(r["size"] or 0 for r in db.q(
+        "SELECT size FROM kino_items WHERE guild_id=? AND state IN ('meta','choosing','downloading')", (g.id,)))
+    free = limit - used - reserved
+    removed = []
+    if free >= need:
+        return True, removed
+    cutoff = now_ts() - KINO_KEEP_DAYS * DAY
+    for it in db.q("SELECT * FROM kino_items WHERE guild_id=? AND state='ready' AND ready_ts<?"
+                   " ORDER BY COALESCE(last_watch, ready_ts)", (g.id, cutoff)):
+        await kino_remove(it["id"], announce=False)
+        removed.append(it["title"])
+        free = limit - await kino_disk() - reserved
+        if free >= need:
+            return True, removed
+    return False, removed
+
+
+async def kino_remove(iid: int, announce: bool = True) -> None:
+    it = kino_item(iid)
+    if not it:
+        return
+    try:
+        if it["hash"]:
+            await qbit().delete(it["hash"], files=True)
+        async with httpx.AsyncClient() as c:
+            await kino.worker("POST", "/delete", c, json={"id": f"k{iid}"})
+    except (kino.KinoError, httpx.HTTPError) as e:
+        log.warning("kino remove %s: %s", iid, e)
+    kino_set(iid, state="removed", seeding=0)
+    if announce:
+        await kino_refresh_msg(iid)
+
+
+async def fetch_torrent(link: str) -> tuple[bytes | None, str | None]:
+    """Посилання з Jackett → вміст .torrent (або magnet, якщо Jackett віддає перенаправлення на magnet)."""
+    if link.startswith("magnet:"):
+        return None, link
+    async with httpx.AsyncClient(follow_redirects=False) as c:
+        r = await c.get(link, timeout=60)
+        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location", "").startswith("magnet:"):
+            return None, r.headers["location"]
+        if r.status_code != 200 or not r.content.startswith(b"d"):
+            raise kino.KinoError(f"не вдалося взяти торент ({r.status_code})")
+        return r.content, None
+
+
+async def kino_start(inter: discord.Interaction, *, title: str, year: int | None, kind: str, tmdb: dict | None,
+                     release: str, size: int, link: str | None = None, torrent: bytes | None = None,
+                     magnet: str | None = None) -> None:
+    """Додати роздачу: перевірити місце, віддати qBittorrent (на паузі), дочекатись списку файлів, далі — вибір/старт."""
+    g = inter.guild
+    if size and size > KINO_MAX_GB * 2**30:
+        return await inter.followup.send(f"✋ Роздача {kino.gb(size)} — забагато (максимум {KINO_MAX_GB} ГБ). "
+                                         "Пошукай легшу версію.", ephemeral=True)
+    if kino.RE_4K.search(release):
+        return await inter.followup.send("✋ Це 4K/2K. Беремо лише до 1080p — так і місця менше, і не гальмуватиме.",
+                                         ephemeral=True)
+    ok, removed = await kino_make_room(g, size)
+    if not ok:
+        return await inter.followup.send(
+            f"💾 Немає місця: ліміт {kino.LIMIT_GB:.0f} ГБ, а ці фільми ще свіжі (молодші за {KINO_KEEP_DAYS} днів). "
+            "Видали щось через `/кіно видалити`.", ephemeral=True)
+    if link and not torrent and not magnet:
+        torrent, magnet = await fetch_torrent(link)
+    iid = db.x("INSERT INTO kino_items(guild_id, title, year, kind, tmdb_id, poster, overview, release, size, added_by,"
+               " ts, state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+               (g.id, title, year, kind, (tmdb or {}).get("id"), (tmdb or {}).get("poster"),
+                (tmdb or {}).get("overview"), release, size, inter.user.id, now_ts(), "meta"))
+    tag = f"k{iid}"
+    try:
+        await qbit().add(torrent=torrent, url=magnet, tag=tag, paused=True)
+        t = None
+        for _ in range(90):                     # magnet: до 3 хв на список файлів
+            t = await qbit().by_tag(tag)
+            if t and t.get("hash") and await qbit().metadata_ready(t["hash"]):
+                break
+            await asyncio.sleep(2)
+        else:
+            raise kino.KinoError("торент не дав списку файлів (немає сідів?)")
+        files = await qbit().files(t["hash"])
+    except (kino.KinoError, httpx.HTTPError) as e:
+        kino_set(iid, state="error", error=str(e)[:300])
+        t = await qbit().by_tag(tag) if kino_qbit else None
+        if t:
+            await qbit().delete(t["hash"])
+        return await inter.followup.send(f"❌ {e}", ephemeral=True)
+    kino_set(iid, hash=t["hash"])
+    lay = kino.layout(files)
+    if not lay["videos"]:
+        await kino_remove(iid, announce=False)
+        kino_set(iid, state="error", error="у роздачі немає відео")
+        return await inter.followup.send("❌ У цій роздачі немає відеофайлів.", ephemeral=True)
+    if any(kino.RE_4K.search(v["name"]) for v in lay["videos"]):
+        await kino_remove(iid, announce=False)
+        kino_set(iid, state="error", error="4K у назвах файлів")
+        return await inter.followup.send("✋ Файли всередині — 4K/2K. Шукай версію 1080p.", ephemeral=True)
+    if lay["series"]:
+        kino_set(iid, state="choosing", kind="series")
+        view = SeasonPick(iid, lay)
+        return await inter.followup.send(view.text(), view=view, ephemeral=True)
+    vids = sorted(lay["videos"], key=lambda v: -v["size"])
+    chosen = [v for v in vids if v["size"] >= vids[0]["size"] * 0.35][:4]   # CD1/CD2 — кілька частин
+    await kino_go(inter, iid, files, chosen)
+
+
+async def kino_go(inter: discord.Interaction, iid: int, files: list[dict], chosen: list[dict]) -> None:
+    """Вибрані відео (і субтитри поруч) — качати, решту пропустити. Пост у кінозал."""
+    it = kino_item(iid)
+    keep = {v["index"] for v in chosen}
+    dirs = {os.path.dirname(v["name"]) for v in chosen}
+    for i, f in enumerate(files):
+        if f["name"].lower().endswith(kino.SUB_EXT) and any(f["name"].startswith(d) for d in dirs):
+            keep.add(f.get("index", i))
+    skip = [f.get("index", i) for i, f in enumerate(files) if f.get("index", i) not in keep]
+    size = sum(f["size"] for i, f in enumerate(files) if f.get("index", i) in keep)
+    await qbit().set_prio(it["hash"], skip, 0)
+    await qbit().resume(it["hash"])
+    order = sorted(chosen, key=lambda v: (v.get("season") or 0, v.get("episode") or 0, v["name"]))
+    kino_set(iid, state="downloading", size=size, files=json.dumps(
+        [{"name": v["name"], "season": v.get("season"), "episode": v.get("episode")} for v in order], ensure_ascii=False))
+    await kino_post(inter.guild, iid)
+    await inter.followup.send(f"✅ Поставив качатись: **{it['title']}** · {kino.gb(size)}. Прогрес — у кінозалі.",
+                              ephemeral=True)
+
+
+class SeasonPick(discord.ui.View):
+    """Серіал: які сезони, а в кожному — усі серії чи вибрані."""
+
+    def __init__(self, iid: int, lay: dict):
+        super().__init__(timeout=900)
+        self.iid, self.lay = iid, lay
+        self.seasons = list(lay["seasons"])
+        self.picked: dict[int, list[int] | None] = {}     # сезон → None (усі) або номери серій (1-based у списку)
+        opts = [discord.SelectOption(label="Усі сезони", value="all", emoji="📺")]
+        for s in self.seasons[:24]:
+            eps = lay["seasons"][s]
+            opts.append(discord.SelectOption(label=f"Сезон {s}", value=str(s),
+                                             description=f"{len(eps)} серій · {kino.gb(sum(e['size'] for e in eps))}"))
+        sel = discord.ui.Select(placeholder="Які сезони качати?", options=opts, min_values=1, max_values=len(opts))
+        sel.callback = self.on_seasons
+        self.add_item(sel)
+
+    def text(self) -> str:
+        it = kino_item(self.iid)
+        return (f"📺 **{it['title']}** — у роздачі {len(self.seasons)} сез., {len(self.lay['videos'])} серій. "
+                "Вибери сезони:")
+
+    async def on_seasons(self, inter: discord.Interaction):
+        vals = inter.data["values"]
+        chosen = self.seasons if "all" in vals else [int(v) for v in vals]
+        self.picked = {s: None for s in chosen}
+        await inter.response.edit_message(content=self.summary(), view=EpisodePick(self))
+
+    def chosen_files(self) -> list[dict]:
+        out = []
+        for s, eps in self.picked.items():
+            lst = self.lay["seasons"][s]
+            out += lst if eps is None else [lst[i - 1] for i in eps if 0 < i <= len(lst)]
+        return out
+
+    def summary(self) -> str:
+        parts = []
+        for s, eps in self.picked.items():
+            n = len(self.lay["seasons"][s])
+            parts.append(f"S{s}: " + ("усі серії" if eps is None else ", ".join(map(str, eps)) or "нічого"))
+        size = sum(f["size"] for f in self.chosen_files())
+        return f"📺 **Вибрано:** {' · '.join(parts)}\n**{len(self.chosen_files())} серій · {kino.gb(size)}**\n" \
+               "-# Для кожного сезону можна лишити «усі серії» або вибрати окремі. Потім — «Качати»."
+
+
+class EpisodePick(discord.ui.View):
+    def __init__(self, sp: SeasonPick):
+        super().__init__(timeout=900)
+        self.sp = sp
+        for s in list(sp.picked)[:4]:                     # у повідомленні — до 5 рядів
+            eps = sp.lay["seasons"][s]
+            if len(eps) <= 24:
+                opts = [discord.SelectOption(label=f"Сезон {s}: усі серії", value="all", default=True)]
+                for i, e in enumerate(eps, 1):
+                    opts.append(discord.SelectOption(label=f"S{s} · серія {e['episode'] or i}", value=str(i),
+                                                     description=os.path.basename(e["name"])[:90]))
+                sel = discord.ui.Select(placeholder=f"Сезон {s}: серії", options=opts, min_values=1,
+                                        max_values=len(opts))
+                sel.callback = self.make_cb(s)
+                self.add_item(sel)
+            else:
+                b = discord.ui.Button(label=f"Сезон {s}: вписати серії", style=discord.ButtonStyle.secondary)
+                b.callback = self.make_modal(s, len(eps))
+                self.add_item(b)
+        go = discord.ui.Button(label="⬇️ Качати", style=discord.ButtonStyle.success)
+        go.callback = self.on_go
+        self.add_item(go)
+
+    def make_cb(self, s: int):
+        async def cb(inter: discord.Interaction):
+            vals = inter.data["values"]
+            self.sp.picked[s] = None if "all" in vals else sorted(int(v) for v in vals)
+            await inter.response.edit_message(content=self.sp.summary(), view=self)
+        return cb
+
+    def make_modal(self, s: int, n: int):
+        async def cb(inter: discord.Interaction):
+            await inter.response.send_modal(RangesModal(self, s, n))
+        return cb
+
+    async def on_go(self, inter: discord.Interaction):
+        chosen = self.sp.chosen_files()
+        if not chosen:
+            return await inter.response.send_message("Нічого не вибрано 🙂", ephemeral=True)
+        await inter.response.edit_message(content=self.sp.summary() + "\n⏳ Ставлю качатись…", view=None)
+        it = kino_item(self.sp.iid)
+        try:
+            ok, _ = await kino_make_room(inter.guild, sum(f["size"] for f in chosen))
+            if not ok:
+                raise kino.KinoError(f"немає місця (ліміт {kino.LIMIT_GB:.0f} ГБ)")
+            files = await qbit().files(it["hash"])
+            await kino_go(inter, self.sp.iid, files, chosen)
+        except (kino.KinoError, httpx.HTTPError) as e:
+            await kino_remove(self.sp.iid, announce=False)
+            kino_set(self.sp.iid, state="error", error=str(e)[:300])
+            await inter.followup.send(f"❌ {e}", ephemeral=True)
+
+
+class RangesModal(discord.ui.Modal, title="Які серії качати"):
+    eps = discord.ui.TextInput(label="Номери серій", placeholder="наприклад: 1-5, 8, 10", max_length=200)
+
+    def __init__(self, view: EpisodePick, season: int, n: int):
+        super().__init__()
+        self.view, self.season, self.n = view, season, n
+        self.eps.label = f"Сезон {season}: серії (усього {n})"
+
+    async def on_submit(self, inter: discord.Interaction):
+        nums = kino.parse_ranges(str(self.eps.value), self.n)
+        self.view.sp.picked[self.season] = nums or None
+        await inter.response.edit_message(content=self.view.sp.summary(), view=self.view)
+
+
+class TitlePick(discord.ui.View):
+    """«Можливо, ти мав на увазі…» — варіанти з TMDB."""
+
+    def __init__(self, options: list[dict]):
+        super().__init__(timeout=600)
+        self.options = options
+        sel = discord.ui.Select(placeholder="Вибери фільм чи серіал", options=[
+            discord.SelectOption(label=f"{o['title']} ({o['year'] or '?'})"[:100], value=str(i),
+                                 emoji="📺" if o["kind"] == "series" else "🎬",
+                                 description=(o["original"] if o["original"] != o["title"] else o["overview"])[:100] or None)
+            for i, o in enumerate(options)])
+        sel.callback = self.on_pick
+        self.add_item(sel)
+
+    async def on_pick(self, inter: discord.Interaction):
+        o = self.options[int(inter.data["values"][0])]
+        await inter.response.edit_message(content=f"🔎 Шукаю роздачі: **{o['title']}** ({o['year'] or '?'})…", view=None)
+        await kino_releases(inter, o["title"], o)
+
+
+class ReleasePick(discord.ui.View):
+    def __init__(self, title: str, tmdb: dict | None, rels: list[kino.Release]):
+        super().__init__(timeout=600)
+        self.title, self.tmdb, self.rels = title, tmdb, rels
+        opts = []
+        for i, r in enumerate(rels[:20]):
+            opts.append(discord.SelectOption(
+                label=f"{' · '.join(r.tags)} · {kino.gb(r.size)} · {r.seeders}🌱"[:100], value=str(i),
+                description=r.title[:100], emoji="⭐" if i == 0 else None))
+        sel = discord.ui.Select(placeholder="Вибери роздачу (⭐ — найкраща для браузера)", options=opts)
+        sel.callback = self.on_pick
+        self.add_item(sel)
+
+    async def on_pick(self, inter: discord.Interaction):
+        r = self.rels[int(inter.data["values"][0])]
+        await inter.response.edit_message(content=f"⏳ Беру торент: `{r.title[:150]}`…", view=None)
+        t = self.tmdb or {}
+        kind = t.get("kind") or ("series" if r.series else "movie")
+        try:
+            await kino_start(inter, title=t.get("title") or self.title, year=t.get("year") or r.year, kind=kind,
+                             tmdb=self.tmdb, release=r.title, size=r.size, link=r.link)
+        except (kino.KinoError, httpx.HTTPError) as e:
+            await inter.followup.send(f"❌ {e}", ephemeral=True)
+
+
+async def kino_releases(inter: discord.Interaction, query: str, tmdb: dict | None) -> None:
+    """Пошук роздач на Толоці (українська й оригінальна назви) → меню вибору."""
+    queries = [query]
+    if tmdb and tmdb.get("original") and tmdb["original"].lower() != query.lower():
+        queries.append(tmdb["original"])
+    want_year = tmdb.get("year") if tmdb else None
+    found: dict[str, kino.Release] = {}
+    async with httpx.AsyncClient() as c:
+        for q in queries:
+            try:
+                for r in await kino.search(q, c, want_year):
+                    found.setdefault(r.title, r)
+            except (kino.KinoError, httpx.HTTPError, ET.ParseError) as e:
+                return await inter.followup.send(f"❌ Пошук на Толоці не вдався: {e}", ephemeral=True)
+    rels = [r for r in found.values() if not r.too_big_res and not r.is3d and r.size <= KINO_MAX_GB * 2**30]
+    if tmdb and tmdb.get("kind") == "movie":
+        rels = [r for r in rels if not r.series]
+    if want_year:
+        rels = [r for r in rels if not r.year or abs(r.year - want_year) <= 1 or r.series]
+    rels.sort(key=lambda r: -r.score)
+    skipped = len(found) - len(rels)
+    if not rels:
+        return await inter.followup.send(
+            f"😕 На Толоці не знайшов підходящих роздач для **{query}**"
+            + (f" (відкинув {skipped}: 4K, завеликі або інший рік)" if skipped else "") + ".", ephemeral=True)
+    note = f"\n-# Сховав {skipped}: 4K/2K, 3D, понад {KINO_MAX_GB} ГБ або інший рік." if skipped else ""
+    await inter.followup.send(
+        f"🍿 **{(tmdb or {}).get('title') or query}** — {len(rels)} роздач. H.265 ⚠️ може не грати в деяких браузерах."
+        + note, view=ReleasePick(query, tmdb, rels), ephemeral=True)
+
+
+kino_group = app_commands.Group(name="кіно", description="Кінозал: пошук і завантаження фільмів", guild_only=True)
+
+
+async def kino_guard(inter: discord.Interaction) -> bool:
+    if not kino.configured():
+        await inter.response.send_message("Кінозал ще не налаштований на сервері.", ephemeral=True)
+        return False
+    if not isinstance(inter.user, discord.Member) or not kino_allowed(inter.user):
+        r = kino_role(inter.guild)
+        await inter.response.send_message(
+            f"🔒 Кінозал — лише для ролі {r.mention if r else '(ще не створена: `/setup kino`)'}.", ephemeral=True)
+        return False
+    return True
+
+
+@kino_group.command(name="знайти", description="Знайти фільм чи серіал на Толоці й поставити качатись")
+@app_commands.describe(назва="Як називається (можна з опечатками, українською чи англійською)")
+async def kino_find(inter: discord.Interaction, назва: str):
+    if not await kino_guard(inter):
+        return
+    await inter.response.defer(ephemeral=True, thinking=True)
+    q = назва.strip()[:100]
+    async with httpx.AsyncClient() as c:
+        try:
+            options = await kino.tmdb_search(q, c)
+        except httpx.HTTPError:
+            options = []
+    if not options:                                       # без TMDB — шукаємо одразу на Толоці
+        return await kino_releases(inter, q, None)
+    exact = [o for o in options if q.lower() in (o["title"].lower(), o["original"].lower())]
+    if len(exact) == 1:
+        return await kino_releases(inter, exact[0]["title"], exact[0])
+    head = "🔎 Ось що знайшов" if exact else f"🤔 Точно «{q}» не знайшов. Можливо, ти мав на увазі"
+    await inter.followup.send(head + ":", view=TitlePick(options), ephemeral=True)
+
+
+@kino_group.command(name="додати", description="Додати свій торент: файл .torrent або magnet-посилання")
+@app_commands.describe(файл="Файл .torrent", magnet="Або magnet-посилання", назва="Як назвати (необов'язково)")
+async def kino_add(inter: discord.Interaction, файл: discord.Attachment | None = None, magnet: str | None = None,
+                   назва: str | None = None):
+    if not await kino_guard(inter):
+        return
+    if not файл and not (magnet or "").startswith("magnet:"):
+        return await inter.response.send_message("Додай файл .torrent або magnet-посилання.", ephemeral=True)
+    await inter.response.defer(ephemeral=True, thinking=True)
+    data = await файл.read() if файл else None
+    if data is not None and (not data.startswith(b"d") or len(data) > 5 * 2**20):
+        return await inter.followup.send("Це не схоже на .torrent файл.", ephemeral=True)
+    title = назва or (файл.filename.rsplit(".", 1)[0] if файл else "") or "Без назви"
+    if magnet and not назва:
+        m = re.search(r"[?&]dn=([^&]+)", magnet)
+        if m:
+            title = httpx.QueryParams("x=" + m.group(1))["x"]
+    meta = kino.parse_release(title)
+    clean = re.split(r"[\(\[]|\b(19|20)\d{2}\b|\b\d{3,4}p\b", title)[0].replace(".", " ").strip() or title
+    try:
+        await kino_start(inter, title=clean[:100], year=meta["year"], kind="series" if meta["series"] else "movie",
+                         tmdb=None, release=title, size=0, torrent=data, magnet=magnet)
+    except (kino.KinoError, httpx.HTTPError) as e:
+        await inter.followup.send(f"❌ {e}", ephemeral=True)
+
+
+STATE_ICON = {"meta": "⏳", "choosing": "🤔", "downloading": "⬇️", "processing": "🔧", "ready": "✅", "error": "❌"}
+
+
+@kino_group.command(name="список", description="Що є в кінозалі й що качається")
+async def kino_list(inter: discord.Interaction):
+    if not await kino_guard(inter):
+        return
+    rows = db.q("SELECT * FROM kino_items WHERE guild_id=? AND state!='removed' ORDER BY id DESC LIMIT 25",
+                (inter.guild_id,))
+    lines = []
+    for r in rows:
+        year = f" ({r['year']})" if r["year"] else ""
+        size = kino.gb(r["size"]) if r["size"] else "?"
+        pct = f" · {r['pct'] * 100:.0f}%" if r["state"] in ("downloading", "processing") else ""
+        lines.append(f"{STATE_ICON.get(r['state'], '•')} **{r['title']}**{year} · {size}{pct}")
+    try:
+        used = await kino_disk()
+        disk = f"💾 Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ"
+    except (kino.KinoError, httpx.HTTPError):
+        disk = ""
+    e = discord.Embed(color=KINO_COLOR, title="🎬 Кінозал", description="\n".join(lines) or "Поки порожньо. `/кіно знайти`")
+    if disk:
+        e.set_footer(text=disk)
+    await inter.response.send_message(embed=e, ephemeral=True, **site("/kino", "🎬 Кінозал на сайті"))
+
+
+async def kino_ac(inter: discord.Interaction, current: str) -> list[app_commands.Choice[int]]:
+    rows = db.q("SELECT id, title, year, state FROM kino_items WHERE guild_id=? AND state!='removed'"
+                " AND title LIKE ? ORDER BY id DESC LIMIT 25", (inter.guild_id, f"%{current}%"))
+    return [app_commands.Choice(name=f"{STATE_ICON.get(r['state'], '')} {r['title']} ({r['year'] or '?'})"[:100],
+                                value=r["id"]) for r in rows]
+
+
+@kino_group.command(name="видалити", description="Видалити фільм чи скасувати завантаження")
+@app_commands.describe(фільм="Що видалити")
+@app_commands.autocomplete(фільм=kino_ac)
+async def kino_delete(inter: discord.Interaction, фільм: int):
+    if not await kino_guard(inter):
+        return
+    it = kino_item(фільм)
+    if not it or it["guild_id"] != inter.guild_id or it["state"] == "removed":
+        return await inter.response.send_message("Такого немає.", ephemeral=True)
+    if it["added_by"] != inter.user.id and not inter.user.guild_permissions.manage_guild:
+        return await inter.response.send_message("Видалити може той, хто додав, або адмін.", ephemeral=True)
+    await inter.response.defer(ephemeral=True)
+    await kino_remove(фільм)
+    await inter.followup.send(f"🗑️ Видалено: **{it['title']}**.", ephemeral=True)
+
+
+@setup_group.command(name="kino", description="Кінозал: створити канал 🎬кінозал і роль 🍿 Кіноклуб (або вказати свої)")
+@app_commands.describe(channel="Готовий канал (інакше створю #🎬кінозал)", role="Готова роль (інакше створю 🍿 Кіноклуб)")
+@app_commands.check(_need_manage)
+async def setup_kino(inter: discord.Interaction, channel: discord.TextChannel | None = None,
+                     role: discord.Role | None = None):
+    g = inter.guild
+    await inter.response.defer(ephemeral=True)
+    try:
+        if role is None:
+            role = kino_role(g) or await g.create_role(name=KINO_ROLE_NAME, colour=discord.Colour(0xC6EF5F),
+                                                       mentionable=True, reason=f"/setup kino від {inter.user}")
+        if channel is None:
+            s = db.settings(g.id)
+            channel = bot.get_channel(s["kino_channel"]) if s and s["kino_channel"] else None
+        if channel is None:
+            overwrites = {
+                g.default_role: discord.PermissionOverwrite(view_channel=False),
+                role: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
+                g.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True),
+            }
+            channel = await g.create_text_channel(KINO_CHANNEL_NAME, overwrites=overwrites,
+                                                  topic="Кінозал: /кіно знайти <назва> — бот скачає, а фільм з'явиться на сайті",
+                                                  reason=f"/setup kino від {inter.user}")
+    except discord.HTTPException as e:
+        return await inter.followup.send(f"❌ Не вийшло: {getattr(e, 'text', '') or e}. "
+                                         "Мені потрібні права «Керувати ролями» й «Керувати каналами».", ephemeral=True)
+    db.set_setting(g.id, "kino_channel", channel.id)
+    db.set_setting(g.id, "kino_role", role.id)
+    await inter.followup.send(
+        f"✅ Кінозал: {channel.mention}, доступ — {role.mention}.\n"
+        f"Видай роль тим, хто дивитиметься. Додавати: `/кіно знайти назва`.", ephemeral=True)
+
+
+@tasks.loop(seconds=15)
+async def kino_loop():
+    """Прогрес завантажень, передача у воркер, готовність, роздача й прибирання оригіналів."""
+    if not kino.configured():
+        return
+    rows = db.q("SELECT * FROM kino_items WHERE state IN ('downloading','processing') OR seeding=1")
+    if not rows:
+        return
+    try:
+        torrents = {t["hash"]: t for t in await qbit().all()}
+    except (kino.KinoError, httpx.HTTPError) as e:
+        log.warning("kino qbit: %s", e)
+        return
+    async with httpx.AsyncClient() as c:
+        for it in rows:
+            t = torrents.get(it["hash"] or "")
+            try:
+                if it["state"] == "downloading":
+                    if not t:
+                        kino_set(it["id"], state="error", error="торент зник з qBittorrent")
+                    elif t["state"] in ("error", "missingFiles"):
+                        kino_set(it["id"], state="error", error=f"qBittorrent: {t['state']}")
+                    elif t["progress"] >= 1 or t["state"] in ("uploading", "stalledUP", "queuedUP", "pausedUP",
+                                                                 "stoppedUP", "forcedUP"):
+                        files = [f"k{it['id']}/{f['name']}" for f in json.loads(it["files"] or "[]")]
+                        await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": files})
+                        kino_set(it["id"], state="processing", pct=0, seeding=1)
+                    else:
+                        changed = abs(t["progress"] - (it["pct"] or 0)) >= 0.01
+                        kino_set(it["id"], pct=t["progress"], speed=t["dlspeed"], eta=t["eta"])
+                        if not changed:
+                            continue
+                elif it["state"] == "processing":
+                    st = await kino.worker("GET", f"/status?id=k{it['id']}", c)
+                    if st.get("state") == "done":
+                        kino_set(it["id"], state="ready", pct=1, ready_ts=now_ts(),
+                                 meta=json.dumps(st.get("meta") or {}, ensure_ascii=False))
+                        g = bot.get_guild(it["guild_id"])
+                        ch = bot.get_channel(it["channel_id"] or 0)
+                        if g and ch:
+                            await ch.send(f"<@{it['added_by']}> 🎬 **{it['title']}** готовий!",
+                                          reference=ch.get_partial_message(it["msg_id"]) if it["msg_id"] else None,
+                                          mention_author=False)
+                    elif st.get("state") == "error":
+                        kino_set(it["id"], state="error", error=st.get("error"))
+                        if it["hash"]:
+                            await qbit().delete(it["hash"], files=True)
+                    elif st.get("state") == "unknown":            # воркер перезапускався — повторити
+                        files = [f"k{it['id']}/{f['name']}" for f in json.loads(it["files"] or "[]")]
+                        await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": files})
+                        continue
+                    else:
+                        new = (st.get("pct") or 0) / 100
+                        if abs(new - (it["pct"] or 0)) < 0.03:
+                            continue
+                        kino_set(it["id"], pct=new)
+                if it["seeding"] and it["state"] in ("ready", "error", "removed"):
+                    # оригінал роздаємо до рейтингу 1.0 або KINO_SEED_DAYS днів, потім лишається лише версія для сайту
+                    done = (it["state"] != "ready" or not t or (t.get("ratio") or 0) >= 1.0
+                            or now_ts() - (it["ready_ts"] or now_ts()) > KINO_SEED_DAYS * DAY)
+                    if done:
+                        if t:
+                            await qbit().delete(t["hash"], files=True)
+                        kino_set(it["id"], seeding=0)
+                    continue
+            except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+                log.warning("kino item %s: %s", it["id"], e)
+                continue
+            await kino_refresh_msg(it["id"])
 
 
 def main() -> None:
