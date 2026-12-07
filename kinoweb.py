@@ -967,8 +967,8 @@ async def kino_app_page(request: Request):
     latest = app_name(APP_LATEST)
     v = app_version(request)
     if v is not None:                                   # відкрито в самій програмі — сторінка оновлення
-        body = ('<p><a class="k-btn" href="/kino">← До кінозалу</a></p>'
-                + W.head("📲 Оновлення програми", f"Остання версія — {latest}."))
+        body = (W.head(                                  # «← Назад» угорі додає kino.js у програмі
+"📲 Оновлення програми", f"Остання версія — {latest}."))
         if v >= APP_LATEST:
             body += (f'<section class="card k-upd ok"><h2>✅ У тебе актуальна версія {esc(app_name(v))}</h2>'
                      '<p class="muted">Нічого робити не треба. Коли вийде нова — тут і в кінозалі з\'явиться кнопка.</p></section>')
@@ -1018,11 +1018,10 @@ async def kino_app_page(request: Request):
 
 @app.get("/tv.apk")
 async def kino_apk(request: Request):
-    """APK — лише через Tailscale (без входу: Downloader на телевізорі не має сесії)."""
-    if not via_tailnet(request):
-        return Response("Лише через Tailscale", status_code=403)
+    """APK — без входу й без Tailscale: оновлення з програми відкриває звичайний браузер (у нього нема ні сесії,
+    ні часто Tailscale), Downloader на телевізорі — теж. Секретів у файлі нема, сам кінозал однаково вимагає входу."""
     if not os.path.isfile(APK):
-        return Response("Not found", status_code=404)
+        return Response("Файл програми ще не викладено", status_code=404, media_type="text/plain; charset=utf-8")
     return FileResponse(APK, media_type="application/vnd.android.package-archive", filename="kinozal.apk",
                         headers={"Cache-Control": "no-cache"})
 
