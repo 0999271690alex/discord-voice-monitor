@@ -172,23 +172,43 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
+    /** Головна кінозалу (каталог) — звідси «Назад» виходить з програми. */
+    private static boolean isHome(String url) {
+        if (url == null) return false;
+        Uri u = Uri.parse(url);
+        String p = u.getPath() == null ? "" : u.getPath();
+        return Net.HOST.equals(u.getHost()) && (p.equals("/kino") || p.equals("/kino/")) && u.getQuery() == null;
+    }
+
+    /** Сторінки, на які «назад» не повертаємо: вхід (одразу перекидає вперед — «Назад» крутився б по колу). */
+    private static boolean skip(String url, String cur) {
+        if (url == null || url.startsWith("data:") || url.equals(cur)) return true;
+        String p = Uri.parse(url).getPath();
+        return p == null || p.startsWith("/kino/login") || p.startsWith("/login") || p.equals("/callback");
+    }
+
+    /**
+     * «Назад» на пульті: з повноекранного відео — вийти з нього; з головної — вийти з програми (до ТВ);
+     * інакше — на попередню справжню сторінку, а якщо такої нема — на головну кінозалу.
+     */
     private void goBack() {
-        if (fullView != null) exitFull();
-        else if (web.canGoBack()) web.goBack();
-        else finish();
+        if (fullView != null) { exitFull(); return; }
+        String cur = web.getUrl();
+        if (isHome(cur)) { finish(); return; }
+        android.webkit.WebBackForwardList h = web.copyBackForwardList();
+        for (int i = h.getCurrentIndex() - 1; i >= 0; i--) {
+            String url = h.getItemAtIndex(i).getUrl();
+            if (!skip(url, cur)) { web.goBackOrForward(i - h.getCurrentIndex()); return; }
+        }
+        web.loadUrl(Net.BASE + "/kino");
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && fullView != null) {
-            if (e.getAction() == KeyEvent.ACTION_UP) exitFull();
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {               // натискання ловимо, дію робимо на відпусканні
+            if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) goBack();
             return true;
         }
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && e.getAction() == KeyEvent.ACTION_UP && web.canGoBack()) {
-            web.goBack();
-            return true;
-        }
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && web.canGoBack()) return true;
         return super.dispatchKeyEvent(e);
     }
 

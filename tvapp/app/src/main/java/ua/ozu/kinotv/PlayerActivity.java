@@ -92,7 +92,12 @@ public class PlayerActivity extends Activity {
         view.setShowNextButton(false);
         view.setShowPreviousButton(false);
         view.setControllerShowTimeoutMs(4000);
+        // Чорне тло всюди: на деяких ТВ (TCL, Android 8) тема світла, і над/під широким кадром світились смуги
+        view.setShutterBackgroundColor(Color.BLACK);
+        view.setBackgroundColor(Color.BLACK);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.BLACK));
         FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
         root.addView(view, new FrameLayout.LayoutParams(-1, -1));
         skip = overlayButton();
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
