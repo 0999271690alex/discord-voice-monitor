@@ -407,3 +407,22 @@ html:has(.k-hero) { overflow-x: clip; }
 .k-latercard .k-later { width: 100%; justify-content: flex-start; }
 .k-inl { display: inline; margin: 0; }
 h2 .muted.small { font-weight: 400; margin-left: 8px; }
+
+/* нижнє меню на телефоні (на ширших екранах і в телевізорі його нема) */
+.k-dock { display: none; }
+@media (max-width: 700px) {
+  .k-dock { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; justify-content: space-around;
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); background: rgba(21, 20, 18, .94);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-top: 1px solid rgba(127, 127, 127, .25);
+    transition: transform .25s ease; }
+  .k-dock a { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 2px;
+    min-height: 48px; justify-content: center; border-radius: 10px; color: inherit; text-decoration: none;
+    font-size: 11px; line-height: 1.1; opacity: .75; }
+  .k-dock a span { font-size: 21px; }
+  .k-dock a[aria-current] { opacity: 1; color: var(--k-accent, #c6ef5f); font-weight: 700; background: rgba(198, 239, 95, .1); }
+  .k-dock a:active { background: rgba(127, 127, 127, .2); }
+  .k-dock-auto { transform: translateY(110%); }
+  .k-dock-auto.show { transform: none; }
+  body:has(.k-dock) { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 700px) and (prefers-reduced-motion: reduce) { .k-dock { transition: none; } }

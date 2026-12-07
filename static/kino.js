@@ -624,3 +624,13 @@
   roomBtn.addEventListener('click', function () { setRoom(!room); });
   setRoom(room);
 })();
+
+// Нижнє меню на телефоні: на каталозі виринає знизу, коли кнопки вгорі сховались під час гортання
+(function () {
+  var dock = document.querySelector('.k-dock-auto');
+  var top = document.querySelector('.k-headr');
+  if (!dock || !top || !('IntersectionObserver' in window)) { if (dock) dock.classList.add('show'); return; }
+  new IntersectionObserver(function (es) {
+    dock.classList.toggle('show', !es[0].isIntersecting && es[0].boundingClientRect.top < 0);
+  }).observe(top);
+})();

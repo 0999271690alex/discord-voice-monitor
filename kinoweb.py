@@ -352,7 +352,7 @@ async def kino_catalog(request: Request):
                      '<p class="muted" id="knone" hidden>Нічого не знайшлося.</p></section>')
     elif not busy:
         parts.append(W.empty("Поки порожньо. Знайди щось командою /кіно знайти у Discord.", "🍿"))
-    return kpage("Кінозал", "".join(parts), user)
+    return kpage("Кінозал", "".join(parts), user, dock="/kino")
 
 
 def tailnet_note() -> str:
@@ -360,9 +360,24 @@ def tailnet_note() -> str:
             'Увімкни Tailscale на цьому пристрої й онови сторінку.</div>')
 
 
+DOCK = [("/kino", "🎬", "Каталог"), ("/kino/recs", "💡", "Порадь"), ("/kino/later", "🕓", "Мій список"),
+        ("/kino/wish", "🎰", "Рулетка"), ("/kino/history", "📜", "Історія")]
+
+
+def dock_html(active: str) -> str:
+    """Нижнє меню для телефона (на ширших екранах і телевізорі не показується — див. kino.css).
+    На каталозі виринає знизу, коли кнопки вгорі сторінки сховались під час гортання."""
+    items = "".join(f'<a href="{href}"{" aria-current=page" if href == active else ""}>'
+                    f'<span aria-hidden="true">{ico}</span>{name}</a>' for href, ico, name in DOCK)
+    auto = " k-dock-auto" if active == "/kino" else ""
+    return f'<nav class="k-dock{auto}" aria-label="Меню кінозалу">{items}</nav>'
+
+
 def kpage(title: str, body: str, user: dict | None, status: int = 200, player: bool = False,
-          refresh: int = 0) -> HTMLResponse:
-    """Звичайна сторінка сайту + стилі й скрипти кінозалу."""
+          refresh: int = 0, dock: str = "") -> HTMLResponse:
+    """Звичайна сторінка сайту + стилі й скрипти кінозалу. dock — шлях активного пункту нижнього меню (телефон)."""
+    if dock and user:
+        body += dock_html(dock)
     resp = W.page(title, body, user, active="/kino", status=status)
     extra = f'<link rel="stylesheet" href="{W.asset("kino.css")}">'
     if refresh:
@@ -396,7 +411,7 @@ async def kino_history(request: Request):
                     '<a class="k-btn" href="/kino">← до кінозалу</a>')]
     if not rows:
         parts.append(W.empty("Ще нічого не дивились — саме час почати.", "🍿"))
-        return kpage("Історія переглядів", "".join(parts), user)
+        return kpage("Історія переглядів", "".join(parts), user, dock="/kino/history")
 
     def secs(r) -> float:
         return max(0.0, min(r["pos"] or 0, r["dur"] or 0))
@@ -456,7 +471,7 @@ async def kino_history(request: Request):
         blocks.append(f'<section class="card"><h2>{label} <span class="muted small">· {fmt_hours(day_secs)}</span></h2>'
                       f'<ul class="k-hist">{"".join(items)}</ul></section>')
     parts.append("".join(blocks))
-    return kpage("Історія переглядів", "".join(parts), user)
+    return kpage("Історія переглядів", "".join(parts), user, dock="/kino/history")
 
 
 MONTHS = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня",

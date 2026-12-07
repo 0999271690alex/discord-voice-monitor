@@ -401,7 +401,7 @@ async def wish_page(request: Request):
         lis = "".join(f'<li>{esc(w["title"])} <a href="/kino/manage/{w["item_id"]}" class="muted small">→ у кінозалі</a></li>'
                       for w in taken)
         parts.append(f'<section class="card"><h2>Уже взяли</h2><ul class="k-taken">{lis}</ul></section>')
-    return K.kpage("Список бажаного", "".join(parts), user)
+    return K.kpage("Список бажаного", "".join(parts), user, dock="/kino/wish")
 
 
 # ─── Що подивитись (рекомендації) і «Подивитись пізніше» ────────────────────
@@ -504,7 +504,7 @@ async def later_page(request: Request):
                      "на сторінці фільму чи в «💡 Що подивитись».", '<a class="k-btn" href="/kino/recs">💡 Що подивитись</a>')
             + (f'<section class="card"><ul class="k-recs">{"".join(items)}</ul></section>' if items else
                W.empty("Поки порожньо. Відкрий фільм і натисни «🕓 Подивитись пізніше».", "🕓")))
-    return K.kpage("Мій список", body, user)
+    return K.kpage("Мій список", body, user, dock="/kino/later")
 
 
 def rec_card(tok: str, uid: int, kind: str, tid: int, title: str, year, poster, rating, because: list, rel: dict | None,
@@ -574,7 +574,7 @@ async def recs_page(request: Request):
                      + '</section>')
     elif RECS_BUSY["on"]:
         parts.append('<section class="card"><p>⏳ Шукаю поради для клубу на Толоці — хвилинка, онови сторінку.</p></section>')
-    return K.kpage("Що подивитись", "".join(parts), user)
+    return K.kpage("Що подивитись", "".join(parts), user, dock="/kino/recs")
 
 
 async def recs_refresh_job() -> None:
