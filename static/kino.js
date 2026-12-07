@@ -441,8 +441,9 @@
     });
     nextBtn.addEventListener('click', function () { save(true); });
   }
-  var nextCard = document.getElementById('knextcard');
-  if (nextCard) nextCard.addEventListener('click', function () { save(true); });
+  document.querySelectorAll('.k-nextcard').forEach(function (c) {   // праворуч (ТБ/ПК) і під плеєром (телефон)
+    c.addEventListener('click', function () { save(true); });
+  });
   // ⏭ системна «наступна»: клавіша на клавіатурі, кнопка в медіапанелі браузера/Windows і на екрані блокування
   // телефону — працює й у браузерному повному екрані, куди сайт своїх кнопок додати не може
   var nextHref = kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : '');

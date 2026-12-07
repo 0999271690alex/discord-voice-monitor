@@ -370,3 +370,10 @@ html:has(.k-hero) { overflow-x: clip; }
 .k-upd.old h2 { color: #ffb454; }
 .k-ver h3 { margin: 14px 0 4px; font-size: 1rem; }
 .k-ver ul { margin: 0; padding-left: 22px; display: grid; gap: 4px; }
+/* «Наступна серія» під плеєром — лише коли бокова колонка йде вниз (телефон) */
+.k-nextm { display: none; }
+@media (max-width: 900px) {
+  .k-nextm { display: block; margin-top: 14px; }
+  .k-nextm .k-nextcard { margin-bottom: 0; }
+  #knextcard { display: none; }
+}
