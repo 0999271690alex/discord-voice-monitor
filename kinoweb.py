@@ -839,11 +839,13 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
         return JSONResponse({"error": "forbidden"}, status_code=403)
     if not it or it["state"] != "ready":
         return JSONResponse({"error": "not ready"}, status_code=404)
+    it = await sync_intro(it)
     files = meta_of(it).get("files", [])
     if not files:
         return JSONResponse({"error": "no files"}, status_code=404)
     _, f, resume = pick_episode(uid, iid, files, n)
     n = f["n"]
+    intro = f.get("intro") or []
     base = W.WEB_URL + media_base(uid, iid, n)
     nx = next_episode(it, n)
     title = it["title"] + (f" ({it['year']})" if it["year"] else "")
@@ -852,6 +854,8 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
         "episode": ep_label(f, n) if it["kind"] == "series" else "",
         "src": base + "master.m3u8", "resume": round(resume, 1), "dur": f.get("duration") or 0,
         "next": nx[1] if nx else None, "next_iid": nx[0] if nx else None,
+        "intro": [round(float(x), 1) for x in intro] if len(intro) == 2 else None,
+        "outro": round(float(f["outro"]), 1) if f.get("outro") else None,
         "subs": [{"url": base + s["file"], "lang": lang2(s["lang"]), "label": s["label"]} for s in f.get("subs", [])],
     }, headers={"Cache-Control": "no-store"})
 

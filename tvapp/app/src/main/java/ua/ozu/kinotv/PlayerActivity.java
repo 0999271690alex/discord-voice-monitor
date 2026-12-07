@@ -6,9 +6,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import androidx.annotation.OptIn;
@@ -85,7 +92,14 @@ public class PlayerActivity extends Activity {
         view.setShowNextButton(false);
         view.setShowPreviousButton(false);
         view.setControllerShowTimeoutMs(4000);
-        setContentView(view);
+        FrameLayout root = new FrameLayout(this);
+        root.addView(view, new FrameLayout.LayoutParams(-1, -1));
+        skip = overlayButton();
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        int m = dp(48);
+        lp.setMargins(m, m, m, dp(96));
+        root.addView(skip, lp);
+        setContentView(root);
         hideBars();
 
         player = new ExoPlayer.Builder(this)
@@ -100,6 +114,87 @@ public class PlayerActivity extends Activity {
 
         load(want >= 0 ? want : null);
         h.postDelayed(tick, 1000);
+    }
+
+    // ── Кнопка поверх відео: «Пропустити заставку» / «Наступна серія» ───────
+
+    private Button skip;
+    private int skipMode;                  // 0 — схована, 1 — заставка, 2 — наступна серія
+    private double[] intro;                // [від, до] у секундах або null
+    private double outro;                  // початок титрів, 0 — невідомо
+    private boolean introDismissed, nextDismissed, switching;
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private Button overlayButton() {
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        b.setTextColor(Color.WHITE);
+        b.setPadding(dp(28), dp(14), dp(28), dp(14));
+        GradientDrawable idle = new GradientDrawable();
+        idle.setCornerRadius(dp(12));
+        idle.setColor(0xCC1E1E28);
+        idle.setStroke(dp(2), 0x66FFFFFF);
+        GradientDrawable focus = new GradientDrawable();
+        focus.setCornerRadius(dp(12));
+        focus.setColor(0xF2FFFFFF);
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[]{android.R.attr.state_focused}, focus);
+        bg.addState(new int[]{}, idle);
+        b.setBackground(bg);
+        b.setOnFocusChangeListener((v, f) -> b.setTextColor(f ? 0xFF111111 : Color.WHITE));
+        b.setFocusable(true);
+        b.setVisibility(View.GONE);
+        b.setOnClickListener(v -> onSkip());
+        return b;
+    }
+
+    private void onSkip() {
+        if (skipMode == 1 && intro != null) {
+            introDismissed = true;
+            showSkip(0);
+            player.seekTo((long) (intro[1] * 1000));     // свій перемот — піде в кімнату як «seek»
+        } else if (skipMode == 2) {
+            goNext();
+        }
+    }
+
+    private void goNext() {
+        if (nextN == null || switching || closed) return;
+        switching = true;
+        showSkip(0);
+        savePos(true);
+        closeWs();
+        iid = nextIid;
+        load(nextN);
+    }
+
+    private void showSkip(int mode) {
+        if (mode == skipMode) return;
+        skipMode = mode;
+        if (mode == 0) {
+            if (skip.hasFocus()) view.requestFocus();
+            skip.setVisibility(View.GONE);
+            return;
+        }
+        skip.setText(mode == 1 ? "⏭  Пропустити заставку" : "Наступна серія  ➜");
+        skip.setVisibility(View.VISIBLE);
+        if (!view.isControllerFullyVisible()) skip.requestFocus();
+    }
+
+    /** Що показати зараз: заставка — поки вона йде, «наступна» — з титрів (або останні 60 с). */
+    private void updateSkip() {
+        if (switching || player.getPlaybackState() == Player.STATE_IDLE) { showSkip(0); return; }
+        double t = pos();
+        long d = player.getDuration();
+        double dur = d != C.TIME_UNSET && d > 0 ? d / 1000.0 : dur0;
+        if (intro != null && !introDismissed && t >= intro[0] && t < intro[1] - 1) { showSkip(1); return; }
+        boolean credits = outro > 0 ? t >= outro - 0.5 : dur > 120 && dur - t <= 60;
+        if (nextN != null && !nextDismissed && credits && t > 5) { showSkip(2); return; }
+        showSkip(0);
     }
 
     private void hideBars() {
@@ -134,6 +229,12 @@ public class PlayerActivity extends Activity {
             nextIid = j.isNull("next_iid") ? iid : j.getInt("next_iid");
             resume = j.optDouble("resume", 0);
             dur0 = j.optDouble("dur", 0);
+            JSONArray ia = j.optJSONArray("intro");
+            intro = ia != null && ia.length() == 2 && ia.getDouble(1) > ia.getDouble(0)
+                    ? new double[]{ia.getDouble(0), ia.getDouble(1)} : null;
+            outro = j.isNull("outro") ? 0 : j.optDouble("outro", 0);
+            introDismissed = nextDismissed = switching = false;
+            showSkip(0);
             String title = j.getString("title");
             String ep = j.optString("episode", "");
 
@@ -190,11 +291,10 @@ public class PlayerActivity extends Activity {
             if (state == Player.STATE_READY) apply(false);
             if (state == Player.STATE_ENDED) {
                 savePos(true);
-                if (nextN != null) {
+                if (nextN != null && !switching) {
                     toast("Наступна серія за 5 секунд…");
-                    Integer go = nextN;
-                    int goIid = nextIid;
-                    h.postDelayed(() -> { if (!closed) { closeWs(); iid = goIid; load(go); } }, 5000);
+                    int was = n, wasIid = iid;
+                    h.postDelayed(() -> { if (n == was && iid == wasIid) goNext(); }, 5000);
                 }
             }
         }
@@ -269,6 +369,7 @@ public class PlayerActivity extends Activity {
             if (closed) return;
             h.postDelayed(this, 1000);
             if (player.isPlaying()) savePos(false);
+            updateSkip();
             if (st == null || ws == null || player.getPlaybackState() != Player.STATE_READY) return;
             double d = pos() - expected();
             if (st.playing) {
@@ -436,6 +537,25 @@ public class PlayerActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        int k = e.getKeyCode();
+        if (k == KeyEvent.KEYCODE_MEDIA_NEXT) {                  // кнопка ⏭ на пульті
+            if (e.getAction() == KeyEvent.ACTION_DOWN && nextN != null) goNext();
+            return true;
+        }
+        if (skipMode != 0 && !view.isControllerFullyVisible()) {
+            // кнопка поверх відео: OK — натиснути, «Назад» — сховати до кінця серії
+            if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) {
+                if (e.getAction() == KeyEvent.ACTION_UP) onSkip();
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_BACK) {
+                if (e.getAction() == KeyEvent.ACTION_UP) {
+                    if (skipMode == 1) introDismissed = true; else nextDismissed = true;
+                    showSkip(0);
+                }
+                return true;
+            }
+        }
         if (e.getAction() == KeyEvent.ACTION_DOWN && !view.isControllerFullyVisible()) {
             switch (e.getKeyCode()) {
                 case KeyEvent.KEYCODE_DPAD_LEFT:
