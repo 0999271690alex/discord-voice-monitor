@@ -425,9 +425,11 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
   .k-headr a { display: none; }
   .k-headr a.k-appl { display: inline-flex; margin-left: 0; }     /* у браузері — де скачати програму */
   .app .k-headr a.k-updl.btn { display: inline-flex; margin-left: 0; }
-  .app .k-headr a.k-updl.k-btn { display: none; }
+  .app .k-headr a.k-updl.k-btn { display: inline-flex; margin-left: 0; }
+  body .k-applink { display: block; text-align: center; margin: 28px 0 8px; font-size: 14px; }
   body:has(.k-dock) { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
 }
+.k-applink { display: none; }
 @media (max-width: 700px) and (prefers-reduced-motion: reduce) { .k-dock { transition: none; } }
 
 /* «Знайти або додати»: пояснення під полем */

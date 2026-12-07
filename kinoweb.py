@@ -395,7 +395,8 @@ def dock_html(active: str) -> str:
     На телефоні замість кнопок угорі каталогу (там лишається пошук)."""
     items = "".join(f'<a href="{href}"{" aria-current=page" if href == active else ""}>'
                     f'<span aria-hidden="true">{ico}</span>{name}</a>' for href, ico, name in DOCK)
-    return f'<nav class="k-dock" aria-label="Меню кінозалу">{items}</nav>'
+    return ('<p class="k-applink"><a href="/kino/app">📲 Програма для телефона й ТВ · оновлення</a></p>'
+            f'<nav class="k-dock" aria-label="Меню кінозалу">{items}</nav>')
 
 
 def kpage(title: str, body: str, user: dict | None, status: int = 200, player: bool = False,
