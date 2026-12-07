@@ -215,8 +215,25 @@
   // ── Реакції: вилітають у всіх, хто дивиться разом; пишуться в теплову карту ──
   var flies = document.getElementById('kflies'), reactBar = document.getElementById('kreacts');
   var heat = document.getElementById('kheat');
+  // перемикач 🙈: сховати реакції (свої кнопки й чужі емодзі на екрані); пам'ятаємо в браузері
+  var noReact = localStorage.getItem('kino-noreact') === '1';
+  var rtog = document.getElementById('krtog');
+  function applyNoReact() {
+    kp.classList.toggle('k-noreact', noReact);
+    if (!rtog) return;
+    rtog.textContent = noReact ? '🙂' : '🙈';
+    rtog.title = noReact ? 'Показати реакції' : 'Сховати реакції';
+    rtog.setAttribute('aria-pressed', noReact ? 'true' : 'false');
+  }
+  if (rtog) rtog.addEventListener('click', function () {
+    noReact = !noReact;
+    localStorage.setItem('kino-noreact', noReact ? '1' : '0');
+    if (noReact && flies) flies.textContent = '';
+    applyNoReact();
+  });
+  applyNoReact();
   function fly(e, name) {
-    if (!flies) return;
+    if (!flies || noReact) return;
     var el = document.createElement('span');
     el.className = 'k-fly';
     el.textContent = e;
@@ -244,6 +261,7 @@
   }
   var lastReact = 0;
   function react(e) {
+    if (noReact) return;
     var now = performance.now();
     if (now - lastReact < 350) return;     // не частіше ~3 на секунду
     lastReact = now;
@@ -271,10 +289,17 @@
     var fsBtn = document.getElementById('kfs');
     if (fsBtn) {
       if (!kp.requestFullscreen) fsBtn.hidden = true;
-      fsBtn.addEventListener('click', function () {
-        if (document.fullscreenElement) document.exitFullscreen();
+      var toggleFs = function () {
+        if (document.fullscreenElement) document.exitFullscreen().catch(function () {});
         else kp.requestFullscreen().catch(function () {});
-      });
+      };
+      fsBtn.addEventListener('click', toggleFs);
+      if (kp.requestFullscreen) {
+        // Вбудований повний екран браузера показує лише <video> — без чужих емодзі. Тож його кнопку ховаємо,
+        // а подвійний клік по відео відкриває наш повний екран, де реакції летять у всіх.
+        if (v.controlsList && v.controlsList.supports && v.controlsList.supports('nofullscreen')) v.controlsList.add('nofullscreen');
+        v.addEventListener('dblclick', function (ev) { ev.preventDefault(); toggleFs(); });
+      }
       // на весь екран емодзі ховаються, коли мишка спокійна 3 с (як керування плеєра)
       var idleT = 0;
       var wake = function () {
@@ -388,8 +413,21 @@
     tr.replaceWith(f);
   });
 
+  // ⭐ наша оцінка: голос без перезавантаження (відео не зупиняється)
+  var rateEl = document.getElementById('krate');
+  if (rateEl) rateEl.addEventListener('click', function (ev) {
+    var b = ev.target.closest('button[data-s]');
+    if (!b) return;
+    fetch('/kino/api/rate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ iid: +rateEl.dataset.iid, n: +rateEl.dataset.n, s: +b.dataset.s, tmdb: rateEl.dataset.tmdb }) })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (d.ok && d.html) rateEl.innerHTML = d.html; })
+      .catch(function () {});
+  });
+
   // наступна серія
   v.addEventListener('ended', function () {
+    if (rateEl) { rateEl.classList.add('k-pulse'); rateEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
     save(true);
     var href = kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : '');
     if (!href) return;

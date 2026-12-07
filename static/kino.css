@@ -325,3 +325,30 @@ html:has(.k-hero) { overflow-x: clip; }
 .k-tr:hover, .k-tr:focus-visible { background: #1a1a1a; }
 .k-trframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 10px; display: block; }
 @media (max-width: 700px) { .k-ep { flex-direction: column; } .k-still { width: 100%; max-width: none; } }
+
+/* перемикач 🙈: реакції сховані — лишаються тільки сам перемикач і ⛶ */
+.k-reacts .k-rtog { margin-left: auto; font-size: 18px; border-color: var(--k-line2, #3a3935); }
+.k-reacts .k-rtog + .k-fs { margin-left: 4px; }
+.k-noreact .k-reacts button[data-e], .k-noreact .k-flies { display: none; }
+.k-player:fullscreen .k-reacts .k-rtog { margin-left: 8px; border-color: rgba(255, 255, 255, .25); }
+.k-player:fullscreen .k-reacts .k-rtog + .k-fs { margin-left: 4px; }
+
+/* ⭐ наша оцінка */
+.k-rate h2 { margin-bottom: 6px; }
+.k-rbig { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.k-rbig b { font-size: 34px; line-height: 1; color: var(--k-accent); }
+.k-rbig span { color: var(--k-t2); font-size: .88rem; }
+.k-rtmdb { margin-left: auto; padding: 2px 8px; border-radius: 6px; background: var(--k-s2); }
+.k-rbtns { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; margin: 6px 0; }
+.k-rbtns button { min-height: 34px; padding: 0; border-radius: 7px; border: 1px solid var(--k-line2); background: var(--k-s2);
+  color: inherit; font: inherit; font-weight: 600; font-size: .85rem; cursor: pointer; }
+.k-rbtns button:hover, .k-rbtns button:focus-visible { border-color: var(--k-accent); }
+.k-rbtns button.on { background: var(--k-soft); border-color: var(--k-accent); color: var(--k-accent); }
+.k-rbtns button[aria-pressed="true"] { background: var(--k-accent); color: var(--k-ink); }
+.k-rlist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.k-rlist li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.k-rs { min-width: 30px; text-align: center; padding: 2px 6px; border-radius: 6px; background: var(--k-s2); }
+.k-rs.s9, .k-rs.s10 { background: var(--k-accent); color: var(--k-ink); }
+.k-rs.s1, .k-rs.s2, .k-rs.s3 { color: #ff8a7a; }
+.k-pulse { animation: k-pulse 1.2s ease-in-out 3; }
+@keyframes k-pulse { 50% { box-shadow: 0 0 0 3px var(--k-accent); } }

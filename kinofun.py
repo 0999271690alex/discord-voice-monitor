@@ -43,6 +43,75 @@ def save_react(iid: int, n: int, uid: int, pos: float, e: str) -> None:
               (iid, n, uid, round(pos, 1), e, int(time.time())))
 
 
+# ─── Наша оцінка: 1–10 від кожного, середня сервера поруч з TMDB ────────────────
+# Серіал оцінюємо по серіях (n), фільм — цілим (n = -1).
+core.db.c.executescript("""
+CREATE TABLE IF NOT EXISTS kino_rate(item_id INTEGER, n INTEGER, uid INTEGER, score INTEGER, ts INTEGER,
+    PRIMARY KEY(item_id, n, uid));
+""")
+
+
+def rate_key(it, n: int) -> int:
+    return n if it["kind"] == "series" else -1
+
+
+def num(x: float) -> str:
+    return f"{x:.1f}".replace(".", ",")
+
+
+def rate_card(it, n: int, uid: int, tmdb: float | None = None) -> str:
+    """Вміст картки «⭐ Наша оцінка» (без обгортки — JS підміняє його після голосу)."""
+    k = rate_key(it, n)
+    rows = core.db.q("SELECT uid, score FROM kino_rate WHERE item_id=? AND n=? ORDER BY score DESC, ts", (it["id"], k))
+    mine = next((r["score"] for r in rows if r["uid"] == uid), None)
+    what = "серія" if it["kind"] == "series" else "фільм"
+    if rows:
+        avg = sum(r["score"] for r in rows) / len(rows)
+        cnt = len(rows)
+        word = "оцінка" if cnt % 10 == 1 and cnt % 100 != 11 else (
+            "оцінки" if 2 <= cnt % 10 <= 4 and not 12 <= cnt % 100 <= 14 else "оцінок")
+        big = (f'<div class="k-rbig"><b>{num(avg)}</b><span>з 10 · {cnt} {word}</span>'
+               + (f'<span class="k-rtmdb">TMDB {num(tmdb)}</span>' if tmdb else "") + "</div>")
+    else:
+        big = (f'<p class="muted small">Ще ніхто не оцінив — будь першим.'
+               + (f' TMDB: {num(tmdb)}.' if tmdb else "") + "</p>")
+    btns = "".join(f'<button type="button" data-s="{i}" aria-pressed="{"true" if mine == i else "false"}"'
+                   f' class="{"on" if mine and i <= mine else ""}">{i}</button>' for i in range(1, 11))
+    hint = (f'Твоя: <b>{mine}</b> · натисни ще раз, щоб прибрати' if mine else f'Як тобі {what}? Тисни від 1 до 10')
+    lst = "".join(f'<li>{W.who(r["uid"], link=False)}<b class="k-rs s{r["score"]}">{r["score"]}</b></li>' for r in rows)
+    return (f'<h2>⭐ Наша оцінка</h2>{big}<div class="k-rbtns" role="group" aria-label="Твоя оцінка від 1 до 10">{btns}</div>'
+            f'<p class="muted small">{hint}</p>' + (f'<ul class="k-rlist">{lst}</ul>' if rows else ""))
+
+
+def rate_section(it, n: int, uid: int, tmdb: float | None = None) -> str:
+    return (f'<section class="card k-rate" id="krate" data-iid="{it["id"]}" data-n="{n}" data-tmdb="{tmdb or ""}">'
+            f'{rate_card(it, n, uid, tmdb)}</section>')
+
+
+@app.post("/kino/api/rate")
+async def kino_rate(request: Request):
+    uid = request.session.get("uid")
+    if not uid or not K.same_origin(request) or not K.kino_ok(int(uid)):
+        return JSONResponse({"ok": False}, status_code=403)
+    try:
+        d = json.loads(await request.body())
+        iid, n, score = int(d["iid"]), int(d["n"]), int(d["s"])
+        tmdb = float(d.get("tmdb") or 0) or None
+    except (ValueError, KeyError, TypeError):
+        return JSONResponse({"ok": False}, status_code=400)
+    it = K.item(iid)
+    if not it or not 0 <= score <= 10 or n < 0:
+        return JSONResponse({"ok": False}, status_code=400)
+    k = rate_key(it, n)
+    old = core.db.q("SELECT score FROM kino_rate WHERE item_id=? AND n=? AND uid=?", (iid, k, int(uid)))
+    if score == 0 or (old and old[0]["score"] == score):      # той самий бал ще раз — прибрати
+        core.db.x("DELETE FROM kino_rate WHERE item_id=? AND n=? AND uid=?", (iid, k, int(uid)))
+    else:
+        core.db.x("INSERT OR REPLACE INTO kino_rate(item_id, n, uid, score, ts) VALUES(?,?,?,?,?)",
+                  (iid, k, int(uid), score, int(time.time())))
+    return JSONResponse({"ok": True, "html": rate_card(it, n, int(uid), tmdb)})
+
+
 @app.post("/kino/api/react")
 async def kino_react(request: Request):
     """Реакція без спільного перегляду (режим «Сам») — лише записуємо для теплової карти."""
@@ -112,7 +181,8 @@ def react_bar() -> str:
     btns = "".join(f'<button type="button" data-e="{e}" title="{e}{f" · клавіша {i + 1}" if i < 9 else ""}">{e}</button>'
                    for i, e in enumerate(REACTS))
     return (f'<div class="k-reacts" id="kreacts" role="group" aria-label="Реакції">{btns}'
-            '<button type="button" class="k-fs" id="kfs" title="На весь екран — з реакціями">⛶</button></div>')
+            '<button type="button" class="k-rtog" id="krtog" aria-pressed="false" title="Сховати реакції">🙈</button>'
+            '<button type="button" class="k-fs" id="kfs" title="На весь екран — з реакціями (або подвійний клік по відео)">⛶</button></div>')
 
 
 # ─── Хто зараз дивиться (для бота: статус і повідомлення з кнопкою «Приєднатись») ─

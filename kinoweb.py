@@ -559,8 +559,17 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         sub.append(fmt_time(f["duration"]))
     color = await kinotmdb.tint(it["poster"] or (tm or {}).get("backdrop"))
     hero = kinotmdb.hero(tm, it, name, " · ".join(sub), color, W.dirs.name(it["added_by"]))
-    if hero:          # назва, факти й опис — у широкій смузі зверху; збоку лишаємо глядачів і видалення
+    rtm = None
+    if tm:
+        if it["kind"] == "series":
+            cs_, ce_ = kino.episode_of(f.get("src", ""))
+            rtm = (tm_eps.get((cs_ or 1, ce_ or 0)) or {}).get("rating") or None
+        else:
+            rtm = tm.get("rating") or None
+    rate = kinofun.rate_section(it, n, uid, rtm)
+    if hero:          # назва, факти й опис — у широкій смузі зверху; збоку оцінка, глядачі й видалення
         side = f"""<aside class="k-side">
+{rate}
 <section class="card"><h2>{"Хто дивився цю серію" if it["kind"] == "series" else "Хто дивився"}</h2>{who}</section>
 <div class="card">{del_form(it, csrf_token(request), "/kino", "k-x", "🗑️ Видалити з кінозалу")}</div>
 </aside>"""
@@ -574,6 +583,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 {f'<p class="small">{esc(it["overview"])}</p>' if it["overview"] else ""}
 <p class="muted small">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>
 {del_form(it, csrf_token(request), "/kino", "k-x", "🗑️ Видалити з кінозалу")}</div>
+{rate}
 <section class="card"><h2>{"Хто дивився цю серію" if it["kind"] == "series" else "Хто дивився"}</h2>{who}</section>
 </aside>"""
     note = "" if via_tailnet(request) else tailnet_note()
