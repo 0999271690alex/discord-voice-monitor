@@ -499,6 +499,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 <div class="k-over" id="kover" hidden><div><p id="kovertext"></p><button type="button" id="kgo">▶ Приєднатись</button></div></div>
 <div class="k-toast" id="ktoast" hidden></div>
 <button type="button" class="k-skipintro" id="kskip" hidden>⏭ Пропустити заставку</button>
+{f'<a class="k-skipintro k-nextep" id="knext" href="{esc(next_href)}" hidden>Наступна серія ➜</a>' if next_href else ""}
 <div class="k-flies" id="kflies" aria-hidden="true"></div>
 {kinofun.react_bar()}
 </div>
