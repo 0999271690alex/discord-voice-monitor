@@ -163,7 +163,7 @@ async def kgate(request: Request):
     if not kino_ok(uid):
         return None, W.page("Немає доступу", f"""<div class="card center-card"><span class="big" aria-hidden="true">🍿</span>
 <h1>Кінозал — лише для кіноклубу</h1>
-<p>Візьми роль <b>🍿 Кінолох</b> у каналі <b>#ролі</b> в Discord або попроси адміна видати роль кіноклубу.</p>
+<p>Візьми роль <b>🍿 Кінолох</b> у каналі <b>#ролі</b> в Discord. Повний доступ (кіноклуб) — пиши <b>{esc(W.dirs.name(W.dirs.owner))}</b> у Discord.</p>
 <p class="muted">Ти увійшов(-ла) як {esc(W.dirs.name(uid))}.</p>
 <p><a class="btn" href="/logout">Вийти</a></p></div>""", user, status=403)
     VIEWER.set(int(uid))
@@ -383,7 +383,7 @@ async def kino_catalog(request: Request):
 
 def tailnet_note() -> str:
     return ('<div class="k-note">⚠️ Ти зайшов(-ла) не через Tailscale — відео йтиме через повільний публічний канал. '
-            'Увімкни Tailscale на цьому пристрої й онови сторінку.</div>')
+            f'Увімкни Tailscale на цьому пристрої й онови сторінку. Нема доступу до Tailscale — пиши <b>{esc(W.dirs.name(W.dirs.owner))}</b> у Discord.</div>')
 
 
 DOCK = [("/kino", "🎬", "Каталог"), ("/kino/recs", "💡", "Порадь"), ("/kino/later", "🕓", "Мій список"),
@@ -1383,19 +1383,13 @@ async def kino_manage(request: Request, q: str = ""):
     parts = [W.head("➕ Додати й керувати", '<a href="/kino">← до кінозалу</a>',
                     '<a class="k-btn" href="/kino/wish">⭐ Бажане</a><a class="k-btn" href="/kino/torrents">📊 Торенти</a>'),
              take_flash(request)]
-    parts.append(f"""<section class="card"><h2>Посилання</h2>
-<form method="post" action="/kino/manage/add" class="k-form">
-<input type="hidden" name="csrf" value="{esc(tok)}">
-<input class="k-in" name="link" required placeholder="toloka.to/t123456, magnet:?… або посилання на .torrent" aria-label="Посилання">
-<button type="submit">Качати</button></form>
-<p class="muted small">Серіал — після цього вибираєш сезони й серії (за раз до {limit_gb(user['id']):g} ГБ). 4K і 3D не беремо.</p></section>""")
-
     q = q.strip()[:500]
     res_html = ""
     pasted = kino_engine.find_link(q) if q else None
-    if pasted:                                   # вставили посилання в пошук — підставити у форму вище
-        parts[1] = '<div class="k-note">Це посилання, а не назва — я вставив його в поле «Посилання». Тисни «Качати».</div>'
-        parts[2] = parts[2].replace('name="link" required', f'name="link" required value="{esc(pasted)}"')
+    if pasted:                                   # посилання замість назви — одна кнопка «Качати»
+        res_html = (f'<div class="k-rel"><div><b>Посилання на роздачу</b><span class="muted small">{esc(pasted[:120])}</span></div>'
+                    f'<form method="post" action="/kino/manage/add" class="k-get"><input type="hidden" name="csrf" value="{esc(tok)}">'
+                    f'<input type="hidden" name="link" value="{esc(pasted)}"><button type="submit">⬇️ Качати</button></form></div>')
         q = ""
     q = q[:100]
     if q:
@@ -1437,11 +1431,22 @@ async def kino_manage(request: Request, q: str = ""):
             res_html = f'<ul class="k-rels">{"".join(rows)}</ul>'
         elif not res_html:
             res_html = '<p class="muted">На Толоці нічого підходящого. Спробуй англійську назву.</p>'
-    parts.append(f"""<section class="card"><h2>Пошук на Толоці</h2>
-<form method="get" action="/kino/manage" class="k-form k-find"><input class="k-in" name="q" value="{esc(q)}" placeholder="Назва фільму чи серіалу (або посилання)" aria-label="Назва">
+    parts.append(f"""<section class="card"><h2>🔎 Знайти або додати</h2>
+<form method="get" action="/kino/manage" class="k-form k-find"><input class="k-in" name="q" value="{esc(q)}" required
+ placeholder="Назва фільму чи серіалу — або посилання на роздачу" aria-label="Назва або посилання">
 <button type="submit">Шукати</button></form>
-{('<p class="muted small">⭐ — найкраще для браузера: 1080p, з українською, багато сідів. '
-   '🔗 «На Толоці» — опис роздачі, скріншоти й коментарі (треба бути залогіненим на toloka.to).</p>' if q else "")}{res_html}</section>""")
+<div class="k-help muted small">
+<p><b>Назва</b> (українською чи англійською) — шукаю на <a href="https://toloka.to/" target="_blank" rel="noopener noreferrer">Толоці</a>,
+українському торент-трекері: там фільми й серіали з українською озвучкою. Вибираєш роздачу зі списку й тиснеш «Качати»
+або «⭐ У бажане», якщо не зараз.</p>
+<p><b>Посилання</b> — якщо знайшов(-ла) роздачу сам(-а): сторінка на Толоці (<code>toloka.to/t123456</code>),
+<code>magnet:?…</code> або посилання на <code>.torrent</code>.</p>
+<p>Фільм качається одразу. Серіал — спершу вибираєш сезони й серії (за раз до {limit_gb(user['id']):g} ГБ).
+4K і 3D не беремо: браузер і телевізор їх не потягнуть. Як качається й роздається — на сторінці
+<a href="/kino/torrents">📊 Торенти</a>.</p>
+{('<p>⭐ у списку — найкраще для перегляду: 1080p, з українською, багато сідів. 🔗 «На Толоці» — опис роздачі, '
+   'скріншоти й коментарі (відкриється, якщо ти залогінений(-а) на toloka.to).</p>' if q else "")}
+</div>{res_html}</section>""")
 
     items = core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND state!='removed' ORDER BY id DESC LIMIT 60", (gid,))
     try:
@@ -1449,7 +1454,7 @@ async def kino_manage(request: Request, q: str = ""):
         used = d["downloads"] + d["library"]
         pct = min(100, int(100 * used / (kino.LIMIT_GB * 2**30)))
         disk = (f'<p class="muted small">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ · роздаємо завжди; сам бот нічого '
-                f'не видаляє — забракне місця, спитає. <a href="/kino/space">💾 Звільнити місце</a></p><span class="bar"><i class="w{pct}"></i></span>')
+                f'не видаляє — забракне місця, спитає. <a href="/kino/space">💾 Звільнити місце</a> · <a href="/kino/torrents">📊 Торенти</a></p><span class="bar"><i class="w{pct}"></i></span>')
     except (kino.KinoError, httpx.HTTPError, KeyError):
         disk = ""
     rows = []

@@ -429,3 +429,8 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
   body:has(.k-dock) { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
 }
 @media (max-width: 700px) and (prefers-reduced-motion: reduce) { .k-dock { transition: none; } }
+
+/* «Знайти або додати»: пояснення під полем */
+.k-help{margin:.6rem 0 .2rem;line-height:1.5}
+.k-help p{margin:.35rem 0}
+.k-help code{font-size:.85em;padding:0 .25em;border-radius:4px;background:rgba(255,255,255,.06)}

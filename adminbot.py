@@ -543,16 +543,22 @@ def role_text(key: str) -> str:
             + "".join(f"\n✅ {x}" for x in r["can"]) + "".join(f"\n🚫 {x}" for x in r["cant"]))
 
 
-def panel_embed() -> discord.Embed:
+def boss(g: discord.Guild | None) -> str:
+    """Кого кликати, коли потрібна людина: перший з ADMIN_OWNER_IDS або власник сервера."""
+    uid = min(OWNERS) if OWNERS else (g.owner_id if g else 0)
+    return f"<@{uid}>" if uid else "власника сервера"
+
+
+def panel_embed(g: discord.Guild | None = None) -> discord.Embed:
     e = discord.Embed(title="🎛️ Ролі на вибір", color=COLOR, description=(
         "Тисни кнопку — роль додасться. Ще раз — зніметься. Ролі незалежні: можна взяти обидві.\n\n"
         + "\n\n".join(role_text(k) for k in SELF_ROLES)
         + "\n\n**Як зайти на сайт**\n"
         "1. Відкрий посилання вище й увійди через Discord (кнопка «Увійти»).\n"
         "2. Якщо щойно взяв(-ла) роль, а пише «немає доступу» — зачекай до 5 хвилин і онови сторінку.\n"
-        "3. Відео в кінозалі найшвидше йде через **Tailscale** (попроси доступ в адміна). Без нього теж працює, "
+        f"3. Відео в кінозалі найшвидше йде через **Tailscale** — за доступом пиши {boss(g)}. Без нього теж працює, "
         "але повільніше.\n\n"
-        "Інші ролі (кіноклуб, адміни) видає лише адмін."))
+        f"Інші ролі (кіноклуб, адмінка) — пиши {boss(g)}."))
     e.set_footer(text=PANEL_MARK)
     return e
 
@@ -563,7 +569,7 @@ async def toggle_self_role(inter: discord.Interaction, key: str) -> None:
         return await inter.response.send_message("Це працює лише на сервері.", ephemeral=True)
     role = discord.utils.get(g.roles, name=SELF_ROLES[key]["name"])
     if not role:
-        return await inter.response.send_message("Ролі ще немає — адмін має перезапустити бота.", ephemeral=True)
+        return await inter.response.send_message(f"Ролі ще немає — напиши {boss(g)}.", ephemeral=True)
     try:
         if role in m.roles:
             await m.remove_roles(role, reason="зняв(-ла) сам(-а) у #ролі")
@@ -575,7 +581,7 @@ async def toggle_self_role(inter: discord.Interaction, key: str) -> None:
                 "Готово! Тепер у тебе " + role_text(key) + "\n\n_Сайт підхопить роль протягом 5 хвилин._", ephemeral=True)
             await journal(g, f"🎛️ {who(m)} взяв(-ла) {role.mention}")
     except discord.HTTPException as e:
-        await inter.response.send_message(f"❌ Не вийшло: {e.text or e}. Напиши адміну.", ephemeral=True)
+        await inter.response.send_message(f"❌ Не вийшло: {e.text or e}. Напиши {boss(g)}.", ephemeral=True)
 
 
 class RolePanel(discord.ui.View):
@@ -620,8 +626,8 @@ async def ensure_self_roles(g: discord.Guild) -> None:
     try:
         async for msg in ch.history(limit=30):
             if msg.author == g.me and msg.embeds and msg.embeds[0].footer.text == PANEL_MARK:
-                return await msg.edit(embed=panel_embed(), view=RolePanel())
-        await ch.send(embed=panel_embed(), view=RolePanel())
+                return await msg.edit(embed=panel_embed(g), view=RolePanel())
+        await ch.send(embed=panel_embed(g), view=RolePanel())
     except discord.HTTPException as e:
         log.warning("панель у #%s: %s", ROLES_CHANNEL, e)
 

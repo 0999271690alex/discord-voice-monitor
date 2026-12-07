@@ -852,6 +852,11 @@ async def progress_loop():
         db.set_meta("kino_ach_ts", str(cut))
     except Exception:  # noqa: BLE001
         log.exception("kino achievements check failed")
+    for g in bot.guilds:
+        try:
+            await sync_ach_roles(g)
+        except Exception:  # noqa: BLE001
+            log.exception("achievement roles failed in %s", g.id)
     today = dt.datetime.now(TZ).date().isoformat()
     for g in bot.guilds:
         if db.meta(f"daily:{g.id}") != today:
@@ -2722,6 +2727,72 @@ async def sync_level_role(g: discord.Guild, uid: int) -> None:
                 await m.remove_roles(role, reason="Рівень у войсі: вищий поріг")
         except discord.HTTPException as e:
             log.warning("level role %s: %s", n, e)
+
+
+# Постійні ролі за кількість досягнень (людина має одну — найвищу). Рахуються лише справжні;
+# 🎭 фальшива платина дає окрему роль «Фальшива легенда».
+ACH_ROLES = [   # ключ, назва, колір
+    ("ach_legend", "💎 Легенда", 0x5CE1E6),
+    ("ach_fake", "🎭 Фальшива легенда", 0x9B59B6),
+    ("ach_half", "⚡ Пів-легенди", 0xF1C40F),
+    ("ach15", "🏆 Колекціонер", 0xE67E22),
+    ("ach5", "🎖️ Мисливець за ачівками", 0x95A5A6),
+]
+ACH_ROLE_MIN = {"ach15": 15, "ach5": 5}
+
+
+def legend_keys() -> set[str]:
+    """Досягнення, які рахуються до платини (усе, крім ігрових, кіно і «ганебних»)."""
+    return {a.key for a in ACHIEVEMENTS if a is not PLATINUM and not a.steam and not a.kino and a.tier != "shame"}
+
+
+def ach_role_key(gid: int, uid: int) -> str | None:
+    real, every = earned(gid, uid, real=True), earned(gid, uid)
+    if PLATINUM.key in real:
+        return "ach_legend"
+    if PLATINUM.key in every:
+        return "ach_fake"
+    base = legend_keys()
+    if len(set(real) & base) * 2 >= len(base):
+        return "ach_half"
+    shame = {a.key for a in ACHIEVEMENTS if a.tier == "shame"}
+    n = len(set(real) - shame)
+    return next((k for k, m in ACH_ROLE_MIN.items() if n >= m), None)
+
+
+async def sync_ach_roles(g: discord.Guild) -> None:
+    """Звірити ролі за досягнення з базою (раз на 5 хв). Нова роль вище за попередню — оголосити."""
+    if not g.me.guild_permissions.manage_roles:
+        return
+    first = db.meta(f"achroles:{g.id}") != "1"
+    rank = {k: i for i, (k, _, _) in enumerate(ACH_ROLES)}
+    users = {r["user_id"] for r in db.q("SELECT DISTINCT user_id FROM achievements WHERE guild_id=?", (g.id,))}
+    roles: dict[str, discord.Role] = {}
+    for key, name, color in ACH_ROLES:
+        role = role_for(g, key) or await ensure_role(g, RoleDef(key, name, color, "", "", None, 0, None))
+        if role is None or role >= g.me.top_role:
+            continue
+        roles[key] = role
+        users |= {m.id for m in role.members}
+    for uid in users:
+        m = g.get_member(uid)
+        if not m or m.bot:
+            continue
+        want = ach_role_key(g.id, uid)
+        had = [k for k, r in roles.items() if r in m.roles]
+        try:
+            for k in had:
+                if k != want:
+                    await m.remove_roles(roles[k], reason="Ролі за досягнення")
+            if want in roles and want not in had:
+                await m.add_roles(roles[want], reason="Ролі за досягнення")
+                if not first and (not had or rank[want] < min(rank[k] for k in had)):
+                    bot.announce.setdefault(g.id, []).append(
+                        f"🎖️ <@{uid}> тепер **{roles[want].name}** — за зібрані досягнення!")
+        except discord.HTTPException as e:
+            log.warning("ach role %s for %s: %s", want, uid, e)
+    if first:
+        db.set_meta(f"achroles:{g.id}", "1")
 
 
 def after_voice_change(g: discord.Guild, uid: int, before_ch, after_ch, dur: int | None, ts: int) -> None:
