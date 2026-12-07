@@ -112,7 +112,7 @@ def react_bar() -> str:
     btns = "".join(f'<button type="button" data-e="{e}" title="{e}{f" · клавіша {i + 1}" if i < 9 else ""}">{e}</button>'
                    for i, e in enumerate(REACTS))
     return (f'<div class="k-reacts" id="kreacts" role="group" aria-label="Реакції">{btns}'
-            '<button type="button" class="k-fs" id="kfs" title="На весь екран — з реакціями (клавіша F)">⛶</button></div>')
+            '<button type="button" class="k-fs" id="kfs" title="На весь екран — з реакціями">⛶</button></div>')
 
 
 # ─── Хто зараз дивиться (для бота: статус і повідомлення з кнопкою «Приєднатись») ─
