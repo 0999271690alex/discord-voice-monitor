@@ -345,6 +345,22 @@
   });
   sSel.addEventListener('change', function () { localStorage.setItem(sKey, sSel.value); setSubs(+sSel.value); });
 
+  // скільки справді переглянуто: 10-секундні шматки, де відео грало хоча б 5 с (перемотка не рахується)
+  var segAcc = {}, segDone = [], lastT = null;
+  v.addEventListener('timeupdate', function () {
+    var t = v.currentTime;
+    if (lastT !== null && !v.paused && !v.seeking) {
+      var dt = t - lastT;
+      if (dt > 0 && dt < 2) {
+        var b = Math.floor(lastT / 10);
+        segAcc[b] = (segAcc[b] || 0) + dt;
+        if (segAcc[b] >= 5 && segDone.indexOf(b) < 0) segDone.push(b);
+      }
+    }
+    lastT = t;
+  });
+  v.addEventListener('seeking', function () { lastT = null; });
+
   // позиція: зберігаємо кожні 15 с і при паузі/закритті
   var lastSave = 0;
   function save(force) {
@@ -353,7 +369,7 @@
     var now = Date.now();
     if (!force && now - lastSave < 15000) return;
     lastSave = now;
-    var body = JSON.stringify({ iid: iid, n: n, pos: Math.min(v.currentTime, d), dur: d });
+    var body = JSON.stringify({ iid: iid, n: n, pos: Math.min(v.currentTime, d), dur: d, seen: segDone });
     if (force && navigator.sendBeacon) navigator.sendBeacon('/kino/api/pos', new Blob([body], { type: 'application/json' }));
     else fetch('/kino/api/pos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true }).catch(function () {});
   }

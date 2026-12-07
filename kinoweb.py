@@ -45,6 +45,25 @@ CREATE TABLE IF NOT EXISTS kino_watch(
 CREATE TABLE IF NOT EXISTS kino_login(
     token TEXT PRIMARY KEY, uid INTEGER, code TEXT, ts INTEGER, state TEXT, ip TEXT);
 """)
+# seen — які 10-секундні шматки людина справді переглянула (біти в hex): перемотка їх не додає, повтор не зменшує
+if "seen" not in {r[1] for r in core.db.c.execute("PRAGMA table_info(kino_watch)")}:
+    core.db.c.execute("ALTER TABLE kino_watch ADD COLUMN seen TEXT")
+SEEN_STEP = 10
+
+
+def seen_secs(h: str | None) -> int:
+    try:
+        return bin(int(h or "0", 16)).count("1") * SEEN_STEP
+    except ValueError:
+        return 0
+
+
+def watched_pct(w) -> int:
+    """Скільки людина реально переглянула (а не де зупинилась). Старі записи без обліку — за позицією."""
+    if not w["dur"]:
+        return 0
+    got = seen_secs(w["seen"]) if w["seen"] else w["pos"]
+    return min(100, int(100 * got / w["dur"]))
 
 
 # ─── Доступ ─────────────────────────────────────────────────────────────────
@@ -213,9 +232,16 @@ def fmt_time(sec: float) -> str:
 def watchers(iid: int, n: int | None = None) -> list:
     """Хто дивився: для серії — лише цю серію (n), для фільму — усі його файли разом (CD1/CD2)."""
     if n is not None:
-        return core.db.q("SELECT uid, ts, pos, dur FROM kino_watch WHERE item_id=? AND n=? ORDER BY ts DESC", (iid, n))
-    return core.db.q("SELECT uid, MAX(ts) ts, SUM(pos) pos, SUM(dur) dur, COUNT(*) files FROM kino_watch "
-                     "WHERE item_id=? GROUP BY uid ORDER BY ts DESC", (iid,))
+        return core.db.q("SELECT uid, ts, pos, dur, seen FROM kino_watch WHERE item_id=? AND n=? ORDER BY ts DESC",
+                         (iid, n))
+    by: dict[int, dict] = {}            # фільм на кількох файлах (CD1/CD2) — разом
+    for r in core.db.q("SELECT uid, ts, pos, dur, seen FROM kino_watch WHERE item_id=?", (iid,)):
+        got = seen_secs(r["seen"]) if r["seen"] else r["pos"]
+        w = by.setdefault(r["uid"], {"uid": r["uid"], "ts": 0, "pos": 0, "dur": 0, "seen": None, "got": 0})
+        w["ts"], w["dur"], w["got"] = max(w["ts"], r["ts"]), w["dur"] + (r["dur"] or 0), w["got"] + min(got, r["dur"] or 0)
+    for w in by.values():
+        w["pos"] = w["got"]
+    return sorted(by.values(), key=lambda w: -w["ts"])
 
 
 def poster_html(it, cls: str = "") -> str:
@@ -534,7 +560,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 
     who_rows = []
     for w in watchers(iid, n if it["kind"] == "series" else None):
-        pct = min(100, int(100 * w["pos"] / w["dur"])) if w["dur"] else 0
+        pct = watched_pct(w)
         when = W.when(w["ts"])
         who_rows.append(f'<li>{W.who(w["uid"], link=False)}<span class="muted small">{pct}% · {when}</span></li>')
     who = (f'<ul class="k-who">{"".join(who_rows)}</ul>' if who_rows else '<p class="muted small">Ще ніхто — будь першим.</p>')
@@ -765,6 +791,22 @@ async def kino_pos(request: Request):
               f"pos=CASE WHEN {kept} THEN kino_watch.pos ELSE excluded.pos END, "
               f"dur=CASE WHEN {kept} THEN kino_watch.dur ELSE excluded.dur END, ts=excluded.ts",
               (uid, iid, n, round(pos, 1), round(dur, 1), now))
+    marks = d.get("seen")
+    if isinstance(marks, list) and marks:
+        top = int(dur // SEEN_STEP) + 1
+        add = 0
+        for b in marks[:2200]:
+            if isinstance(b, int) and 0 <= b <= top:
+                add |= 1 << b
+        if add:
+            row = core.db.q("SELECT seen FROM kino_watch WHERE uid=? AND item_id=? AND n=?", (uid, iid, n))
+            try:
+                old = int((row[0]["seen"] if row else None) or "0", 16)
+            except ValueError:
+                old = 0
+            if old | add != old:
+                core.db.x("UPDATE kino_watch SET seen=? WHERE uid=? AND item_id=? AND n=?",
+                          (format(old | add, "x"), uid, iid, n))
     core.db.x("UPDATE kino_items SET last_watch=? WHERE id=?", (now, iid))
     return JSONResponse({"ok": True})
 
