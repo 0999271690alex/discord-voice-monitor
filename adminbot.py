@@ -6,6 +6,7 @@
   • /clear, /mute, /unmute, /slowmode — модерація (кому дозволено — вирішують права Discord).
   • #ролі — панель кнопок: 📊 Статист і 🍿 Кінолох люди беруть самі (доступ дає сайт, див. web.py).
   • /role give|take — видати/забрати роль (лише власник, без небезпечних ролей).
+  • #вітання — вітає новачків окремо від #загальний (і туди ж системні повідомлення Discord).
   • Антиспам: флуд, однакові повідомлення, масові згадки → тайм-аут і прибирання.
   • Журнал у закритий канал #адмін: видалені/змінені повідомлення, вхід/вихід, ролі, канали, бани, тайм-аути — і хто це зробив.
 
@@ -20,6 +21,7 @@ import asyncio
 import datetime as dt
 import logging
 import os
+import random
 import re
 import shutil
 import time
@@ -488,6 +490,52 @@ SELF_ROLES = {
 }
 
 
+WELCOME_CHANNEL = "вітання"
+GREETINGS = ["Хто це тут у нас? 👀", "О, свіжа кров! 🩸", "Нарешті! Ми тебе чекали 🎉", "Заходь, не соромся 😏",
+             "Новий гравець увійшов у гру 🎮"]
+
+
+async def ensure_welcome(g: discord.Guild) -> discord.TextChannel | None:
+    """#вітання: тут бот вітає новачків (і сюди ж Discord пише про бусти), щоб не засмічувати #загальний."""
+    ch = discord.utils.get(g.text_channels, name=WELCOME_CHANNEL)
+    if not ch:
+        try:
+            ch = await g.create_text_channel(
+                WELCOME_CHANNEL, reason="Вітання новачків окремо від #загальний",
+                topic="Тут бот вітає всіх, хто зайшов на сервер. Писати можна — привітайся у відповідь 👋",
+                overwrites={g.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True)})
+            log.info("створив #%s", WELCOME_CHANNEL)
+        except discord.HTTPException as e:
+            log.warning("не вдалось створити #%s: %s", WELCOME_CHANNEL, e)
+            return None
+    if g.system_channel != ch:                  # системні повідомлення (бусти) — сюди; «X зайшов» Discord — вимкнено,
+        try:                                    # бо вітає бот (з підказкою про #ролі)
+            flags = discord.SystemChannelFlags(join_notifications=False, premium_subscriptions=True,
+                                               guild_reminder_notifications=False, join_notification_replies=False)
+            await g.edit(system_channel=ch, system_channel_flags=flags, reason="Вітання — в окремому каналі")
+        except discord.HTTPException as e:
+            log.warning("системний канал: %s", e)
+    return ch
+
+
+async def welcome(m: discord.Member) -> None:
+    ch = discord.utils.get(m.guild.text_channels, name=WELCOME_CHANNEL)
+    if not ch:
+        return
+    roles = discord.utils.get(m.guild.text_channels, name=ROLES_CHANNEL)
+    music = discord.utils.get(m.guild.text_channels, name="music")
+    e = discord.Embed(color=GREEN, description=(
+        f"## 👋 {random.choice(GREETINGS)}\n{m.mention}, вітаємо на **{m.guild.name}**! Ти в нас {m.guild.member_count}-й.\n\n"
+        + (f"🎛️ **Візьми ролі в {roles.mention}** — там статистика сервера й кінозал, усе розписано.\n" if roles else "")
+        + (f"🎵 Музика — у {music.mention}: `/play назва пісні`.\n" if music else "")
+        + "🔊 Заходь у войс — там уся движуха."))
+    e.set_thumbnail(url=m.display_avatar.url)
+    try:
+        await ch.send(content=m.mention, embed=e, allowed_mentions=discord.AllowedMentions(users=[m]))
+    except discord.HTTPException as e2:
+        log.warning("вітання: %s", e2)
+
+
 def role_text(key: str) -> str:
     r = SELF_ROLES[key]
     site = f"\n🔗 {WEB_URL}{r['where']}" if WEB_URL else ""
@@ -659,6 +707,8 @@ async def on_member_join(m: discord.Member):
     age = (discord.utils.utcnow() - m.created_at).days
     warn = " ⚠️ **новий акаунт!**" if age < 7 else ""
     await journal(m.guild, f"📥 Зайшов(-ла) {who(m)} · акаунту {age} дн.{warn}", GREEN)
+    if not m.bot:
+        await welcome(m)
 
 
 @bot.event
@@ -729,6 +779,7 @@ async def on_ready():
     for g in bot.guilds:
         await ensure_channel(g)
         await ensure_self_roles(g)
+        await ensure_welcome(g)
         tree.copy_global_to(guild=g)
         try:
             await tree.sync(guild=g)
