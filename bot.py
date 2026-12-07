@@ -5189,7 +5189,7 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
         return await inter.followup.send(f"✋ Роздача {kino.gb(size)} — забагато (максимум {KINO_MAX_GB:g} ГБ). "
                                          "Пошукай легшу версію.", ephemeral=True)
     if kino.RE_4K.search(release):
-        return await inter.followup.send("✋ Це 4K/2K. Беремо лише до 1080p — так і місця менше, і не гальмуватиме.",
+        return await inter.followup.send("✋ Це 4K. Беремо до 2K — так і місця менше, і не гальмуватиме.",
                                          ephemeral=True)
     try:
         await kino_make_room(g, size)
@@ -5233,7 +5233,9 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
     if any(kino.RE_4K.search(v["name"]) for v in lay["videos"]):
         await kino_remove(iid, announce=False)
         kino_set(iid, state="error", error="4K у назвах файлів")
-        return await inter.followup.send("✋ Файли всередині — 4K/2K. Шукай версію 1080p.", ephemeral=True)
+        return await inter.followup.send("✋ Файли всередині — 4K. Шукай версію 2K (H.265) або 1080p.", ephemeral=True)
+    if kino.warn_2k(release):
+        await inter.followup.send(kino.warn_2k(release), ephemeral=True)
     if lay["series"]:
         kino_set(iid, state="choosing", kind="series")
         view = SeasonPick(iid, lay)
@@ -5451,7 +5453,9 @@ async def kino_releases(inter: discord.Interaction, query: str, tmdb: dict | Non
         return await inter.followup.send(
             f"😕 На Толоці не знайшов підходящих роздач для **{query}**"
             + (f" (відкинув {skipped}: 4K, завеликі або інший рік)" if skipped else "") + ".", ephemeral=True)
-    note = f"\n-# Сховав {skipped}: 4K/2K, 3D, понад {KINO_MAX_GB:g} ГБ або інший рік." if skipped else ""
+    note = f"\n-# Сховав {skipped}: 4K, 3D, понад {KINO_MAX_GB:g} ГБ або інший рік." if skipped else ""
+    if any(r.is2k for r in rels[:25]):
+        note += "\n-# 2K бери з позначкою H.265 — він удвічі легший і не гальмуватиме на кількох."
     await inter.followup.send(
         f"🍿 **{(tmdb or {}).get('title') or query}** — {len(rels)} роздач."
         + note, view=ReleasePick(query, tmdb, rels), ephemeral=True)

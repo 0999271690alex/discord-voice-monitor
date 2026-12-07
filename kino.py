@@ -46,7 +46,8 @@ class NoSpace(KinoError):
 
 # ─── Розбір назви роздачі ───────────────────────────────────────────────────
 
-RE_4K = re.compile(r"(?<![\d])(2160p|4k|uhd|1440p|2k)(?![a-z0-9])", re.I)
+RE_4K = re.compile(r"(?<![\d])(2160p|4k|uhd)(?![a-z0-9])", re.I)      # 4K не беремо: важко і тягнути, і зберігати
+RE_2K = re.compile(r"(?<![\d])(1440p|2k)(?![a-z0-9])", re.I)          # 2K можна, але краще в H.265 (удвічі легше)
 RE_RES = re.compile(r"(?<!\d)(2160|1440|1080|720|576|480)[pi](?![a-z0-9])", re.I)
 RE_HEVC = re.compile(r"\b(h\.?265|hevc|x265)\b", re.I)
 RE_AVC = re.compile(r"\b(h\.?264|avc|x264)\b", re.I)
@@ -75,6 +76,7 @@ class Release:
     year: int | None = None
     series: bool = False
     too_big_res: bool = False
+    is2k: bool = False
     is3d: bool = False
     score: float = 0.0
     tags: list[str] = field(default_factory=list)
@@ -90,7 +92,8 @@ def parse_release(title: str) -> dict:
     y = RE_YEAR.search(t)
     return {
         "res": res,
-        "too_big_res": bool(RE_4K.search(t)) or res > 1080,
+        "too_big_res": bool(RE_4K.search(t)) or res > 1440,
+        "is2k": bool(RE_2K.search(t)) or res == 1440,
         "hevc": bool(RE_HEVC.search(t)),
         "avc": bool(RE_AVC.search(t)) or (not RE_HEVC.search(t) and "remux" not in t.lower()),
         "hdr": bool(RE_HDR.search(t)),
@@ -105,6 +108,8 @@ def score(r: Release, want_year: int | None = None) -> float:
     """Чим більше — тим краща роздача для нас (браузер, диск, швидкість)."""
     s = 0.0
     s += {1080: 30, 720: 18, 576: 5, 480: 2}.get(r.res, 10)
+    if r.is2k:                                # 2K: у H.265 — гарно; у H.264 — удвічі важче, гальмуватиме на кількох
+        s += 22 if r.hevc else -10
     # H.265 більше не штрафуємо: його грають програма кінозалу і Chrome/Edge на ПК з відеокартою ≥ GTX 950 / Intel 7-го пок.
     s += 15 if r.ukr else -20                 # без української — у кінець
     s += min(r.seeders, 50) * 0.6
@@ -128,9 +133,20 @@ def score(r: Release, want_year: int | None = None) -> float:
     return s
 
 
+def warn_2k(release: str) -> str:
+    """Попередження для 2K не в H.265 (або порожньо)."""
+    p = parse_release(release or "")
+    if p["is2k"] and not p["hevc"]:
+        return ("⚠️ Це 2K не в H.265 — потік удвічі важчий, на 3–4 глядачів може гальмувати. "
+                "Наступного разу шукай 2K з позначкою H.265 / HEVC / x265.")
+    return ""
+
+
 def tags_for(r: Release) -> list[str]:
-    out = [f"{r.res}p" if r.res else "?p"]
+    out = ["2K" if r.is2k else f"{r.res}p" if r.res else "?p"]
     out.append("H.265" if r.hevc else "H.264")
+    if r.is2k and not r.hevc:
+        out.append("⚠️ 2K краще в H.265")
     if r.ukr:
         out.append(f"{r.ukr}×UA" if r.ukr > 1 else "UA")
     if r.hdr:

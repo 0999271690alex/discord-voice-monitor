@@ -1,7 +1,7 @@
 """Кіно-воркер: живе в контейнері kino (CT 102) поруч із qBittorrent і робить важку роботу з файлами.
 
 - перевіряє скачане (ffprobe): роздільність, кодек, доріжки звуку й субтитрів;
-- 4K/2K (ширше за 1920) — відмовляє;
+- 4K (ширше за 2560) — відмовляє;
 - перепаковує у HLS для браузера: відео КОПІЮЄТЬСЯ без перестискання, звук → AAC стерео
   (кожна доріжка окремо, щоб у плеєрі можна було вибрати мову), текстові субтитри → WebVTT;
 - шукає заставку серіалу (однаковий звук на початку серій), щоб її можна було пропустити;
@@ -33,7 +33,7 @@ LIBRARY = os.path.join(ROOT, "library")
 TOKEN = os.getenv("KINO_WORKER_TOKEN", "")
 BIND = os.getenv("KINO_WORKER_BIND", "0.0.0.0")
 PORT = int(os.getenv("KINO_WORKER_PORT", "8090"))
-MAX_WIDTH = 1920
+MAX_WIDTH = 2560                 # до 2K (1440p); 4K не беремо
 VIDEO_EXT = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".ts", ".m2ts", ".webm", ".wmv", ".mpg", ".mpeg"}
 TEXT_SUBS = {"subrip", "ass", "ssa", "mov_text", "webvtt", "text"}
 LANG_NAMES = {"ukr": "Українська", "uk": "Українська", "eng": "English", "en": "English", "rus": "Російська",
@@ -125,8 +125,8 @@ def convert(item_id: str, rels: list[str]) -> None:
         src = safe_join(DOWNLOADS, rel)
         st.update(state="probing", file=n + 1, files=total)
         info = probe(src)
-        if info["width"] > MAX_WIDTH or info["height"] > 1200:
-            raise RuntimeError(f"4K/2K: {info['width']}×{info['height']} — беремо лише до 1080p")
+        if info["width"] > MAX_WIDTH or info["height"] > 1600:
+            raise RuntimeError(f"4K: {info['width']}×{info['height']} — беремо до 2K")
         dst = os.path.join(out_root, str(n))
         shutil.rmtree(dst, ignore_errors=True)
         os.makedirs(dst)
@@ -164,6 +164,7 @@ def convert(item_id: str, rels: list[str]) -> None:
                 "-var_stream_map", (vmap + " " + amap).strip(), os.path.join(dst, "p%v.m3u8")]
         st.update(state="converting")
         run_ffmpeg(cmd, info["duration"], st, 100 * n / total, 100 / total * 0.9)
+        fix_master(dst, [a["lang"] for a in audio], info["width"], info["height"], info["duration"])
         subs = []
         for j, s in enumerate(x for x in info["subs"] if x["text"]):
             vtt = os.path.join(dst, f"sub{j}.vtt")
@@ -191,10 +192,64 @@ def convert(item_id: str, rels: list[str]) -> None:
         find_intros(out_root, files, st)
     except Exception:  # noqa: BLE001 — без заставки теж можна дивитись
         pass
-    meta = {"id": item_id, "files": files, "ts": int(time.time()), "intro_done": 1}
+    try:
+        find_outros(out_root, files, st)
+    except Exception:  # noqa: BLE001
+        pass
+    meta = {"id": item_id, "files": files, "ts": int(time.time()), "intro_done": 1, "outro_done": 1}
     with open(os.path.join(out_root, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False)
     st.update(state="done", pct=100, meta=meta)
+
+
+def fix_master(dst: str, langs: list, width, height, duration) -> bool:
+    """ffmpeg з однією звуковою доріжкою пише master.m3u8 без рядка про відео (#EXT-X-STREAM-INF) —
+    плеєр тоді вічно крутиться. Дописуємо master самі. → чи довелось виправляти."""
+    path = os.path.join(dst, "master.m3u8")
+    try:
+        with open(path, encoding="utf-8") as f:
+            if "#EXT-X-STREAM-INF" in f.read():
+                return False
+    except OSError:
+        pass
+    if not os.path.exists(os.path.join(dst, "p0.m3u8")):
+        return False
+    vsize = sum(e.stat().st_size for e in os.scandir(dst) if e.name.startswith("s0_"))
+    bw = max(64000, int(vsize * 8 / max(float(duration or 0), 1) * 1.2))
+    pas = sorted((int(m.group(1)) for m in (re.fullmatch(r"pa(\d+)\.m3u8", e.name) for e in os.scandir(dst)) if m))
+    default = next((i for i in pas if i < len(langs) and langs[i] in ("ukr", "uk")), pas[0] if pas else 0)
+    lines = ["#EXTM3U", "#EXT-X-VERSION:7"]
+    for i in pas:
+        lang = langs[i] if i < len(langs) else "und"
+        lines.append(f'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="group_aud",NAME="audio_{i + 1}",'
+                     f'DEFAULT={"YES" if i == default else "NO"},LANGUAGE="{lang}",URI="pa{i}.m3u8"')
+    res = f",RESOLUTION={width}x{height}" if width and height else ""
+    lines.append(f"#EXT-X-STREAM-INF:BANDWIDTH={bw}{res}" + (',AUDIO="group_aud"' if pas else ""))
+    lines.append("p0.m3u8")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+    return True
+
+
+def repair_masters() -> None:
+    """Раз при старті: полагодити master.m3u8 у вже перетворених серіях."""
+    fixed = 0
+    for d in sorted(os.listdir(LIBRARY)) if os.path.isdir(LIBRARY) else []:
+        try:
+            with open(os.path.join(LIBRARY, d, "meta.json"), encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            continue
+        for x in meta.get("files") or []:
+            try:
+                fixed += fix_master(os.path.join(LIBRARY, d, str(x.get("n"))), [a.get("lang") for a in x.get("audio") or []],
+                                    x.get("width"), x.get("height"), x.get("duration"))
+            except OSError:
+                pass
+    if fixed:
+        print(f"repair_masters: виправлено {fixed}", flush=True)
 
 
 # ─── Заставка серіалу ───────────────────────────────────────────────────────
@@ -208,8 +263,10 @@ FP_BITS = 6                 # скільки з 32 біт можуть відр�
 FP_GAP = int(3.5 / FP_STEP)
 
 
-def fingerprint(path: str, secs: float) -> list[int]:
-    r = subprocess.run(["nice", "-n", "15", "ffmpeg", "-loglevel", "error", "-t", str(int(secs)), "-i", path,
+def fingerprint(path: str, secs: float, start: float = 0) -> list[int]:
+    # перемотка до -i на HLS-звуку дає порожній відбиток — тож -ss після -i (звук декодується швидко)
+    post = ["-ss", f"{start:.1f}"] if start > 0 else []
+    r = subprocess.run(["nice", "-n", "15", "ffmpeg", "-loglevel", "error", "-i", path, *post, "-t", str(int(secs)),
                         "-ac", "1", "-f", "chromaprint", "-fp_format", "raw", "-"], capture_output=True, timeout=900)
     b = r.stdout
     return [int.from_bytes(b[i:i + 4], "little") for i in range(0, len(b) - 3, 4)]
@@ -230,7 +287,7 @@ def _longest(a: list[int], b: list[int], off: int):
     return best
 
 
-def fp_match(a: list[int], b: list[int]):
+def fp_match(a: list[int], b: list[int], lo: float = INTRO_MIN, hi: float = INTRO_MAX):
     """Найдовший спільний шматок двох відбитків: ((a_from, a_to), (b_from, b_to)) у секундах або None."""
     idx: dict[int, list[int]] = {}
     for j, v in enumerate(b):
@@ -247,7 +304,7 @@ def fp_match(a: list[int], b: list[int]):
     if not best:
         return None
     (a0, a1), (b0, b1) = best
-    if not INTRO_MIN <= (a1 - a0) * FP_STEP <= INTRO_MAX:
+    if not lo <= (a1 - a0) * FP_STEP <= hi:
         return None
     return (round(a0 * FP_STEP, 1), round(a1 * FP_STEP, 1)), (round(b0 * FP_STEP, 1), round(b1 * FP_STEP, 1))
 
@@ -283,6 +340,46 @@ def find_intros(out_root: str, files: list[dict], st: dict | None = None) -> Non
         files[k]["intro"] = list(seg)
 
 
+OUTRO_TAIL = 300.0          # титри шукаємо в останніх 5 хв
+OUTRO_END = 45.0            # однаковий шматок має закінчуватись не раніше, ніж за стільки с до кінця
+
+
+def find_outros(out_root: str, files: list[dict], st: dict | None = None) -> None:
+    """Дописує files[k]["outro"] = секунда, з якої починаються титри (однакова музика в кінці сусідніх серій)."""
+    if len(files) < 2:
+        return
+    tails = []
+    for k, f in enumerate(files):
+        if st is not None:
+            st.update(state="outro", file=k + 1, files=len(files))
+        audio = f.get("audio") or []
+        a = next((x["i"] for x in audio if x["lang"] not in ("ukr", "uk")), audio[0]["i"] if audio else None)
+        pl = os.path.join(out_root, str(f["n"]), f"pa{a}.m3u8" if a is not None else "p0.m3u8")
+        dur = float(f.get("duration") or 0)
+        start = max(0.0, dur - OUTRO_TAIL)
+        try:
+            tails.append((start, dur, fingerprint(pl, OUTRO_TAIL + 5, start) if os.path.exists(pl) and dur > 600 else []))
+        except (OSError, subprocess.TimeoutExpired):
+            tails.append((start, dur, []))
+    found: dict[int, float] = {}
+    for k in range(len(files)):
+        for j in (k + 1, k + 2):
+            if j >= len(files) or not tails[k][2] or not tails[j][2]:
+                continue
+            m = fp_match(tails[k][2], tails[j][2], 8.0, OUTRO_TAIL)
+            if not m:
+                continue
+            for idx, seg in ((k, m[0]), (j, m[1])):
+                s0, d = tails[idx][0], tails[idx][1]
+                if s0 + seg[1] < d - OUTRO_END:          # спільне, але не під кінець — це не титри
+                    continue
+                at = round(s0 + seg[0], 1)
+                if idx not in found or at < found[idx]:
+                    found[idx] = at
+    for k, at in found.items():
+        files[k]["outro"] = at
+
+
 def intro_job(item_id: str) -> None:
     """Для вже готових серіалів (перетворених до появи пошуку заставки)."""
     st = jobs.setdefault(item_id, {})
@@ -290,13 +387,19 @@ def intro_job(item_id: str) -> None:
     path = os.path.join(out_root, "meta.json")
     with open(path, encoding="utf-8") as f:
         meta = json.load(f)
-    if not meta.get("intro_done"):
-        find_intros(out_root, meta.get("files") or [], st)
-        meta["intro_done"] = 1
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False)
-        os.replace(tmp, path)
+    if not meta.get("intro_done") or not meta.get("outro_done"):
+        if not meta.get("intro_done"):
+            find_intros(out_root, meta.get("files") or [], st)
+        if not meta.get("outro_done"):
+            find_outros(out_root, meta.get("files") or [], st)
+        meta["intro_done"] = meta["outro_done"] = 1
+        with lock:                  # поки шукали, могли видалити сезон — зниклих серій назад не пишемо
+            meta["files"] = [x for x in meta.get("files") or []
+                             if os.path.isdir(os.path.join(out_root, str(x.get("n"))))]
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False)
+            os.replace(tmp, path)
     st.update(state="done", pct=100, meta=meta)
 
 
@@ -307,7 +410,7 @@ def intro_scan() -> None:
                 meta = json.load(f)
         except (OSError, ValueError):
             continue
-        if not meta.get("intro_done") and len(meta.get("files") or []) > 1:
+        if not (meta.get("intro_done") and meta.get("outro_done")) and len(meta.get("files") or []) > 1:
             work.put((d, None))
 
 
@@ -451,6 +554,22 @@ class H(BaseHTTPRequestHandler):
                 shutil.rmtree(os.path.join(LIBRARY, item_id), ignore_errors=True)
                 jobs.pop(item_id, None)
                 self.reply(200, {"ok": True})
+            elif self.path == "/delete_files":       # окремі серії (напр. цілий сезон): теки library/{id}/{n} + meta.json
+                item_id = safe_id(str(d.get("id")))
+                ns = {int(x) for x in d.get("ns") or []}
+                root = os.path.join(LIBRARY, item_id)
+                path = os.path.join(root, "meta.json")
+                with lock:
+                    with open(path, encoding="utf-8") as f:
+                        meta = json.load(f)
+                    for n in ns:
+                        shutil.rmtree(os.path.join(root, str(n)), ignore_errors=True)
+                    meta["files"] = [x for x in meta.get("files") or [] if int(x.get("n", -1)) not in ns]
+                    tmp = path + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(meta, f, ensure_ascii=False)
+                    os.replace(tmp, path)
+                self.reply(200, {"ok": True, "left": len(meta["files"])})
             else:
                 self.reply(404, {"error": "not found"})
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired, KeyError) as e:
@@ -464,6 +583,7 @@ if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("KINO_WORKER_TOKEN не задано")
     os.makedirs(LIBRARY, exist_ok=True)
+    repair_masters()
     intro_scan()
     threading.Thread(target=worker, daemon=True).start()
     ThreadingHTTPServer((BIND, PORT), H).serve_forever()

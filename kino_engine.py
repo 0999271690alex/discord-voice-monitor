@@ -268,7 +268,7 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
     if size > MAX_GB * 2**30 and not pack:
         raise kino.KinoError(f"роздача {kino.gb(size)} — забагато (максимум {MAX_GB:g} ГБ)")
     if p["too_big_res"]:
-        raise kino.KinoError("це 4K/2K — беремо лише до 1080p")
+        raise kino.KinoError("це 4K — беремо до 2K (краще H.265) або 1080p")
     if p["is3d"]:
         raise kino.KinoError("це 3D-версія — шукай звичайну")
     if dups:
@@ -326,7 +326,7 @@ async def finish(db, iid: int, announce: bool = True) -> dict:
         if not lay["videos"]:
             raise kino.KinoError("у роздачі немає відео")
         if any(kino.RE_4K.search(v["name"]) for v in lay["videos"]):
-            raise kino.KinoError("файли всередині — 4K/2K")
+            raise kino.KinoError("файли всередині — 4K")
     except (kino.KinoError, httpx.HTTPError) as e:
         await remove(db, iid)
         _err(db, iid, str(e))

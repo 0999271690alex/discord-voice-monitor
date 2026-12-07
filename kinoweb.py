@@ -222,7 +222,7 @@ def ep_label(f: dict, i: int) -> str:
 def quality(f: dict) -> str:
     h = f.get("height") or 0
     w = f.get("width") or 0
-    return "1080p" if h > 800 or w > 1600 else "720p" if h > 560 or w > 1100 else f"{h}p" if h else "?"
+    return "2K" if h > 1200 or w > 2000 else "1080p" if h > 800 or w > 1600 else "720p" if h > 560 or w > 1100 else f"{h}p" if h else "?"
 
 
 def fmt_time(sec: float) -> str:
@@ -1443,6 +1443,8 @@ async def kino_manage_add(request: Request):
     except (ValueError, KeyError, IndexError):
         flash(request, "❌ Це не схоже на торент.")
         return RedirectResponse("/kino/manage", status_code=303)
+    if kino.warn_2k(item(iid)["release"] or ""):
+        flash(request, kino.warn_2k(item(iid)["release"] or ""))
     spawn(kino_engine.finish(core.db, iid))
     return RedirectResponse(f"/kino/manage/{iid}", status_code=303)
 
