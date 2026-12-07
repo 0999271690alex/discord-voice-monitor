@@ -444,8 +444,51 @@ def du(path: str) -> int:
 JACKETT_TOLOKA = os.path.expanduser("~/.config/Jackett/Indexers/toloka.json")
 
 
-def toloka_fetch(t: int) -> dict:
-    """Сторінка роздачі на Толоці → назва й .torrent (через сесію, яку тримає Jackett для акаунта кіноклубу)."""
+RE_VOICE = re.compile(r"(?:озвуч\w*|переклад\w*|дубляж\w*)\s*:\s*(.+)", re.I)
+RE_AUDIO_N = re.compile(r"^\s*(?:аудіо|audio|звук|доріжка)\s*(?:#|№)?\s*\d+", re.I)
+
+
+def parse_voices(page: str) -> list[str]:
+    """Озвучки з опису роздачі (лише перший пост) по порядку доріжок: «Аудіо #1: озвучення: багатоголосе | Цікава Ідея»
+    → «Цікава Ідея». Без студії — вид озвучки; оригінал — порожній рядок (щоб номери доріжок збігались)."""
+    parts = page.split('class="postbody"')
+    if len(parts) < 2:
+        return []
+    body = re.sub(r"<br\s*/?>|</(?:div|p|li|span)>", "\n", parts[1][:60000])
+    txt = html.unescape(re.sub(r"<[^>]+>", "", body))
+    lines, buf = [], ""
+    for line in txt.splitlines():                  # «Аудіо #1:» / «озвучення:» / «… | Студія» — часто окремими рядками
+        line = line.strip()
+        if not line:
+            continue
+        buf = f"{buf} {line}" if buf else line
+        if not buf.endswith(":"):
+            lines.append(buf)
+            buf = ""
+    out, pending = [], False
+    for line in lines:
+        if RE_AUDIO_N.match(line):
+            pending = True
+        m = RE_VOICE.search(line)
+        if not m or not (pending or RE_AUDIO_N.match(line)):
+            continue
+        pending = False
+        v = m.group(1).strip()
+        kind, _, studio = v.partition("|")
+        def tidy(x: str) -> str:                   # без «1-9 Серія», «(S1)» і подвійних пробілів
+            x = re.sub(r"\s*\d+\s*[-–]\s*\d+\s*сер\w*.*$|\s*\(.*?\)\s*$", "", x, flags=re.I)
+            return re.sub(r"\s{2,}", " ", x).strip(" .,;-")
+        studio, kind = tidy(studio), tidy(kind)
+        if not studio and re.search(r"оригінал|original", kind, re.I):
+            out.append("")
+        else:
+            out.append((studio or kind)[:40])
+        if len(out) >= 8:
+            break
+    return out
+
+
+def toloka_page(t: int) -> tuple[str, dict]:
     if not 0 < t < 10**8:
         raise ValueError("неправильний номер роздачі")
     cfg = {x["id"]: x for x in json.load(open(JACKETT_TOLOKA, encoding="utf-8"))}
@@ -454,6 +497,27 @@ def toloka_fetch(t: int) -> dict:
     page = urllib.request.urlopen(req, timeout=25).read(3_000_000).decode("utf-8", "replace")
     if "logout" not in page:
         raise RuntimeError("login")                     # бот попросить Jackett перелогінитись і спробує ще
+    return page, head
+
+
+INFO_CACHE: dict[int, tuple[float, dict]] = {}
+
+
+def toloka_info(t: int) -> dict:
+    """Назва роздачі й озвучки без скачування .torrent (для списку вибору й перевірки нових серій)."""
+    hit = INFO_CACHE.get(t)
+    if hit and time.time() - hit[0] < 1800:
+        return hit[1]
+    page, _ = toloka_page(t)
+    m = re.search(r'class="maintitle"[^>]*>([^<]+)<', page)
+    d = {"title": html.unescape(m.group(1)).strip() if m else "", "voices": parse_voices(page)}
+    INFO_CACHE[t] = (time.time(), d)
+    return d
+
+
+def toloka_fetch(t: int) -> dict:
+    """Сторінка роздачі на Толоці → назва, озвучки й .torrent (через сесію, яку тримає Jackett для акаунта кіноклубу)."""
+    page, head = toloka_page(t)
     m = re.search(r'class="maintitle"[^>]*>([^<]+)<', page)
     dl = re.search(r"download\.php\?id=(\d+)", page)
     if not m or not dl:
@@ -463,7 +527,7 @@ def toloka_fetch(t: int) -> dict:
     data = urllib.request.urlopen(req, timeout=25).read(10_000_000)
     if not data.startswith(b"d"):
         raise RuntimeError("Толока не віддала .torrent (ліміт завантажень чи рейтинг?)")
-    return {"title": title, "torrent": base64.b64encode(data).decode()}
+    return {"title": title, "voices": parse_voices(page), "torrent": base64.b64encode(data).decode()}
 
 
 RE_RATING = re.compile(r'Рейтинг:</b>&nbsp;\(<span class="seedsmall">([^<]*)</span>\s*\+\s*<span class="seedsmall">([^<]*)</span>\)'
@@ -549,6 +613,8 @@ class H(BaseHTTPRequestHandler):
                 self.reply(200, probe(safe_join(DOWNLOADS, str(d.get("file")))))
             elif self.path == "/toloka":
                 self.reply(200, toloka_fetch(int(d.get("t") or 0)))
+            elif self.path == "/toloka_info":
+                self.reply(200, toloka_info(int(d.get("t") or 0)))
             elif self.path == "/delete":
                 item_id = safe_id(str(d.get("id")))
                 shutil.rmtree(os.path.join(LIBRARY, item_id), ignore_errors=True)

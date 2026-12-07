@@ -92,6 +92,34 @@ def torrent_info(data: bytes) -> dict:
     return {"name": name, "size": int(size), "hash": hashlib.sha1(data[k:end]).hexdigest()}
 
 
+def torrent_files(data: bytes) -> list[str]:
+    """Шляхи файлів усередині .torrent (як їх покаже qBittorrent: «тека/файл»)."""
+    d, _ = _bdec(data, 0)
+    info = d[b"info"]
+    name = (info.get(b"name.utf-8") or info.get(b"name") or b"").decode("utf-8", "replace")
+    if b"files" not in info:
+        return [name]
+    out = []
+    for f in info[b"files"]:
+        parts = f.get(b"path.utf-8") or f.get(b"path") or []
+        out.append("/".join([name] + [x.decode("utf-8", "replace") for x in parts]))
+    return out
+
+
+def group_key(it) -> str:
+    """Один серіал з кількох записів: докачані з тієї ж роздачі (той самий hash) або автоскачані нові серії (grp)."""
+    keys = it.keys() if hasattr(it, "keys") else it
+    return (it["grp"] if "grp" in keys and it["grp"] else None) or it["hash"] or f"id{it['id']}"
+
+
+def group_items(db, it, states=("ready",)) -> list:
+    g = group_key(it)
+    marks = ",".join("?" * len(states))
+    rows = db.q(f"SELECT * FROM kino_items WHERE guild_id=? AND state IN ({marks}) AND (grp=? OR (grp IS NULL AND hash=?)) "
+                "ORDER BY id", (it["guild_id"], *states, g, g))
+    return rows or [it]
+
+
 def magnet_info(m: str) -> dict:
     q = parse_qs(urlsplit(m).query)
     h = RE_BTIH.search(m)
@@ -129,7 +157,8 @@ async def resolve(link: str, client: httpx.AsyncClient) -> dict:
         for attempt in range(2):
             try:
                 d = await kino.worker("POST", "/toloka", client, json={"t": t})
-                return {"torrent": base64.b64decode(d["torrent"]), "magnet": None, "release": d["title"]}
+                return {"torrent": base64.b64decode(d["torrent"]), "magnet": None, "release": d["title"],
+                        "src": f"https://toloka.to/t{t}", "voices": d.get("voices") or []}
             except kino.KinoError as e:
                 if str(e) != "login" or attempt:
                     raise kino.KinoError("Толока: " + ("сесія злетіла — перезайди в Jackett" if str(e) == "login" else str(e)))
@@ -297,9 +326,10 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
         title, year = tmdb["title"], tmdb.get("year") or year
     kind = "series" if (tmdb or {}).get("kind") == "series" or p["series"] else "movie"
     iid = db.x("INSERT INTO kino_items(guild_id, title, year, kind, tmdb_id, poster, overview, release, size, added_by,"
-               " ts, state, hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               " ts, state, hash, src, voices, grp) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (gid, title, year, kind, (tmdb or {}).get("id"), (tmdb or {}).get("poster"), (tmdb or {}).get("overview"),
-                release, size, uid, now(), "meta", info["hash"] or None))
+                release, size, uid, now(), "meta", info["hash"] or None, src.get("src"),
+                json.dumps(src["voices"], ensure_ascii=False) if src.get("voices") else None, src.get("grp")))
     try:
         await qbit().add(torrent=src.get("torrent"), url=src.get("magnet"), tag=f"k{iid}", paused=True)
     except (kino.KinoError, httpx.HTTPError) as e:
@@ -356,9 +386,12 @@ async def finish(db, iid: int, announce: bool = True) -> dict:
     return {"state": "downloading"}
 
 
-async def start(db, iid: int, chosen: list[int], announce: bool = True) -> int:
-    """Качати вибрані відео (і субтитри поруч), решту пропустити. → розмір у байтах."""
+async def start(db, iid: int, chosen: list[int], announce: bool = True, auto: bool | None = None) -> int:
+    """Качати вибрані відео (і субтитри поруч), решту пропустити. → розмір у байтах.
+    auto — докачувати нові серії самим (None: так, якщо серіал зі сторінки Толоки)."""
     it = db.q("SELECT * FROM kino_items WHERE id=?", (iid,))[0]
+    if auto is None:
+        auto = bool(it["src"]) and it["kind"] == "series"
     files = await qbit().files(it["hash"])
     by_idx = {f.get("index", i): f for i, f in enumerate(files)}
     vids = [by_idx[i] for i in chosen if i in by_idx and kino.is_video(by_idx[i]["name"])]
@@ -383,6 +416,7 @@ async def start(db, iid: int, chosen: list[int], announce: bool = True) -> int:
         order.append({"name": v["name"], "season": s, "episode": e})
     order.sort(key=lambda v: (v["season"] or 0, v["episode"] or 0, v["name"]))
     # channel_id=-1 — «бот, опублікуй у кінозалі» (коли почали з сайту, а не з Discord)
-    db.x("UPDATE kino_items SET state='downloading', size=?, files=?, pick=NULL"
-         + (", channel_id=-1" if announce else "") + " WHERE id=?", (size, json.dumps(order, ensure_ascii=False), iid))
+    db.x("UPDATE kino_items SET state='downloading', size=?, files=?, pick=NULL, auto_new=?"
+         + (", channel_id=-1" if announce else "") + " WHERE id=?",
+         (size, json.dumps(order, ensure_ascii=False), 1 if auto and it["src"] else 0, iid))
     return size

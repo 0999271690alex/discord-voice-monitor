@@ -6,6 +6,7 @@ TMDB_TOKEN (необов'язково: постери, опис, пошук з �
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -80,6 +81,7 @@ class Release:
     is3d: bool = False
     score: float = 0.0
     tags: list[str] = field(default_factory=list)
+    voices: list[str] = field(default_factory=list)   # озвучки з опису на Толоці, по порядку доріжок
 
 
 def parse_release(title: str) -> dict:
@@ -262,6 +264,37 @@ async def worker(method: str, path: str, client: httpx.AsyncClient, **kw) -> dic
     if r.status_code >= 400:
         raise KinoError(d.get("error") or f"воркер {r.status_code}")
     return d
+
+
+RE_TOLOKA_T = re.compile(r"toloka\.to/(?:t(\d+)|viewtopic\.php\?(?:\S*?&)?t=(\d+))", re.I)
+
+
+def toloka_id(url: str | None) -> int | None:
+    m = RE_TOLOKA_T.search(url or "")
+    return int(m.group(1) or m.group(2)) if m else None
+
+
+def voices_text(voices: list[str] | None) -> str:
+    """«Цікава Ідея, Новий» — лише озвучки (оригінал не пишемо)."""
+    return ", ".join(v for v in (voices or []) if v)
+
+
+async def fetch_voices(rels: list[Release], client: httpx.AsyncClient, n: int = 12) -> None:
+    """Озвучки для перших n роздач (сторінки Толоки, паралельно по 4). Не вийшло — просто без них."""
+    sem = asyncio.Semaphore(4)
+
+    async def one(r: Release) -> None:
+        t = toloka_id(r.details)
+        if not t:
+            return
+        async with sem:
+            try:
+                d = await worker("POST", "/toloka_info", client, json={"t": t})
+                r.voices = [str(v) for v in d.get("voices") or []]
+            except (KinoError, httpx.HTTPError, ValueError):
+                pass
+
+    await asyncio.gather(*(one(r) for r in rels[:n]))
 
 
 # ─── Файли торента: фільм / серіал ──────────────────────────────────────────

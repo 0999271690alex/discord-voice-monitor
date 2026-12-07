@@ -45,6 +45,12 @@ CREATE TABLE IF NOT EXISTS kino_watch(
 CREATE TABLE IF NOT EXISTS kino_login(
     token TEXT PRIMARY KEY, uid INTEGER, code TEXT, ts INTEGER, state TEXT, ip TEXT);
 """)
+for _col in ("src TEXT", "voices TEXT", "auto_new INTEGER DEFAULT 0", "grp TEXT"):   # див. bot.py
+    if _col.split()[0] not in {r[1] for r in core.db.c.execute("PRAGMA table_info(kino_items)")}:
+        try:
+            core.db.c.execute(f"ALTER TABLE kino_items ADD COLUMN {_col}")
+        except Exception:  # noqa: BLE001 — бот міг додати одночасно
+            pass
 # seen — які 10-секундні шматки людина справді переглянула (біти в hex): перемотка їх не додає, повтор не зменшує
 if "seen" not in {r[1] for r in core.db.c.execute("PRAGMA table_info(kino_watch)")}:
     core.db.c.execute("ALTER TABLE kino_watch ADD COLUMN seen TEXT")
@@ -316,16 +322,15 @@ async def kino_catalog(request: Request):
     if ready:
         cards = []
         by_hash: dict = {}
-        for it in ready:                             # докачані серії з тієї ж роздачі — одна картка
-            if it["hash"]:
-                by_hash.setdefault(it["hash"], []).append(it)
+        for it in ready:                             # докачані / автоскачані серії того ж серіалу — одна картка
+            by_hash.setdefault(kino_engine.group_key(it), []).append(it)
         shown = set()
         for it in ready:
-            if it["hash"] in shown:
+            gk = kino_engine.group_key(it)
+            if gk in shown:
                 continue
-            if it["hash"]:
-                shown.add(it["hash"])
-            files = [f for x in by_hash.get(it["hash"], [it]) for f in meta_of(x).get("files", [])]
+            shown.add(gk)
+            files = [f for x in by_hash.get(gk, [it]) for f in meta_of(x).get("files", [])]
             q = quality(files[0]) if files else ""
             tags = [f'<span class="k-q{" hd" if q == "1080p" else ""}">{q}</span>'] if q else []
             if it["kind"] == "series":
@@ -333,7 +338,7 @@ async def kino_catalog(request: Request):
             if any(f.get("vcodec") == "hevc" for f in files):
                 tags.append('<span class="k-q" title="H.265: у деяких браузерах — лише через VLC">H.265</span>')
             # серіал з кількох записів (докачані сезони) — глядачі з усіх разом
-            n_seen = len(set().union(*(seen.get(x["id"], set()) for x in by_hash.get(it["hash"], [it]))))
+            n_seen = len(set().union(*(seen.get(x["id"], set()) for x in by_hash.get(gk, [it]))))
             eye = f'<span class="k-seen">👁 {n_seen}</span>' if n_seen else ""
             name = it["title"] + (f" ({it['year']})" if it["year"] else "")
             cards.append(f'<div class="k-cell" data-name="{esc(name.lower())}"><a class="k-film" href="/kino/{it["id"]}">'
@@ -489,7 +494,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     absolute = W.WEB_URL + base + "master.m3u8"
     tracks = "".join(f'<track kind="subtitles" src="{esc(base + s["file"])}" srclang="{esc(lang2(s["lang"]))}" '
                      f'label="{esc(s["label"])}">' for s in f.get("subs", []))
-    audio_opts = "".join(f'<option value="{a["i"]}">{esc(a["label"])}</option>' for a in f.get("audio", []))
+    audio_opts = "".join(f'<option value="{a["i"]}">{esc(a["label"])}</option>' for a in audio_tracks(it, f))
     sub_opts = '<option value="-1">Без субтитрів</option>' + "".join(
         f'<option value="{i}">{esc(s["label"])}</option>' for i, s in enumerate(f.get("subs", [])))
     sk = ", ".join(f'{x["label"]} ({(x.get("codec") or "?").upper()})' for x in f.get("skipped_audio") or [])
@@ -599,6 +604,14 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         rate = card.replace("@ID@", ' id="knextcard"') + rate
         # на телефоні бокова колонка опиняється в самому низу — копія одразу під плеєром
         player += '<div class="k-nextm">' + card.replace("@ID@", "") + '</div>'
+    if it["kind"] == "series":                      # автоскачування нових серій
+        grp_items = kino_engine.group_items(core.db, it)
+        on = any(x["auto_new"] for x in grp_items)
+        rate += (f'<form method="post" action="/kino/{iid}/auto" class="card k-autof">'
+                 f'<input type="hidden" name="csrf" value="{esc(csrf_token(request))}">'
+                 f'<input type="hidden" name="on" value="{0 if on else 1}">'
+                 f'<button type="submit" class="k-btn">{"☑️" if on else "⬜"} Нові серії — качати самі</button>'
+                 f'<span class="muted small">{"Бот раз на 2 години дивиться роздачу на Толоці й докачує нові серії." if on else "Увімкни — і нові серії з Толоки зʼявлятимуться самі."}</span></form>')
     if hero:          # назва, факти й опис — у широкій смузі зверху; збоку оцінка, глядачі й видалення
         side = f"""<aside class="k-side">
 {rate}
@@ -705,12 +718,36 @@ async def kino_season_delete(request: Request, iid: int, s: int):
     return RedirectResponse(f"/kino/{other['iid']}?n={other['n']}" if other else "/kino", status_code=303)
 
 
+def audio_tracks(it, f: dict) -> list[dict]:
+    """Доріжки серії з назвами студій: якщо у файлі доріжка без назви («Українська»), беремо студію з опису роздачі
+    на Толоці (voices — по порядку доріжок). Лише коли кількість доріжок збігається і жодну не викинули."""
+    audio = [dict(a) for a in f.get("audio") or []]
+    try:
+        voices = json.loads(it["voices"] or "[]") if "voices" in it.keys() else []
+    except ValueError:
+        voices = []
+    if voices and len(voices) == len(audio) and not f.get("skipped_audio"):
+        for a, v in zip(audio, voices):
+            if v and " · " not in a["label"]:
+                a["label"] = f'{a["label"]} · {v}'
+    return audio
+
+
+RE_HLS_NAME = re.compile(r'NAME="audio_(\d+)"')
+
+
+def master_named(it, f: dict, text: str) -> str:
+    """master.m3u8 з назвами доріжок замість «audio_1» — їх показує програма на телевізорі й VLC."""
+    names = {a["i"]: a["label"] for a in audio_tracks(it, f)}
+    def sub(m):
+        name = names.get(int(m.group(1)) - 1)
+        return f'NAME="{name.replace(chr(34), chr(39))}"' if name else m.group(0)
+    return RE_HLS_NAME.sub(sub, text)
+
+
 def all_episodes(it) -> list[dict]:
     """Усі готові серії цього серіалу — з цього запису й докачаних з тієї ж роздачі. [{iid, n, f}] по порядку."""
-    items = [it]
-    if it["hash"]:
-        items = core.db.q("SELECT * FROM kino_items WHERE hash=? AND guild_id=? AND state='ready' ORDER BY id",
-                          (it["hash"], it["guild_id"])) or [it]
+    items = kino_engine.group_items(core.db, it)
     out = []
     for x in items:
         for f in meta_of(x).get("files", []):
@@ -769,6 +806,12 @@ async def kino_media(tok: str, iid: int, n: int, name: str):
     path = os.path.join(LIB, f"k{iid}", str(n), name)
     if not os.path.isfile(path):
         return Response("Not found", status_code=404)
+    if name == "master.m3u8":
+        f = next((x for x in meta_of(it).get("files", []) if x.get("n") == n), None)
+        if f:
+            with open(path, encoding="utf-8") as fh:
+                text = master_named(it, f, fh.read())
+            return Response(text, media_type=MEDIA_TYPES[ext], headers={"Cache-Control": "private, no-cache"})
     cache = "private, max-age=86400" if ext in (".m4s", ".mp4") else "private, no-cache"
     return FileResponse(path, media_type=MEDIA_TYPES[ext], headers={"Cache-Control": cache})
 
@@ -1311,6 +1354,8 @@ async def kino_manage(request: Request, q: str = ""):
             rels = await search_releases(q)
         except (kino.KinoError, httpx.HTTPError, ValueError) as e:
             rels, res_html = [], f'<p class="k-err">Пошук не вдався: {esc(str(e))}</p>'
+        async with httpx.AsyncClient() as c:          # озвучки (студії) з опису роздач на Толоці
+            await kino.fetch_voices(rels, c, 15)
         now = time.time()
         for k in [k for k, v in _found.items() if now - v[0] > 3600]:
             _found.pop(k, None)
@@ -1326,8 +1371,10 @@ async def kino_manage(request: Request, q: str = ""):
             if r.details.startswith(("https://toloka.to/", "http://toloka.to/")):
                 tl = (f'<a class="k-tl" href="{esc(r.details)}" target="_blank" rel="noopener noreferrer" '
                       f'title="Відкриється, лише якщо ти залогінений на toloka.to">🔗 На Толоці</a>')
+            vt = kino.voices_text(r.voices)
             rows.append(f'<li class="k-rel"><div><b>{esc(r.title)}</b><span class="k-tags">{tags}</span>'
-                        f'<span class="muted small">{kino.gb(r.size)} · <span class="{seeds}">{seed_t}</span></span></div>'
+                        + (f'<span class="k-voices">🎙 {esc(vt)}</span>' if vt else "")
+                        + f'<span class="muted small">{kino.gb(r.size)} · <span class="{seeds}">{seed_t}</span></span></div>'
                         f'<div class="k-acts">{tl}<form method="post" action="/kino/wish/add">'
                         f'<input type="hidden" name="csrf" value="{esc(tok)}"><input type="hidden" name="pick" value="{k}">'
                         f'<input type="hidden" name="q" value="{esc(q)}"><button type="submit" class="k-wishb" '
@@ -1478,6 +1525,57 @@ async def kino_torrents(request: Request):
     return kpage("Торенти", "".join(parts), user)
 
 
+async def find_src(it) -> tuple[str | None, list]:
+    """Для старих записів: сторінка роздачі на Толоці за назвою (точний збіг) і озвучки з неї."""
+    rel = re.sub(r"\s*\(S\d+\)\s*$", "", it["release"] or "").strip()
+    if not rel:
+        return None, []
+    async with httpx.AsyncClient() as c:
+        q = kino_engine.guess_title(rel)[0]
+        for r in await kino.search(q, c):
+            t = kino.toloka_id(r.details)
+            if t and (r.title == rel or r.title.startswith(rel[:60])):
+                try:
+                    d = await kino.worker("POST", "/toloka_info", c, json={"t": t})
+                    return f"https://toloka.to/t{t}", d.get("voices") or []
+                except kino.KinoError:
+                    return f"https://toloka.to/t{t}", []
+    return None, []
+
+
+@app.post("/kino/{iid:int}/auto")
+async def kino_auto_toggle(request: Request, iid: int):
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    form = await post_form(request)
+    it = item(iid)
+    if form is None or not it or it["kind"] != "series":
+        return RedirectResponse(f"/kino/{iid}", status_code=303)
+    items = kino_engine.group_items(core.db, it)
+    gk = kino_engine.group_key(it)
+    core.db.x("UPDATE kino_items SET auto_new=0 WHERE guild_id=? AND (grp=? OR (grp IS NULL AND hash=?))",
+              (it["guild_id"], gk, gk))
+    if (form.get("on") or ["0"])[0] == "1":
+        last = items[-1]                               # перевіряємо найновіший запис серіалу
+        src, voices = last["src"], None
+        if not src:
+            try:
+                src, voices = await find_src(last)
+            except (kino.KinoError, httpx.HTTPError, ValueError):
+                src = None
+        if not src:
+            flash(request, "😕 Не знайшов цю роздачу на Толоці — автоскачування не ввімкнулось. "
+                           "Додай серіал заново з пошуку, тоді галочка буде.")
+        else:
+            core.db.x("UPDATE kino_items SET auto_new=1, src=?" + (", voices=?" if voices else "") + " WHERE id=?",
+                      (src, json.dumps(voices, ensure_ascii=False), last["id"]) if voices else (src, last["id"]))
+            flash(request, "🔁 Готово: нові серії бот докачає сам (перевіряє раз на 2 години).")
+    else:
+        flash(request, "Автоскачування нових серій вимкнено.")
+    return RedirectResponse(f"/kino/{iid}", status_code=303)
+
+
 async def search_releases(q: str) -> list:
     found: dict[str, kino.Release] = {}
     async with httpx.AsyncClient() as c:
@@ -1523,7 +1621,9 @@ async def kino_manage_add(request: Request):
                 # посилання з нашого ж Jackett (локальна мережа) — береться напряму, як у боті;
                 # перевірка «не локальна мережа» — лише для посилань, які вставила людина
                 torrent, magnet = await core.fetch_torrent(r.link)
-                src = {"torrent": torrent, "magnet": magnet, "release": r.title}
+                t = kino.toloka_id(r.details)
+                src = {"torrent": torrent, "magnet": magnet, "release": r.title,
+                       "src": f"https://toloka.to/t{t}" if t else None, "voices": r.voices}
             else:
                 found = kino_engine.find_link(link) or link
                 src = await kino_engine.resolve(found, c)
@@ -1577,7 +1677,9 @@ async def kino_manage_item(request: Request, iid: int):
                           f'<div class="k-eps-pick">{boxes}</div></fieldset>')
         body = (f'<section class="card"><h2>Які серії качати?</h2><form method="post" action="/kino/manage/{iid}/start">'
                 f'<input type="hidden" name="csrf" value="{esc(tok)}">{"".join(blocks)}'
-                f'<p><button type="submit">⬇️ Качати вибране</button> <span class="muted small" id="kpicksum"></span></p>'
+                + (f'<p><label class="k-auto"><input type="checkbox" name="auto" value="1" checked> 🔁 Нові серії, що '
+                   f'зʼявляться в цій роздачі на Толоці, — качати самі</label></p>' if it["src"] else "")
+                + f'<p><button type="submit">⬇️ Качати вибране</button> <span class="muted small" id="kpicksum"></span></p>'
                 f'</form></section>')
     elif st in ("downloading", "processing"):
         what = "Качається" if st == "downloading" else "Готую до перегляду"
@@ -1615,7 +1717,7 @@ async def kino_manage_start(request: Request, iid: int):
         chosen = [int(x) for x in form.get("ep", []) if int(x) in allowed]
         if not chosen:
             raise kino.KinoError("нічого не вибрано")
-        await kino_engine.start(core.db, iid, chosen)
+        await kino_engine.start(core.db, iid, chosen, auto=bool(form.get("auto")))
     except kino.NoSpace as e:
         return no_space(request, e, f"/kino/manage/{iid}")
     except (kino.KinoError, httpx.HTTPError, ValueError) as e:
