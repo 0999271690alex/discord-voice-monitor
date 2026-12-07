@@ -1,0 +1,7 @@
+[Unit]
+Description=ОЗУ: збір стану сервера для бота (лише читання)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/ozu-hoststats.py
+Nice=10

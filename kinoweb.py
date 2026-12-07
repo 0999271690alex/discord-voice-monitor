@@ -1701,6 +1701,8 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
             if t == "diag":                            # плеєр каже: чекав завантаження / стрибав — у журнал
                 if now - last_diag > 1.5 and d.get("k") in ("stall", "jump"):
                     last_diag = now
+                    dkey = f"diag:{dt.datetime.now(core.TZ):%Y-%m-%d}:{d['k']}"     # лічильник для щоденного звіту
+                    core.db.set_meta(dkey, int(core.db.meta(dkey) or 0) + 1)
                     ua = ws.headers.get("user-agent", "")
                     dev = "ТВ" if "kinotv" in ua.lower() or "okhttp" in ua.lower() else (
                         "телефон" if "Mobile" in ua else "ПК")

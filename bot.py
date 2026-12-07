@@ -32,6 +32,7 @@ import cs
 import freegames
 import kino
 import kino_engine
+import srvmon
 import kinorecs
 import pubg
 import statham
@@ -440,6 +441,7 @@ class MonitorBot(commands.Bot):
         kino_loop.start()
         autoseed_loop.start()
         kino_live_loop.start()
+        srvmon.setup(self, db, kino, kino_engine)       # стан сервера: звіт щодня о 10:00 і тривоги
 
 
     async def close(self) -> None:

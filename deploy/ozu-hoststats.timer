@@ -1,0 +1,9 @@
+[Unit]
+Description=ОЗУ: збір стану сервера кожні 10 хв
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
