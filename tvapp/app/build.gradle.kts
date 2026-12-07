@@ -10,8 +10,8 @@ android {
         applicationId = "ua.ozu.kinotv"
         minSdk = 23
         targetSdk = 37
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
         // Для перевірки на тестовій копії: ./gradlew assembleDebug -PkinoBase=http://10.0.2.2:8095 -PkinoStart=/__t
         val base = (project.findProperty("kinoBase") as String?) ?: "https://voicestats.tailf155f5.ts.net"
         buildConfigField("String", "BASE_URL", "\"$base\"")
@@ -41,5 +41,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")
+    implementation("androidx.media3:media3-session:$media3")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
 }

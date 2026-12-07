@@ -553,6 +553,18 @@
     return st.pos + (st.playing ? (performance.now() - st.recv) / 1000 : 0);
   }
   function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+  // Діагностика для сервера: коли плеєр чекав завантаження або стрибав — щоб знайти, звідки підвисання
+  var lastDiag = 0;
+  function diag(kind, val, why) {
+    if (!room || performance.now() - lastDiag < 2000) return;
+    lastDiag = performance.now();
+    send({ t: 'diag', k: kind, v: Math.round(val * 10) / 10, w: String(why || '').slice(0, 20), pos: Math.round(v.currentTime) });
+  }
+  var waitFrom = 0;
+  v.addEventListener('waiting', function () { if (!v.seeking && !jumping) waitFrom = performance.now(); });
+  v.addEventListener('playing', function () {
+    if (waitFrom) { var w = (performance.now() - waitFrom) / 1000; waitFrom = 0; if (w > 0.3) diag('stall', w, 'buffer'); }
+  });
   function local(type) {               // своя дія: одразу оновлюємо стан, щоб не «відскакувало»
     if (!room || !st) return;
     st = { playing: type === 'play' ? true : type === 'pause' ? false : st.playing, pos: v.currentTime, recv: performance.now() };
@@ -566,15 +578,22 @@
       over.hidden = false;
     });
   }
-  function apply() {
+  // Розійшлись на кілька секунд — НЕ стрибаємо (стрибок = нове місце вантажиться = картинка на секунду застигає),
+  // а плавно доганяємо швидкістю 0,9–1,1×. Стрибок — лише коли далеко або людина сама перемотала / поставила паузу.
+  var FAR = 4;
+  function apply(why) {
     if (!st || v.readyState < 1) return;
     var exp = expected();
-    if (Math.abs(v.currentTime - exp) > 1.0) jump(exp + (st.playing ? 1 : 0), false);   // +1 с на довантаження
+    var act = why === 'play' || why === 'pause' || why === 'seek' || !st.playing;
+    if (Math.abs(v.currentTime - exp) > (act ? 1.0 : FAR)) {
+      diag('jump', v.currentTime - exp, why || 'apply');
+      jump(exp + (st.playing ? 1 : 0), false);         // +1 с на довантаження
+    }
     if (st.playing && v.paused && !blocked) tryPlay();
     else if (!st.playing && !v.paused) v.pause();
     if (!st.playing) v.playbackRate = 1;
   }
-  v.addEventListener('loadedmetadata', apply);
+  v.addEventListener('loadedmetadata', function () { apply('load'); });
   goBtn.addEventListener('click', function () {
     over.hidden = true;
     blocked = false;
@@ -594,11 +613,13 @@
     var d = v.currentTime - expected();
     if (st.playing) {
       if (v.paused) { if (!blocked) tryPlay(); return; }
-      if (Math.abs(d) > 1.5) {
+      if (Math.abs(d) > FAR) {
         if (performance.now() - lastJump < 4000) return;   // попередній стрибок ще вантажиться
         v.playbackRate = 1;
+        diag('jump', d, 'tick');
         jump(expected(), d < 0);
       }
+      else if (Math.abs(d) > 1.0) v.playbackRate = d > 0 ? 0.9 : 1.1;
       else if (Math.abs(d) > 0.3) v.playbackRate = d > 0 ? 0.95 : 1.05;
       else v.playbackRate = 1;
     } else {
@@ -661,7 +682,7 @@
     who = names;
     showPeers(d.who);
     showHist(d.hist || []);
-    apply();
+    apply(d.why);
   }
 
   // Телефон через мобільний інтернет часом не помічає, що з'єднання вже мертве (сайт перезапустився, змінилась

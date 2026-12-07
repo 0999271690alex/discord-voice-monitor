@@ -427,15 +427,44 @@ def intro_scan() -> None:
             work.put((d, None))
 
 
+BUSY = threading.Event()                              # зараз щось перекодовуємо / шукаємо заставку
+NEXT = os.path.abspath(__file__) + ".next"            # нова версія від ship.sh — ставимо, коли вільні
+TRIAL = os.path.join(ROOT, ".worker-trial")           # «нова версія ще не довела, що працює» (див. kino-worker-swap.sh)
+
+
+def self_update() -> None:
+    """Нова версія лежить поруч → дочекатись, поки нічого не перекодовується, і перезапуститись.
+    Підміняє файл systemd (ExecStartPre=kino-worker-swap.sh), він же повертає попередню, якщо нова не встоїть."""
+    time.sleep(15)
+    try:
+        os.remove(TRIAL)                                  # протрималась 15 с — нова версія робоча
+    except OSError:
+        pass
+    while True:
+        time.sleep(20)
+        if os.path.exists(NEXT) and not BUSY.is_set() and work.empty():
+            print("нова версія воркера — перезапуск", flush=True)
+            os._exit(75)                                  # не 0: Restart=on-failure підніме знову
+
+
 def worker() -> None:
     while True:
         item_id, rels = work.get()
+        BUSY.set()
+        try:
+            job(item_id, rels)
+        finally:
+            BUSY.clear()
+
+
+def job(item_id: str, rels) -> None:
+    if True:
         if rels is None:                              # пошук заставки у вже готовому серіалі
             try:
                 intro_job(item_id)
             except Exception as e:  # noqa: BLE001
                 jobs.setdefault(item_id, {}).update(state="done", intro_error=str(e)[:200])
-            continue
+            return
         try:
             convert(item_id, rels)
         except Exception as e:  # noqa: BLE001 — помилку віддаємо боту текстом
@@ -737,4 +766,5 @@ if __name__ == "__main__":
     repair_masters()
     intro_scan()
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=self_update, daemon=True).start()
     ThreadingHTTPServer((BIND, PORT), H).serve_forever()

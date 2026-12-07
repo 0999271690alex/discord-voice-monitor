@@ -51,6 +51,7 @@ public class PlayerActivity extends Activity {
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private ExoPlayer player;
+    private androidx.media3.session.MediaSession session;
     private PlayerView view;
 
     private int iid, n;
@@ -116,6 +117,8 @@ public class PlayerActivity extends Activity {
                 .build());
         player.addListener(listener);
         view.setPlayer(player);
+        // кнопки ▶/⏸ у віконці поверх програм і на екрані блокування; пауза звідти йде в кімнату, як з пульта
+        session = new androidx.media3.session.MediaSession.Builder(this, player).build();
 
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -302,7 +305,16 @@ public class PlayerActivity extends Activity {
 
         @Override
         public void onPlaybackStateChanged(int state) {
-            if (state == Player.STATE_READY) apply(false);
+            if (state == Player.STATE_BUFFERING && !jumpedRecently() && !ignoring() && player.getPlayWhenReady())
+                bufFrom = SystemClock.elapsedRealtime();
+            if (state == Player.STATE_READY) {
+                if (bufFrom > 0) {
+                    double w = (SystemClock.elapsedRealtime() - bufFrom) / 1000.0;
+                    if (w > 0.3) diag("stall", w, "buffer");
+                }
+                bufFrom = 0;
+                apply("load");
+            }
             if (state == Player.STATE_ENDED) {
                 savePos(true);
                 if (nextN != null && !switching) {
@@ -366,12 +378,21 @@ public class PlayerActivity extends Activity {
         send(obj("t", type, "pos", pos()));
     }
 
-    /** Підігнати програвач під стан кімнати. */
-    private void apply(boolean fromRoom) {        // fromRoom — свіжа команда кімнати (чиясь перемотка)
+    // Розійшлись на кілька секунд — НЕ стрибаємо (стрибок = нове місце вантажиться = картинка на секунду застигає,
+    // а після кожного довантаження стрибали знову — фризи йшли ланцюжком), а плавно доганяємо швидкістю 0,9–1,1×.
+    // Стрибок — лише коли розійшлись далеко або людина сама перемотала / поставила паузу.
+    private static final double FAR = 4.0;
+
+    /** Підігнати програвач під стан кімнати. why — що сталось: play/pause/seek (дія людини), join/leave, load. */
+    private void apply(String why) {
         if (st == null || player.getPlaybackState() == Player.STATE_IDLE) return;
         ignore(600);
         double exp = expected();
-        if (Math.abs(pos() - exp) > 1.0 && (fromRoom || !jumpedRecently())) jump(exp + (st.playing ? 1 : 0), false);   // +1 с на довантаження
+        boolean act = "play".equals(why) || "pause".equals(why) || "seek".equals(why) || !st.playing;
+        if (Math.abs(pos() - exp) > (act ? 1.0 : FAR) && (act || !jumpedRecently())) {
+            diag("jump", pos() - exp, why);
+            jump(exp + (st.playing ? 1 : 0), false);   // +1 с на довантаження
+        }
         if (player.getPlayWhenReady() != st.playing) player.setPlayWhenReady(st.playing);
         if (!st.playing) player.setPlaybackSpeed(1f);
     }
@@ -388,11 +409,13 @@ public class PlayerActivity extends Activity {
             double d = pos() - expected();
             if (st.playing) {
                 if (!player.getPlayWhenReady()) { ignore(600); player.setPlayWhenReady(true); return; }
-                if (Math.abs(d) > 1.5) {
+                if (Math.abs(d) > FAR) {
                     if (jumpedRecently()) return;               // попередній стрибок ще вантажиться
                     player.setPlaybackSpeed(1f);
+                    diag("jump", d, "tick");
                     jump(expected(), d < 0);
                 }
+                else if (Math.abs(d) > 1.0) player.setPlaybackSpeed(d > 0 ? 0.9f : 1.1f);
                 else if (Math.abs(d) > 0.3) player.setPlaybackSpeed(d > 0 ? 0.95f : 1.05f);
                 else player.setPlaybackSpeed(1f);
             } else {
@@ -544,7 +567,55 @@ public class PlayerActivity extends Activity {
                 toast("👥 Дивишся разом з іншими: " + (now.size() - 1));
             }
         }
-        apply(true);
+        apply(why);
+    }
+
+    // ── Діагностика: коли чекали завантаження або стрибали — у журнал сайту ───
+
+    private long bufFrom, lastDiag;
+
+    private void diag(String kind, double val, String why) {
+        long now = SystemClock.elapsedRealtime();
+        if (ws == null || now - lastDiag < 2000) return;
+        lastDiag = now;
+        send(obj("t", "diag", "k", kind, "v", Math.round(val * 10) / 10.0,
+                "w", why == null ? "" : why, "pos", Math.round(pos())));
+    }
+
+    // ── Віконце поверх інших програм (телефон) ─────────────────────────────
+
+    private boolean pipAllowed() {
+        return android.os.Build.VERSION.SDK_INT >= 26
+                && getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                && !getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK);  // ТВ — ні
+    }
+
+    private void enterPip() {
+        if (!pipAllowed() || closed) return;
+        try {
+            androidx.media3.common.VideoSize vs = player.getVideoSize();
+            int w = vs.width > 0 ? vs.width : 16, hh = vs.height > 0 ? vs.height : 9;
+            // Android дозволяє пропорції лише від 1:2,39 до 2,39:1
+            double r = Math.max(1 / 2.39, Math.min(2.39, (double) w / hh));
+            android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder()
+                    .setAspectRatio(new android.util.Rational((int) Math.round(r * 1000), 1000));
+            enterPictureInPictureMode(b.build());
+        } catch (Exception e) {
+            toast("Віконце не відкрилось");
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {                           // «Додому», коли відео йде → у віконце
+        super.onUserLeaveHint();
+        if (player != null && player.isPlaying()) enterPip();
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration c) {
+        super.onPictureInPictureModeChanged(inPip, c);
+        view.setUseController(!inPip);                           // у віконці — лише відео й субтитри
+        if (inPip) { view.hideController(); showSkip(0); }
     }
 
     // ── Пульт ───────────────────────────────────────────────────────────────
@@ -604,6 +675,7 @@ public class PlayerActivity extends Activity {
             closed = true;
             h.removeCallbacksAndMessages(null);
             closeWs();
+            if (session != null) session.release();
             player.release();
             finish();
         }

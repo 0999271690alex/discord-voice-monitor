@@ -1400,6 +1400,11 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
+    (7, "1.6", ["Менше підвисань: коли розійшлись з іншими на кілька секунд, програма плавно доганяє (трохи швидше чи "
+                "повільніше), а не стрибає — раніше кожен такий стрибок заморожував картинку на секунду.",
+                "На телефоні: «Додому», коли відео йде, — і воно стає віконцем поверх інших програм. "
+                "У віконці й на екрані блокування — кнопки ▶/⏸ (пауза йде всім у «Разом»).",
+                "Програма тихо повідомляє сайту, коли довелось чекати завантаження, — щоб знаходити, звідки гальма."]),
     (6, "1.5", ["Кнопка «Назад» на пульті: з каталогу одразу виходить до телевізора, зі сторінки фільму — у каталог, "
                 "без ходіння по колу через сторінку входу",
                 "Чорні смуги над і під широким фільмом (на деяких телевізорах були світлі)"]),
@@ -1624,6 +1629,7 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
     room = rooms.setdefault(key, Room())
     first = not room.peers
     stamps: list[float] = []
+    last_diag = 0.0
     restarting = False
     try:
         hello = await asyncio.wait_for(ws.receive_json(), timeout=15)
@@ -1648,6 +1654,17 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
                 rooms_save()
                 continue
             now = time.monotonic()
+            if t == "diag":                            # плеєр каже: чекав завантаження / стрибав — у журнал
+                if now - last_diag > 1.5 and d.get("k") in ("stall", "jump"):
+                    last_diag = now
+                    ua = ws.headers.get("user-agent", "")
+                    dev = "ТВ" if "kinotv" in ua.lower() or "okhttp" in ua.lower() else (
+                        "телефон" if "Mobile" in ua else "ПК")
+                    val = d.get("v") if isinstance(d.get("v"), (int, float)) else 0
+                    core.log.warning("kino diag k%s/%s %s %s %s %+.1fс (%s) на %sс", iid, n, W.dirs.name(uid), dev,
+                                  d["k"], max(-99999.0, min(float(val), 99999.0)), str(d.get("w") or "")[:20],
+                                  int(clamp(d.get("pos"))))
+                continue
             stamps = [s for s in stamps if now - s < 5] + [now]
             if len(stamps) > 20:                       # хтось клацає як скажений — ігноруємо
                 continue

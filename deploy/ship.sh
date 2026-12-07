@@ -27,19 +27,27 @@ RC=$?
 # Воркер кінозалу (CT102)
 here=$(sha256sum kino_worker.py | cut -c1-64)
 there=$($S "$KINO_HOST" 'sha256sum /opt/kino/kino_worker.py' 2>/dev/null | cut -c1-64)
+# одноразово: systemd сам ставить нову версію перед стартом і повертає стару, якщо нова падає
+scp -q -i "$KEY" deploy/kino-worker-swap.sh "$KINO_HOST:/tmp/kino-worker-swap.sh"
+$S "$KINO_HOST" 'install -m 755 /tmp/kino-worker-swap.sh /usr/local/sbin/kino-worker-swap.sh
+    if [ ! -f /etc/systemd/system/kino-worker.service.d/swap.conf ]; then
+        mkdir -p /etc/systemd/system/kino-worker.service.d
+        printf "[Service]
+ExecStartPre=+/usr/local/sbin/kino-worker-swap.sh
+RestartSec=2
+" > /etc/systemd/system/kino-worker.service.d/swap.conf
+        systemctl daemon-reload; fi' || RC=1
 if [ -n "$there" ] && [ "$here" != "$there" ]; then
-    if [ "$($S "$KINO_HOST" 'pgrep -c ffmpeg')" != 0 ]; then
-        echo "! kino_worker.py змінився, але зараз іде перекодування — запусти ship.sh пізніше"
+    scp -q -i "$KEY" kino_worker.py "$KINO_HOST:/tmp/kino_worker.py"
+    $S "$KINO_HOST" 'set -e; python3 -m py_compile /tmp/kino_worker.py
+        install -o kino -g kino -m 644 /tmp/kino_worker.py /opt/kino/kino_worker.py.next' || RC=1
+    if [ "$($S "$KINO_HOST" 'pgrep -xc ffmpeg')" != 0 ]; then
+        echo "▸ воркер кінозалу: зараз перекодовує — нову версію поставить сам, щойно звільниться"
     else
         echo "▸ воркер кінозалу"
-        scp -q -i "$KEY" kino_worker.py "$KINO_HOST:/tmp/kino_worker.py"
-        $S "$KINO_HOST" 'set -e; cp /opt/kino/kino_worker.py /opt/kino/kino_worker.py.prev
-            python3 -m py_compile /tmp/kino_worker.py
-            install -o kino -g kino -m 644 /tmp/kino_worker.py /opt/kino/kino_worker.py
-            systemctl restart kino-worker; sleep 3
-            if systemctl is-active --quiet kino-worker; then echo "✓ воркер оновлено"
-            else install -o kino -g kino -m 644 /opt/kino/kino_worker.py.prev /opt/kino/kino_worker.py
-                 systemctl restart kino-worker; echo "✗ воркер не піднявся — повернув попередній"; exit 1; fi' || RC=1
+        $S "$KINO_HOST" 'systemctl restart kino-worker; sleep 20
+            if systemctl is-active --quiet kino-worker && [ ! -f /srv/kino/.worker-trial ]; then echo "✓ воркер оновлено"
+            else echo "✗ воркер: нова версія не встояла — повернуто попередню"; systemctl restart kino-worker; exit 1; fi' || RC=1
     fi
 fi
 exit $RC
