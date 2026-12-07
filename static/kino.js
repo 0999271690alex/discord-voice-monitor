@@ -423,8 +423,9 @@
   if (nextBtn) {
     v.addEventListener('timeupdate', function () {
       var d = isFinite(v.duration) && v.duration > 0 ? v.duration : dur0;
-      var tail = Math.min(90, Math.max(40, d * 0.025));
-      nextBtn.hidden = !(d > 120 && v.currentTime >= d - tail && !v.ended);
+      // сервер знайшов титри (однакова музика в кінці серій) — з них; ні — останні ~40–90 с
+      var from = +kp.dataset.outro || d - Math.min(90, Math.max(40, d * 0.025));
+      nextBtn.hidden = !(d > 120 && v.currentTime >= from - 1 && !v.ended);
     });
     nextBtn.addEventListener('click', function () { save(true); });
   }

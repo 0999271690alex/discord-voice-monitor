@@ -189,7 +189,7 @@ INTRO_CHECKED: dict[int, float] = {}
 async def sync_intro(it):
     """Серіали, готові до появи пошуку заставки: воркер шукає її у фоні, тут забираємо результат у базу."""
     meta = meta_of(it)
-    if meta.get("intro_done") or len(meta.get("files") or []) < 2:
+    if (meta.get("intro_done") and meta.get("outro_done")) or len(meta.get("files") or []) < 2:
         return it
     if time.monotonic() - INTRO_CHECKED.get(it["id"], -1e9) < 120:
         return it
@@ -201,11 +201,13 @@ async def sync_intro(it):
         return it
     if not fresh.get("intro_done"):
         return it
-    by_n = {f.get("n"): f.get("intro") for f in fresh.get("files") or []}
+    by_n = {f.get("n"): f for f in fresh.get("files") or []}
     for f in meta.get("files") or []:
-        if by_n.get(f.get("n")):
-            f["intro"] = by_n[f.get("n")]
+        for k in ("intro", "outro"):            # заставка й початок титрів
+            if (by_n.get(f.get("n")) or {}).get(k):
+                f[k] = by_n[f.get("n")][k]
     meta["intro_done"] = 1
+    meta["outro_done"] = fresh.get("outro_done") or 0
     core.db.x("UPDATE kino_items SET meta=? WHERE id=?", (json.dumps(meta, ensure_ascii=False), it["id"]))
     return item(it["id"]) or it
 
@@ -477,6 +479,9 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     _, f, resume = pick_episode(uid, iid, files, n)
     intro = f.get("intro") or []
     intro_attr = f' data-intro="{intro[0]:.1f},{intro[1]:.1f}"' if len(intro) == 2 else ""
+    if f.get("outro"):
+        intro_attr += f' data-outro="{float(f["outro"]):.1f}"'
+
     n = f["n"]
     base = media_base(uid, iid, n)
     absolute = W.WEB_URL + base + "master.m3u8"

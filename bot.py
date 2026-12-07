@@ -5928,9 +5928,12 @@ async def kino_loop():
                                          for x in f.get("skipped_audio") or []})
                             note = (f"\n-# 🔇 Без доріжок: {', '.join(sk)} — їх звук довелось би перестискати, "
                                     "а українська й так у порядку.") if sk else ""
-                            await ch.send(f"<@{it['added_by']}> 🎬 **{it['title']}** готовий!{note}",
-                                          reference=ch.get_partial_message(it["msg_id"]) if it["msg_id"] else None,
-                                          mention_author=False)
+                            try:      # нема доступу до каналу — не валимо весь цикл кінозалу
+                                await ch.send(f"<@{it['added_by']}> 🎬 **{it['title']}** готовий!{note}",
+                                              reference=ch.get_partial_message(it["msg_id"]) if it["msg_id"] else None,
+                                              mention_author=False)
+                            except discord.HTTPException as e:
+                                log.warning("kino ready msg %s: %s", it["id"], e)
                     elif st.get("state") == "error":
                         kino_set(it["id"], state="error", error=st.get("error"))
                         if it["hash"]:
