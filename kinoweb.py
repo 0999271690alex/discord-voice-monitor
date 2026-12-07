@@ -1303,7 +1303,7 @@ async def _throttle_loop() -> None:
             on = (await q.call("GET", "/transfer/speedLimitsMode")).text.strip() == "1"
             if busy and not on:
                 await q.call("POST", "/app/setPreferences",
-                             data={"json": json.dumps({"alt_up_limit": WATCH_UP_KB, "alt_dl_limit": 0})})
+                             data={"json": json.dumps({"alt_up_limit": WATCH_UP_KB * 1024, "alt_dl_limit": 0})})  # у байтах/с
                 await q.call("POST", "/transfer/toggleSpeedLimitsMode")
                 core.db.set_meta("qbit_throttle", "1")
                 core.log.warning("kino: дивляться — роздачі обмежено до %s КБ/с", WATCH_UP_KB)
