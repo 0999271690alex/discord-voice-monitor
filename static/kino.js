@@ -11,8 +11,8 @@
     document.addEventListener('DOMContentLoaded', function () {
       document.querySelectorAll('a.brand').forEach(function (a) { a.href = '/kino'; });
     });
-    // шапки сайту в програмі нема — своя кнопка «назад» (на телефоні; на ТБ є кнопка на пульті)
-    if (location.pathname !== '/kino' && !window.KinoTV.isTv()) {
+    // шапки сайту в програмі нема — своя кнопка «назад» (на ТБ до неї — стрілкою ▲ з верху сторінки)
+    if (location.pathname !== '/kino') {
       var back = document.createElement('a');
       back.className = 'k-btn k-appback';
       back.href = '/kino';

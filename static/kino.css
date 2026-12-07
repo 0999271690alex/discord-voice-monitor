@@ -379,3 +379,4 @@ html:has(.k-hero) { overflow-x: clip; }
 }
 /* кнопка «назад» у програмі на телефоні */
 .k-appback { position: sticky; top: 8px; z-index: 30; margin: 8px 0 12px; box-shadow: 0 4px 14px rgba(0,0,0,.45); }
+.tv .k-appback:focus-visible { outline: 3px solid var(--k-accent); outline-offset: 2px; }
