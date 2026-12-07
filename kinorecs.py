@@ -78,8 +78,8 @@ async def tmdb_recs(kind: str, tid: int, c: httpx.AsyncClient) -> list[dict]:
             continue
         date = x.get("release_date") or x.get("first_air_date") or ""
         out.append({"kind": "series" if (x.get("media_type") or ("tv" if kind == "series" else "movie")) == "tv" else "movie",
-                    "tmdb_id": x["id"], "title": x.get("title") or x.get("name") or "",
-                    "original": x.get("original_title") or x.get("original_name") or "",
+                    "tmdb_id": x["id"], "title": (x.get("title") or x.get("name") or "").strip(),
+                    "original": (x.get("original_title") or x.get("original_name") or "").strip(),
                     "year": int(date[:4]) if date[:4].isdigit() else None,
                     "poster": IMG + "w342" + x["poster_path"], "rating": round(x.get("vote_average") or 0, 1)})
     _cache[(kind, tid)] = (time.time(), out)
@@ -125,7 +125,7 @@ async def best_release(p: dict, c: httpx.AsyncClient) -> dict | None:
     best = max(rels, key=lambda r: r.score)
     await kino.fetch_voices([best], c, 1)
     return {"title": best.title, "link": best.link, "details": best.details, "size": best.size,
-            "seeders": best.seeders, "tags": " · ".join(kino.tags_for(best)), "voices": best.voices}
+            "seeders": best.seeders, "tags": " · ".join(t for t in kino.tags_for(best) if not t.startswith("?")), "voices": best.voices}
 
 
 async def refresh(db, gid: int, check: int = 14) -> int:
