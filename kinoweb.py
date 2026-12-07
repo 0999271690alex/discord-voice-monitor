@@ -1282,6 +1282,43 @@ def safe_name(s: str) -> str:
 
 # ─── Медіа, VLC, позиція ────────────────────────────────────────────────────
 
+# Поки хтось дивиться — роздачі в qBittorrent віддають не більше KINO_WATCH_UP_KB КБ/с (альтернативний ліміт).
+# Інакше роздавання (50+ Мбіт/с) забиває домашній вихідний канал, і в друзів поза домом відео підвисає.
+WATCH_UP_KB = int(os.getenv("KINO_WATCH_UP_KB", "2560"))
+_thr: dict = {"task": None, "last": 0.0}
+
+
+def watching_ping() -> None:
+    _thr["last"] = time.monotonic()
+    if WATCH_UP_KB > 0 and (_thr["task"] is None or _thr["task"].done()):
+        _thr["task"] = asyncio.get_running_loop().create_task(_throttle_loop())
+
+
+async def _throttle_loop() -> None:
+    q = kino_engine.qbit()
+    while True:
+        busy = time.monotonic() - _thr["last"] < 90 or any(r.peers for r in rooms.values())
+        ours = core.db.meta("qbit_throttle") == "1"      # ліміт увімкнули саме ми (не людина вручну)
+        try:
+            on = (await q.call("GET", "/transfer/speedLimitsMode")).text.strip() == "1"
+            if busy and not on:
+                await q.call("POST", "/app/setPreferences",
+                             data={"json": json.dumps({"alt_up_limit": WATCH_UP_KB, "alt_dl_limit": 0})})
+                await q.call("POST", "/transfer/toggleSpeedLimitsMode")
+                core.db.set_meta("qbit_throttle", "1")
+                core.log.warning("kino: дивляться — роздачі обмежено до %s КБ/с", WATCH_UP_KB)
+            elif not busy and on and ours:
+                await q.call("POST", "/transfer/toggleSpeedLimitsMode")
+                core.db.set_meta("qbit_throttle", "0")
+                core.log.warning("kino: ніхто не дивиться — роздачі без обмежень")
+                return
+            elif not busy:
+                return
+        except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+            core.log.warning("kino throttle: %s", e)
+        await asyncio.sleep(20)
+
+
 @app.get("/kino/m/{tok}/{iid:int}/{n:int}/{name}")
 async def kino_media(tok: str, iid: int, n: int, name: str):
     uid = media_uid(tok, iid)
@@ -1295,6 +1332,7 @@ async def kino_media(tok: str, iid: int, n: int, name: str):
     if not it or it["state"] != "ready":
         return Response("Not found", status_code=404)
     path = os.path.join(LIB, f"k{iid}", str(n), name)
+    watching_ping()
     if not os.path.isfile(path):
         return Response("Not found", status_code=404)
     if name == "master.m3u8":
