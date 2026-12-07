@@ -47,7 +47,7 @@ import okhttp3.WebSocketListener;
  */
 @OptIn(markerClass = UnstableApi.class)
 public class PlayerActivity extends Activity {
-    static final String EXTRA_IID = "iid", EXTRA_N = "n";
+    static final String EXTRA_IID = "iid", EXTRA_N = "n", EXTRA_SEED = "seed";
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private ExoPlayer player;
@@ -55,6 +55,7 @@ public class PlayerActivity extends Activity {
     private PlayerView view;
 
     private int iid, n;
+    private String seed;                   // роздача: hash; грає оригінал файлу, кімната /kino/ws/s/…
     private String me = "";
     private Integer nextN;
     private int nextIid;
@@ -85,6 +86,7 @@ public class PlayerActivity extends Activity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         iid = getIntent().getIntExtra(EXTRA_IID, 0);
+        seed = getIntent().getStringExtra(EXTRA_SEED);
         int want = getIntent().getIntExtra(EXTRA_N, -1);
 
         view = new PlayerView(this);
@@ -229,7 +231,9 @@ public class PlayerActivity extends Activity {
     // ── Завантаження серії ──────────────────────────────────────────────────
 
     private void load(Integer which) {
-        String path = "/kino/api/play/" + iid + (which != null ? "?n=" + which : "");
+        String path = seed != null
+                ? "/kino/api/seedplay/" + seed + (which != null ? "?i=" + which : "")
+                : "/kino/api/play/" + iid + (which != null ? "?n=" + which : "");
         Net.getJson(path, this::start, err -> {
             if (closed) return;
             toast("login".equals(err) ? "Спершу увійди в кінозал" : "Не вийшло: " + err);
@@ -267,7 +271,8 @@ public class PlayerActivity extends Activity {
             }
             MediaItem item = new MediaItem.Builder()
                     .setUri(j.getString("src"))
-                    .setMimeType(MimeTypes.APPLICATION_M3U8)
+                    // роздача — сам файл (MKV/MP4), тип програвач визначить сам; кінозал — HLS
+                    .setMimeType(j.optBoolean("raw") ? null : MimeTypes.APPLICATION_M3U8)
                     .setSubtitleConfigurations(subs)
                     .setMediaMetadata(new MediaMetadata.Builder().setTitle(title).setSubtitle(ep).build())
                     .build();
@@ -429,7 +434,7 @@ public class PlayerActivity extends Activity {
         long d = player.getDuration();
         double dur = d != C.TIME_UNSET && d > 0 ? d / 1000.0 : dur0;
         double p = pos();
-        if (dur <= 0 || p < 5) return;
+        if (seed != null || dur <= 0 || p < 5) return;     // роздачі не в історії
         long now = SystemClock.elapsedRealtime();
         if (!force && now - lastSave < 15_000) return;
         lastSave = now;
@@ -441,7 +446,8 @@ public class PlayerActivity extends Activity {
     private void connect() {
         if (closed) return;
         int gen = ++wsGen;
-        String url = Net.BASE.replaceFirst("^http", "ws") + "/kino/ws/" + iid + "/" + n;
+        String url = Net.BASE.replaceFirst("^http", "ws")
+                + (seed != null ? "/kino/ws/s/" + seed + "/" + n : "/kino/ws/" + iid + "/" + n);
         ws = Net.HTTP.newWebSocket(Net.req("").url(url).build(), new WebSocketListener() {
             @Override
             public void onOpen(WebSocket s, Response r) {

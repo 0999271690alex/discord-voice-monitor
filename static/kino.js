@@ -211,6 +211,15 @@
     });
   }
 
+  // Роздача в програмі 1.7+: оригінал грає рідний програвач, кімната «Разом» своя для роздачі
+  var sps = document.querySelectorAll('.k-seedplay');
+  for (var si = 0; si < sps.length; si++) {
+    sps[si].addEventListener('click', function () {
+      if (window.KinoTV && window.KinoTV.playSeed) window.KinoTV.playSeed(this.dataset.h, +this.dataset.i);
+    });
+  }
+  if (sps.length && window.KinoTV && window.KinoTV.isTv()) sps[0].focus();
+
   // ── Плеєр ─────────────────────────────────────────────────────────────────
   var kp = document.getElementById('kp');
   if (!kp) return;

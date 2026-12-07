@@ -703,8 +703,17 @@ async def kino_seed_page(request: Request, h: str):
         vurl = seed_vlc_url(user["id"], h)
         take = (f'<a class="k-btn k-big k-vlcbig" href="{esc(vurl)}" download="rozdacha.m3u">▶ Дивитись у VLC — одразу</a>'
                 f'<p class="muted small">Оригінал як є (4K, H.265, DTS — VLC грає все), без підготовки. На телефоні: '
-                f'<a href="vlc://{esc(vurl)}">відкрити у VLC</a>. Посилання особисте, діє 12 год; синхронної паузи у VLC нема.</p>'
+                f'<a href="vlc://{esc(vurl)}">відкрити у VLC</a>. Посилання особисте, діє 12 год; синхронної паузи у VLC нема. <a href="/kino/quality#seedwatch">Як дивитись на ТВ, телефоні, компі →</a></p>'
                 ) + take
+        ver = app_version(request)
+        if ver is not None and ver >= APP_SEED:          # програма: рідний програвач грає оригінал + «Разом»
+            vids = await seed_videos(h)
+            btns = "".join(f'<button type="button" class="k-btn k-big k-seedplay" data-h="{esc(h)}" data-i="{v["i"]}">'
+                           f'📺 {esc(seed_ep(v["name"]) or "Дивитись тут — разом")}</button>' for v in vids[:60])
+            take = (f'<div class="k-seedplays">{btns}</div><p class="muted small">Грає оригінал одразу, без підготовки. '
+                    'Хто відкриє цю ж роздачу — дивиться разом: пауза й перемотка спільні.</p>') + take
+        elif ver is not None:
+            take = '<p class="k-note">📺 Оновлення програми до 1.7 вміє грати роздачі одразу і разом — <a href="/kino/app">оновити</a>.</p>' + take
     if not kino_limited(user["id"]):
         take += (f'<form method="post" action="/kino/seed/{esc(h)}/drop" class="k-del k-seeddrop" data-confirm="'
                  + ("Прибрати з роздачі? У кінозалі фільм лишиться." if x.get("iid") else "Прибрати з роздачі? Файли зітруться.")
@@ -830,6 +839,42 @@ async def kino_seed_file(tok: str, h: str, i: int, name: str):
     ext = os.path.splitext(v["path"])[1].lower()
     mt = {".mkv": "video/x-matroska", ".mp4": "video/mp4", ".avi": "video/x-msvideo", ".ts": "video/mp2t"}.get(ext, "video/octet-stream")
     return FileResponse(v["path"], media_type=mt, headers={"Cache-Control": "private, max-age=3600"})
+
+
+def seed_ep(name: str) -> str:
+    s_, e_ = kino.episode_of(name)
+    return f"S{s_ or 1:02d}E{e_:02d}" if e_ else ""
+
+
+# Роздачі в програмі (1.7+): оригінал файлу напряму в рідний програвач + кімната «Разом» /kino/ws/s/{h}/{i}
+APP_SEED = 8
+
+
+@app.get("/kino/api/seedplay/{h}")
+async def kino_api_seedplay(request: Request, h: str, i: int | None = None):
+    uid = request.session.get("uid")
+    if not uid:
+        return JSONResponse({"error": "login"}, status_code=401)
+    await W.dirs.refresh(W.guild_id())
+    if not kino_ok(uid) or not re.fullmatch(r"[0-9a-f]{40}", h):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    vids = await seed_videos(h)
+    if not vids:
+        return JSONResponse({"error": "not ready"}, status_code=404)
+    k = next((j for j, v in enumerate(vids) if v["i"] == i), 0)
+    v = vids[k]
+    try:
+        x = next((r for r in await kino_engine.seed_list(core.db) if r["hash"] == h), None)
+    except (kino.KinoError, httpx.HTTPError, ValueError):
+        x = None
+    title = seed_item(x)[1] if x else os.path.basename(v["name"])
+    tok = media_token(uid, "s" + h)
+    nx = vids[k + 1] if k + 1 < len(vids) else None
+    return JSONResponse({
+        "seed": h, "n": v["i"], "me": str(uid), "title": title, "episode": seed_ep(v["name"]),
+        "src": f"{W.WEB_URL}/kino/sv/{tok}/{h}/{v['i']}/{quote(os.path.basename(v['name']))}",
+        "raw": True, "resume": 0, "dur": 0, "next": nx["i"] if nx else None, "intro": None, "outro": None, "subs": [],
+    }, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/kino/seed/{h}/drop")
@@ -1564,6 +1609,8 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
+    (8, "1.7", ["Роздачі можна дивитись одразу, без «в кінозал»: кнопка «📺 Дивитись тут — разом» на сторінці роздачі. "
+                "Грає оригінал файлу, а пауза й перемотка — спільні для всіх, хто відкрив цю ж роздачу."]),
     (7, "1.6", ["Менше підвисань: коли розійшлись з іншими на кілька секунд, програма плавно доганяє (трохи швидше чи "
                 "повільніше), а не стрибає — раніше кожен такий стрибок заморожував картинку на секунду.",
                 "На телефоні: «Додому», коли відео йде, — і воно стає віконцем поверх інших програм. "
@@ -1724,7 +1771,7 @@ class Room:
             self.peers.pop(ws, None)
 
 
-rooms: dict[tuple[int, int], Room] = {}
+rooms: dict[tuple, Room] = {}
 
 # Стан кімнат переживає перезапуск сайту: інакше після кожного оновлення кімната народжувалась
 # заново на паузі — у всіх ставала пауза, а телевізор їхав далі сам.
@@ -1741,7 +1788,7 @@ def _rooms_load() -> dict:
         return {}
 
 
-def rooms_save(force: bool = False, drop: tuple[int, int] | None = None) -> None:
+def rooms_save(force: bool = False, drop: tuple | None = None) -> None:
     """Знімок «грає/пауза + позиція» всіх живих кімнат (не частіше раз на 5 с)."""
     global _rooms_saved
     now = time.monotonic()
@@ -1765,7 +1812,7 @@ def rooms_save(force: bool = False, drop: tuple[int, int] | None = None) -> None
         pass
 
 
-def rooms_restore(key: tuple[int, int]) -> dict | None:
+def rooms_restore(key: tuple) -> dict | None:
     v = _rooms_load().get(f"{key[0]}/{key[1]}")
     if not v:
         return None
@@ -1789,7 +1836,27 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
         await ws.close(code=4403)
         return
     await ws.accept()
-    key = (iid, n)
+    await room_session(ws, uid, (iid, n), live=True)
+
+
+@app.websocket("/kino/ws/s/{h}/{i:int}")
+async def kino_seed_ws(ws: WebSocket, h: str, i: int):
+    """Кімната «Разом» для роздачі: програма грає оригінал файлу напряму, пауза й перемотка — спільні."""
+    uid = ws.session.get("uid") if "session" in ws.scope else None
+    if not uid or not same_origin(ws) or not re.fullmatch(r"[0-9a-f]{40}", h):
+        await ws.close(code=4403)
+        return
+    await W.dirs.refresh(W.guild_id())
+    if not kino_ok(uid) or not any(v["i"] == i for v in await seed_videos(h)):
+        await ws.close(code=4403)
+        return
+    await ws.accept()
+    await room_session(ws, uid, ("s" + h, i), live=False)
+
+
+async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
+    """Один глядач у кімнаті: стан грає/пауза/позиція — спільний. live — кінозал (бот, реакції), не роздача."""
+    iid, n = key
     room = rooms.setdefault(key, Room())
     first = not room.peers
     stamps: list[float] = []
@@ -1808,13 +1875,15 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
         room.peers[ws] = uid
         await room.broadcast("join")
         rooms_save(force=True)
-        kinofun.live_update(iid, n, room, force=True)
+        if live:
+            kinofun.live_update(iid, n, room, force=True)
         while True:
             d = await ws.receive_json()
             t = d.get("t")
             if t == "ping":
                 await ws.send_json({"t": "pong", "c": d.get("c")})
-                kinofun.live_update(iid, n, room)             # «ще дивимось» для бота
+                if live:
+                    kinofun.live_update(iid, n, room)             # «ще дивимось» для бота
                 rooms_save()
                 continue
             now = time.monotonic()
@@ -1845,8 +1914,9 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
                 await room.broadcast(t)
                 rooms_save(force=True)
                 if t != "seek":
-                    kinofun.live_update(iid, n, room, force=True)
-            elif t == "react" and d.get("e") in kinofun.REACTS:
+                    if live:
+                        kinofun.live_update(iid, n, room, force=True)
+            elif live and t == "react" and d.get("e") in kinofun.REACTS:
                 pos = room.now_pos()
                 kinofun.save_react(iid, n, uid, pos, d["e"])
                 msg = {"t": "react", "e": d["e"], "by": str(uid), "name": W.dirs.name(uid), "pos": round(pos, 1)}
@@ -1867,7 +1937,8 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
             rooms.pop(key, None)
             if not restarting:
                 rooms_save(force=True, drop=key)       # усі розійшлись самі — забуваємо
-        kinofun.live_update(iid, n, room, force=True)
+        if live:
+            kinofun.live_update(iid, n, room, force=True)
 
 
 def clamp(v) -> float:

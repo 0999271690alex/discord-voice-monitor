@@ -238,6 +238,16 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void playSeed(String h, int i) {
+            runOnUiThread(() -> {
+                String cur = web.getUrl();
+                if (cur == null || !Net.HOST.equals(Uri.parse(cur).getHost()) || h == null || !h.matches("[0-9a-f]{40}")) return;
+                startActivity(new Intent(MainActivity.this, PlayerActivity.class)
+                        .putExtra(PlayerActivity.EXTRA_SEED, h).putExtra(PlayerActivity.EXTRA_N, i));
+            });
+        }
+
+        @JavascriptInterface
         public void update() {
             runOnUiThread(() -> {
                 String cur = web.getUrl();
