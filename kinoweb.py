@@ -396,25 +396,92 @@ async def seed_shelf(request: Request) -> str:
             pass
         _seed_cache["ts"] = time.monotonic()
     lst = _seed_cache["list"]
-    tok = csrf_token(request)
-    rows = []
-    for s in lst:
-        pct = int(100 * s["progress"])
-        state = "скачано, роздаємо" if pct >= 100 else f"качається {pct}%"
-        link = f' · <a href="https://toloka.to/t{s["tid"]}" target="_blank" rel="noopener">Толока</a>' if s["tid"] else ""
-        warn4k = ('<span class="k-note k-4k">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати '
-                  'або не піти зовсім. Найкраще — VLC на компі.</span>') if kino_engine.is_4k(s["name"]) else ""
-        rows.append(f'<div class="k-dl"><b>{esc(s["name"])}</b><span class="k-pct">{kino.gb(s["size"])}</span>'
-                    f'<span class="muted small">{state} · сідів {s["seeds"]}, лічерів {s["leech"]} · '
-                    f'роздали {kino.gb(s["uploaded"])}{link}</span>{warn4k}'
-                    f'<form method="post" action="/kino/seed/{esc(s["hash"])}"><input type="hidden" name="csrf" value="{tok}">'
-                    f'<button class="k-btn" type="submit">🎬 Хочу глянути — в кінозал</button></form></div>')
-    body = (f'<div class="k-dls">{"".join(rows)}</div>' if rows else
+    cards = []
+    for x in lst:
+        it, name = seed_item(x)
+        pct = int(100 * x["progress"])
+        tags = [f'<span class="k-q">{kino.gb(x["size"])}</span>']
+        if kino_engine.is_4k(x["name"]):
+            tags.append('<span class="k-q k-q4k" title="4K: у браузері може гальмувати">⚠️ 4K</span>')
+        tags.append(f'<span class="k-q">{"🌱 роздаємо" if pct >= 100 else f"⬇ {pct}%"}</span>')
+        cards.append(f'<div class="k-cell"><a class="k-film" href="/kino/seed/{esc(x["hash"])}">'
+                     f'<span class="k-pwrap">{poster_html(it)}</span>'
+                     f'<span class="k-name">{esc(name)}</span><span class="k-tags">{"".join(tags)}</span></a></div>')
+    body = (f'<div class="k-grid">{"".join(cards)}</div>' if cards else
             '<p class="muted small">Зараз на полиці порожньо — роздавач візьме щось нове протягом кількох годин.</p>')
     return ('<section class="card"><h2>🌱 Роздаємо — можна глянути</h2>'
-            '<p class="muted small">Це наш роздавач сам узяв з Толоки популярне. Якщо щось цікаве — тисни кнопку: '
-            'фільм піде в кінозал (уже скачаний, заново качати не треба) і лишиться.</p>'
+            '<p class="muted small">Це наш роздавач сам узяв з Толоки популярне. Тисни на постер — там опис, трейлер '
+            'і актори; сподобалось — одна кнопка, і воно в кінозалі (уже скачане, заново качати не треба).</p>'
             + seed_why() + body + '</section>')
+
+
+def seed_item(x: dict) -> tuple[dict, str]:
+    """Автороздача → «запис» у тому ж вигляді, що й фільми кінозалу (для постера й смуги з TMDB)."""
+    tm = (x.get("meta") or {}).get("tmdb") or {}
+    p = kino.parse_release(x["name"])
+    title = tm.get("title") or kino_engine.guess_title(x["name"])[0] or x["name"]
+    year = tm.get("year") or p.get("year")
+    it = {"id": int(x["hash"][:6], 16), "title": title, "year": year, "poster": tm.get("poster"),
+          "overview": tm.get("overview") or "", "tmdb_id": tm.get("id"),
+          "kind": tm.get("kind") or ("series" if p["series"] else "movie")}
+    return it, title + (f" ({year})" if year else "")
+
+
+@app.get("/kino/seed/{h}", response_class=HTMLResponse)
+async def kino_seed_page(request: Request, h: str):
+    """Сторінка роздачі роздавача: що це (опис, трейлер, актори з TMDB), навіщо роздаємо і кнопка «в кінозал»."""
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    if not re.fullmatch(r"[0-9a-f]{40}", h):
+        return RedirectResponse("/kino", status_code=303)
+    try:
+        lst = await asyncio.wait_for(kino_engine.seed_list(core.db), 15)
+    except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError, ValueError):
+        lst = []
+    x = next((r for r in lst if r["hash"] == h), None)
+    if not x:
+        flash(request, "Цієї роздачі вже немає — роздавач її прибрав або її забрали в кінозал.")
+        return RedirectResponse("/kino", status_code=303)
+    it, name = seed_item(x)
+    tm = await kinotmdb.info(it) if it["tmdb_id"] else None
+    p = kino.parse_release(x["name"])
+    q = [f'{p["res"]}p' if p["res"] else "", "H.265" if p["hevc"] else "", "HDR" if p["hdr"] else ""]
+    sub = " · ".join([v for v in q if v] + [kino.gb(x["size"])])
+    color = await kinotmdb.tint(it["poster"] or (tm or {}).get("backdrop"))
+    hero = kinotmdb.hero(tm, it, name, esc(sub), color, "🌱 роздавач — сам, з Толоки")
+    pct = int(100 * x["progress"])
+    gone = dt.datetime.fromtimestamp(x["added"] + kino_engine.SEED_DAYS * 86400).strftime("%d.%m")
+    voices = list(dict.fromkeys(v.strip() for v in (x.get("meta") or {}).get("voices") or [] if (v or "").strip()))
+    tok = csrf_token(request)
+    warn4k = ('<p class="k-note">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати або не піти зовсім. '
+              'Найкраще — VLC на компі або телевізор з 4K.</p>') if p["too_big_res"] else ""
+    state = ("✅ Скачано повністю — роздаємо" if pct >= 100 else f"⬇ Качається: {pct}%")
+    up = f' · зараз віддаємо {speed(x["upspeed"])}' if x["upspeed"] else ""
+    side = f"""<aside class="k-side">
+<section class="card k-seedcard"><h2>🌱 Це на роздачі</h2>
+{"" if hero else poster_html(it, "side") + f'<h1 class="k-h1">{esc(name)}</h1>' + (f'<p class="small">{esc(it["overview"])}</p>' if it["overview"] else "")}
+<p><b>{state}</b></p><span class="bar"><i class="w{pct}"></i></span>
+<p class="muted small">На Толоці: сідів {x["seeds"]}, лічерів {x["leech"]}. Ми вже роздали {kino.gb(x["uploaded"])}{up}.</p>
+{f'<p class="small">🎙 Озвучки: {esc(", ".join(voices[:6]))}</p>' if voices else ""}
+<p class="small k-rel">📦 {esc(x["name"])}</p>
+{warn4k}
+<form method="post" action="/kino/seed/{esc(h)}"><input type="hidden" name="csrf" value="{tok}">
+<button class="k-btn k-big" type="submit">🎬 Хочу глянути — в кінозал</button></form>
+<p class="muted small">Уже скачане — кінозал лише підготує його до перегляду (кілька хвилин), і воно лишиться назавжди.
+Не забереш — роздавач прибере саме приблизно {gone}.</p>
+{f'<p class="small"><a href="https://toloka.to/t{x["tid"]}" target="_blank" rel="noopener">Сторінка роздачі на Толоці ↗</a></p>' if x["tid"] else ""}
+</section>
+<section class="card">{seed_why()}</section>
+</aside>"""
+    ours = {r["tmdb_id"]: r["id"] for r in core.db.q(
+        "SELECT tmdb_id, id FROM kino_items WHERE state='ready' AND tmdb_id IS NOT NULL")}
+    extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
+    if not extra:
+        extra = '<section class="card"><p class="muted">Про цей реліз TMDB нічого не знає — глянь опис на Толоці.</p></section>'
+    body = (f'{hero}{take_flash(request)}<p><a class="k-btn" href="/kino">← до кінозалу</a></p>'
+            f'<div class="k-watch"><div class="k-main">{extra}</div>{side}</div>')
+    return kpage(name, body, user)
 
 
 def seed_why(open_: bool = False) -> str:
@@ -427,7 +494,7 @@ def seed_why(open_: bool = False) -> str:
             '<li><b>усе, що є в кінозалі, роздається далі.</b> Оригінал з торента лежить поруч із копією для перегляду '
             '(її кінозал робить окремо — нарізає на шматки й переводить звук, щоб грало в браузері й на телевізорі);</li>'
             f'<li><b>раз на 3 години</b> він сам бере з Толоки до {kino_engine.SEED_COUNT} популярних роздач '
-            f'(до {kino_engine.SEED_MAX_GB:g} ГБ кожна) — там, де качають багато, а роздають мало, — і роздає їх. '
+            f'(до {kino_engine.SEED_MAX_GB:g} ГБ кожна, разом не більше {kino_engine.SEED_TOTAL_GB:g} ГБ) — там, де качають багато, а роздають мало, — і роздає їх. '
             f'Через {kino_engine.SEED_DAYS} днів або коли їх перестають качати — прибирає сам;</li>'
             f'<li><b>місце кінозалу не забирає:</b> завжди лишає щонайменше {kino_engine.SEED_KEEP_FREE_GB} ГБ вільними.</li></ul>'
             '<p>Вам нічого робити не треба. Те, що роздавач зараз роздає, видно тут, на полиці «🌱 Роздаємо», — і з неї '

@@ -465,8 +465,8 @@ async def start(db, iid: int, chosen: list[int], announce: bool = True, auto: bo
 SEED_TAG = "autoseed"
 SEED_ON = os.getenv("AUTOSEED", "1") == "1"
 SEED_MAX_GB = float(os.getenv("AUTOSEED_GB", "20"))         # одна роздача — не більше
-SEED_TOTAL_GB = float(os.getenv("AUTOSEED_TOTAL_GB", "45"))  # усі автороздачі разом
-SEED_COUNT = int(os.getenv("AUTOSEED_COUNT", "3"))           # одночасно
+SEED_TOTAL_GB = float(os.getenv("AUTOSEED_TOTAL_GB", "100")) # усі автороздачі разом — не більше
+SEED_COUNT = int(os.getenv("AUTOSEED_COUNT", "6"))           # одночасно
 SEED_KEEP_FREE_GB = 40                                       # кінозалу лишаємо щонайменше стільки
 SEED_DAYS = 10                                               # довше не тримаємо
 
@@ -534,6 +534,7 @@ async def autoseed(db, gid: int) -> list[str]:
                 await q.add(torrent=data, tag=f"{SEED_TAG},tl{tid}", paused=False,
                             savepath=f"/srv/kino/downloads/seed-tl{tid}")
                 db.set_meta(f"autoseed:{tid}", r.title)
+                await seed_meta(db, str(tid), r.title)
             except (kino.KinoError, httpx.HTTPError) as e:
                 log.append(f"🌱 не вдалося додати {r.title[:60]}: {e}")
                 continue
@@ -555,6 +556,29 @@ def seed_tid(t: dict) -> str | None:
     return next((x[2:] for x in (t.get("tags") or "").split(", ") if x.startswith("tl") and x[2:].isdigit()), None)
 
 
+async def seed_meta(db, tid: str | None, title: str) -> dict:
+    """Що це за фільм: TMDB (постер, опис, id для трейлера) + озвучки зі сторінки Толоки. Кеш назавжди."""
+    if not tid:
+        return {}
+    key = f"autoseed_tmdb:{tid}"
+    raw = db.meta(key)
+    if raw:
+        try:
+            return json.loads(raw)
+        except ValueError:
+            pass
+    voices: list = []
+    async with httpx.AsyncClient() as c:
+        tm = await find_tmdb(title, c)
+        try:
+            voices = (await kino.worker("POST", "/toloka_info", c, json={"t": int(tid)})).get("voices") or []
+        except (kino.KinoError, httpx.HTTPError, ValueError):
+            pass
+    d = {"tmdb": tm, "voices": voices}
+    db.set_meta(key, json.dumps(d, ensure_ascii=False))
+    return d
+
+
 async def seed_list(db) -> list[dict]:
     """Автороздачі для полиці «Роздаємо — можна глянути»."""
     out = []
@@ -562,10 +586,12 @@ async def seed_list(db) -> list[dict]:
         if SEED_TAG not in (t.get("tags") or "").split(", "):
             continue
         tid = seed_tid(t)
-        out.append({"hash": t["hash"], "name": (tid and db.meta(f"autoseed:{tid}")) or t.get("name") or "?",
+        name = (tid and db.meta(f"autoseed:{tid}")) or t.get("name") or "?"
+        out.append({"hash": t["hash"], "name": name,
                     "size": t.get("size") or 0, "progress": t.get("progress") or 0, "tid": tid,
                     "seeds": t.get("num_complete") or 0, "leech": t.get("num_incomplete") or 0,
-                    "uploaded": t.get("uploaded") or 0, "added": t.get("added_on") or 0})
+                    "uploaded": t.get("uploaded") or 0, "added": t.get("added_on") or 0,
+                    "upspeed": t.get("upspeed") or 0, "meta": await seed_meta(db, tid, name)})
     out.sort(key=lambda x: -x["added"])
     return out
 

@@ -4,6 +4,19 @@
   var hero = document.getElementById('khero');
   if (hero && /^#[0-9a-f]{6}$/i.test(hero.dataset.tint || '')) hero.style.setProperty('--tint', hero.dataset.tint);
 
+  // трейлер на сторінці без плеєра (роздачі роздавача) — плеєрна версія нижче ще й ставить відео на паузу
+  var tr0 = document.getElementById('ktrailer');
+  if (tr0 && !document.getElementById('kp')) tr0.addEventListener('click', function () {
+    var f = document.createElement('iframe');
+    f.referrerPolicy = 'strict-origin-when-cross-origin';
+    f.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(tr0.dataset.yt) + '?autoplay=1&rel=0';
+    f.title = 'Трейлер';
+    f.className = 'k-trframe';
+    f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    f.allowFullscreen = true;
+    tr0.replaceWith(f);
+  });
+
   'use strict';
   if (window.KinoTV) {                  // у програмі — лише кінозал, без решти сайту
     document.documentElement.classList.add('app');
