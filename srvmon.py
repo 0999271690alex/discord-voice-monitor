@@ -240,6 +240,11 @@ async def kino_part() -> list[str]:
     st, jp = db.meta(f"diag:{y}:stall"), db.meta(f"diag:{y}:jump")
     if st or jp:
         lines.append(f"🐢 Плеєри вчора: підвисань (чекали завантаження) {st or 0}, стрибків синхронізації {jp or 0}")
+    sw, ns = db.meta(f"diag:{y}:seedweb"), db.meta(f"diag:{y}:nosound")
+    if sw:
+        lines.append(f"🌱 Роздачі в браузері вчора: підвисань/обривів {sw} (бета — якщо часто, щось не так зі звуком на льоту)")
+    if ns:
+        lines.append(f"🔇 «Нема звуку?» в програмі натискали {ns} раз(и)")
     lines += disk_watch_lines(y)
     return lines
 

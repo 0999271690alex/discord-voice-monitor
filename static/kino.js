@@ -777,3 +777,208 @@
   open_();
   addEventListener('hashchange', open_);
 })();
+
+// ── Роздача в браузері: «Разом» з ТВ і телефонами. Картинка 1:1, звук сервер перетворює на льоту ─────────
+(function () {
+  var box = document.getElementById('ksw');
+  if (!box || window.KinoTV) return;
+  var v = document.getElementById('kswv'), go = document.getElementById('kswgo'), msg = document.getElementById('kswmsg');
+  var ctl = document.getElementById('kswctl'), bPlay = document.getElementById('kswplay'), bar = document.getElementById('kswbar');
+  var tEl = document.getElementById('kswtime'), dEl = document.getElementById('kswdur'), aud = document.getElementById('kswaud');
+  var epSel = document.getElementById('kswep'), full = document.getElementById('kswfull');
+  var peersEl = document.getElementById('kswpeers'), qEl = document.getElementById('kswq'), toastEl = document.getElementById('kswtoast');
+  var h = box.dataset.h, eps = JSON.parse(box.dataset.eps || '[]');
+  var info = null, cur = eps.length ? eps[0].i : 0, off = 0, aIdx = null, me = '';
+  var ws = null, wsGen = 0, st = null, rtt = 0, first = true, who = {}, retry = 0;
+  var loading = false, lastJump = 0, ignoreUntil = 0, dragging = false, waitFrom = 0, lastDiag = 0, skipTo = 0;
+  var FAR = 5, cid = Math.random().toString(36).slice(2, 10);
+
+  function fmt(t) {
+    t = Math.max(0, Math.floor(t || 0));
+    var hh = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+    return (hh ? hh + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (s < 10 ? '0' : '') + s;
+  }
+  function toast(t) {
+    toastEl.textContent = t; toastEl.hidden = false;
+    clearTimeout(toast.t); toast.t = setTimeout(function () { toastEl.hidden = true; }, 3500);
+  }
+  function say(t) { msg.textContent = t; msg.hidden = !t; }
+  function now() { return performance.now(); }
+  function pos() { return loading ? off + skipTo : off + (v.currentTime || 0); }
+  function expected() { return st ? st.pos + (st.playing ? (now() - st.recv) / 1000 : 0) : 0; }
+  function ignore(ms) { ignoreUntil = now() + ms; }
+  function ignoring() { return now() < ignoreUntil; }
+  function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+  function diag(k, val, w) {
+    if (now() - lastDiag < 2000) return;
+    lastDiag = now();
+    send({t: 'diag', k: k, v: Math.round(val * 10) / 10, w: w || 'seedweb', pos: Math.round(pos())});
+  }
+
+  // Потік з місця t: сервер знаходить ключовий кадр ≤ t, звідти ffmpeg і починає; решту (t − кадр) домотуємо тут.
+  function load(t, play) {
+    t = Math.max(0, Math.min(t, info.dur - 1));
+    loading = true; lastJump = now(); ignore(2500); skipTo = 0;
+    fetch(info.base + '/seek?t=' + t.toFixed(2), {credentials: 'same-origin'}).then(function (r) { return r.json(); })
+      .then(function (d) {
+        var kf = typeof d.kf === 'number' ? d.kf : t;
+        off = kf; skipTo = Math.max(0, t - kf);
+        v.src = info.base + '/live.mp4?t=' + kf.toFixed(3) + (aIdx != null ? '&a=' + aIdx : '') + '&c=' + cid;
+        v.playbackRate = 1;
+        var p = play ? v.play() : null;
+        if (p && p.catch) p.catch(function () { say('Натисни ▶, щоб пустити звук'); });
+      }).catch(function () { loading = false; say('Сервер не відповів — спробуй ще раз'); });
+  }
+  v.addEventListener('loadedmetadata', function () { if (skipTo < 0.3) loading = false; });
+  v.addEventListener('progress', function () {        // домотати від ключового кадру, коли вже скачалось
+    if (!loading || skipTo < 0.3 || !v.buffered.length) return;
+    if (v.buffered.end(v.buffered.length - 1) >= skipTo + 0.5) {
+      v.currentTime = skipTo; skipTo = 0; loading = false;
+    }
+  });
+  v.addEventListener('waiting', function () { if (!loading && !ignoring() && st && st.playing) waitFrom = now(); });
+  v.addEventListener('playing', function () {
+    say('');
+    if (waitFrom) { var w = (now() - waitFrom) / 1000; if (w > 0.3) diag('stall', w, 'seedweb'); }
+    waitFrom = 0;
+  });
+  v.addEventListener('error', function () {
+    if (!info) return;
+    diag('stall', 99, 'seedweb-err');
+    say('Потік обірвався — пробую ще раз…');
+    setTimeout(function () { load(pos(), st ? st.playing : true); }, 2000);
+  });
+  v.addEventListener('play', function () { bPlay.textContent = '⏸'; userAct('play'); });
+  v.addEventListener('pause', function () { bPlay.textContent = '▶'; userAct('pause'); });
+
+  function userAct(t) {
+    if (ignoring() || loading || !st) return;
+    if ((t === 'play') === st.playing) return;
+    st = {playing: t === 'play', pos: pos(), recv: now()};
+    send({t: t, pos: pos()});
+  }
+  function seekTo(t, why) {
+    var playing = st ? st.playing : !v.paused;
+    if (st) { st = {playing: playing, pos: t, recv: now()}; send({t: 'seek', pos: t}); }
+    load(t, playing);
+  }
+
+  bPlay.addEventListener('click', function () { if (v.paused) v.play(); else v.pause(); });
+  bar.addEventListener('input', function () { dragging = true; tEl.textContent = fmt(bar.value / 1000 * info.dur); });
+  bar.addEventListener('change', function () { dragging = false; seekTo(bar.value / 1000 * info.dur); });
+  full.addEventListener('click', function () {
+    var el = box.querySelector('.k-swbox');
+    if (document.fullscreenElement) document.exitFullscreen(); else if (el.requestFullscreen) el.requestFullscreen();
+  });
+  v.addEventListener('click', function () { if (info) { if (v.paused) v.play(); else v.pause(); } });
+  document.addEventListener('keydown', function (e) {
+    if (!info || /INPUT|SELECT|TEXTAREA/.test((e.target || {}).tagName || '')) return;
+    if (e.key === ' ' || e.key === 'k') { e.preventDefault(); if (v.paused) v.play(); else v.pause(); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); seekTo(pos() + 10); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); seekTo(Math.max(0, pos() - 10)); }
+    else if (e.key === 'f') full.click();
+  });
+  aud.addEventListener('change', function () { aIdx = +aud.value; load(pos(), st ? st.playing : !v.paused); });
+  if (epSel) {
+    eps.forEach(function (e) { var o = document.createElement('option'); o.value = e.i; o.textContent = e.l; epSel.appendChild(o); });
+    epSel.addEventListener('change', function () { cur = +epSel.value; start(); });
+  }
+
+  // ── Кімната: той самий протокол, що в програмі й кінозалі ──
+  function connect() {
+    var gen = ++wsGen;
+    ws = new WebSocket(location.origin.replace(/^http/, 'ws') + info.ws);
+    ws.onopen = function () { if (gen !== wsGen) return; retry = 0; send({t: 'hello', pos: pos()}); ping(); };
+    ws.onmessage = function (e) { if (gen === wsGen) onMsg(JSON.parse(e.data)); };
+    ws.onclose = function (e) {
+      if (gen !== wsGen) return;
+      ws = null; st = null; v.playbackRate = 1;
+      if (e.code === 4403) { peersEl.textContent = 'Разом зараз недоступно — дивишся сам(-а)'; return; }
+      retry = Math.min(retry + 1, 6); setTimeout(function () { if (gen === wsGen) connect(); }, 1000 * retry);
+    };
+  }
+  function ping() { send({t: 'ping', c: now()}); }
+  setInterval(ping, 10000);
+  function onMsg(d) {
+    if (d.t === 'pong') { rtt = now() - d.c; return; }
+    if (d.t !== 'state') return;
+    st = {playing: d.playing, pos: d.pos + (d.playing ? rtt / 2000 : 0), recv: now()};
+    var list = d.who || [], ids = {}, names = [];
+    list.forEach(function (p) {
+      ids[p.id] = 1; if (p.id !== me) names.push(p.name);
+      if (!first && !who[p.id] && p.id !== me) toast('👋 ' + p.name + ' приєднується');
+    });
+    who = ids;
+    peersEl.textContent = names.length ? '👥 Дивишся разом з: ' + names.join(', ') : '👤 Поки сам(-а) — хто відкриє цю роздачу (ТВ, телефон, комп), буде разом';
+    if (!first && d.by && d.by !== '0' && d.by !== me) {
+      if (d.why === 'pause') toast('⏸ ' + d.byName + ' — пауза');
+      else if (d.why === 'play') toast('▶ ' + d.byName + ' — далі');
+      else if (d.why === 'seek') toast('⏩ ' + d.byName + ' перемотує');
+    }
+    if (first) {
+      first = false;
+      if (list.length <= 1 && !d.playing) { st = {playing: true, pos: st.pos, recv: now()}; send({t: 'play', pos: st.pos}); }
+      load(st.pos, st.playing);
+      return;
+    }
+    apply(d.why);
+  }
+  function apply(why) {
+    if (!st || loading) return;
+    var act = why === 'play' || why === 'pause' || why === 'seek' || !st.playing;
+    var d = pos() - expected();
+    if (Math.abs(d) > (act ? 1.5 : FAR) && (act || now() - lastJump > 8000)) {
+      diag('jump', d, why || 'seedweb');
+      load(expected() + (st.playing ? 1.5 : 0), st.playing);
+      return;
+    }
+    ignore(600);
+    if (st.playing && v.paused) v.play().catch(function () { say('Натисни ▶'); });
+    if (!st.playing && !v.paused) v.pause();
+    if (!st.playing) v.playbackRate = 1;
+  }
+  setInterval(function () {                             // раз на секунду: час, повзунок, плавна підгонка
+    if (!info) return;
+    var p = pos();
+    if (!dragging) { tEl.textContent = fmt(p); bar.value = Math.round(p / info.dur * 1000); }
+    if (!st || loading || v.readyState < 3) return;
+    var d = p - expected();
+    if (st.playing) {
+      if (Math.abs(d) > FAR) { if (now() - lastJump > 8000) { v.playbackRate = 1; diag('jump', d, 'tick'); load(expected() + 1.5, true); } }
+      else if (Math.abs(d) > 1) v.playbackRate = d > 0 ? 0.9 : 1.1;
+      else if (Math.abs(d) > 0.3) v.playbackRate = d > 0 ? 0.95 : 1.05;
+      else v.playbackRate = 1;
+    } else if (!v.paused) { ignore(600); v.pause(); }
+  }, 1000);
+
+  function start() {
+    wsGen++; if (ws) ws.close(); ws = null; st = null; first = true; who = {};
+    v.removeAttribute('src'); v.load();
+    say('Готую…');
+    fetch('/kino/api/seedweb/' + h + '/' + cur, {credentials: 'same-origin'}).then(function (r) {
+      if (!r.ok) throw new Error(r.status); return r.json();
+    }).then(function (d) {
+      info = d; me = d.me; aIdx = d.a;
+      // Перевірка: чи потягне цей браузер картинку (її не перестискаємо)
+      if (!d.vtype || !v.canPlayType(d.vtype)) {
+        info = null; go.hidden = true; ctl.hidden = true;
+        say('Цей браузер не грає картинку ' + d.vcodec + ' (' + d.res + '). Відкрий у VLC (кнопка праворуч), ' +
+            'у нашій програмі на ТВ/телефоні — або забери «в кінозал».');
+        return;
+      }
+      aud.textContent = '';
+      d.audio.forEach(function (a) {
+        var o = document.createElement('option'); o.value = a.index; o.textContent = a.label; aud.appendChild(o);
+      });
+      if (d.a != null) aud.value = d.a;
+      dEl.textContent = fmt(d.dur);
+      var conv = d.audio.filter(function (a) { return a.index === d.a && a.conv; }).length;
+      qEl.textContent = '🎞 Картинка — оригінал 1:1 (' + d.vcodec + ', ' + d.res + ', без перестискання). 🔊 Звук — ' +
+        (conv ? 'перетворюється на льоту в AAC 2.0 ' + d.aac + ' кбіт/с, щоб браузер грав.' : 'як є.') +
+        ' Перемотка — 1–2 с (сервер готує потік з нового місця).';
+      go.hidden = true; ctl.hidden = false; say('');
+      connect();
+    }).catch(function () { say('Не вийшло відкрити — спробуй ще раз або VLC'); go.hidden = false; });
+  }
+  go.addEventListener('click', start);
+})();

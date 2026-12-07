@@ -110,17 +110,16 @@ public class PlayerActivity extends Activity {
         setContentView(root);
         hideBars();
 
-        player = new ExoPlayer.Builder(this)
-                .setSeekBackIncrementMs(10_000)
-                .setSeekForwardIncrementMs(10_000)
-                .build();
-        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
-                .setPreferredAudioLanguages("uk", "en")
-                .build());
-        player.addListener(listener);
-        view.setPlayer(player);
-        // кнопки ▶/⏸ у віконці поверх програм і на екрані блокування; пауза звідти йде в кімнату, як з пульта
-        session = new androidx.media3.session.MediaSession.Builder(this, player).build();
+        mute = overlayButton();
+        mute.setText("🔇 Нема звуку?");
+        mute.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        mute.setOnClickListener(v -> noSound());
+        FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+        mp.setMargins(m, dp(24), dp(24), m);
+        root.addView(mute, mp);
+        view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) vis ->
+                mute.setVisibility(vis == View.VISIBLE && !ffFirst ? View.VISIBLE : View.GONE));
+        makePlayer();
 
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -133,6 +132,49 @@ public class PlayerActivity extends Activity {
         }
         load(want >= 0 ? want : null);
         h.postDelayed(tick, 1000);
+    }
+
+    // ── Програвач і звук ────────────────────────────────────────────────────
+    // Звук: спершу вбудований розкодовувач пристрою; не вміє (AC3/E-AC3/DTS на багатьох телефонах) — програмний
+    // (FFmpeg) у самій програмі. Кнопка «🔇 Нема звуку?» — коли пристрій каже «вмію», а звуку нема: тоді лише FFmpeg.
+    private Button mute;
+    private boolean ffFirst;
+
+    private void makePlayer() {
+        androidx.media3.exoplayer.DefaultRenderersFactory rf = new androidx.media3.exoplayer.DefaultRenderersFactory(this)
+                .setExtensionRendererMode(ffFirst
+                        ? androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                        : androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+        player = new ExoPlayer.Builder(this, rf)
+                .setSeekBackIncrementMs(10_000)
+                .setSeekForwardIncrementMs(10_000)
+                .build();
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setPreferredAudioLanguages("uk", "en")
+                .build());
+        player.addListener(listener);
+        view.setPlayer(player);
+        // кнопки ▶/⏸ у віконці поверх програм і на екрані блокування; пауза звідти йде в кімнату, як з пульта
+        session = new androidx.media3.session.MediaSession.Builder(this, player).build();
+    }
+
+    private void noSound() {
+        if (ffFirst || closed) return;
+        MediaItem item = player.getCurrentMediaItem();
+        if (item == null) return;
+        long p = player.getCurrentPosition();
+        boolean play = player.getPlayWhenReady();
+        ffFirst = true;
+        mute.setVisibility(View.GONE);
+        session.release();
+        player.release();
+        makePlayer();
+        ignore(2500);
+        player.setMediaItem(item, p);
+        player.prepare();
+        player.setPlayWhenReady(play);
+        toast("🔊 Тепер звук розкодовує сама програма");
+        diag("nosound", 1, seed != null ? "seed" : "kino");
     }
 
     // ── Кнопка поверх відео: «Пропустити заставку» / «Наступна серія» ───────

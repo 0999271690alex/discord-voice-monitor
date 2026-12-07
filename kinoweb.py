@@ -563,14 +563,17 @@ async def seed_shelf(request: Request) -> str:
         _seed_cache["ts"] = time.monotonic()
     lst = _seed_cache["list"]
     cards = []
-    for x in lst:
+    for grp in seed_groups(lst):
+        x = seed_main(grp)
         it, name = seed_item(x)
         pct = int(100 * x["progress"])
         tags = [f'<span class="k-q">{kino.gb(x["size"])}</span>']
-        if kino_engine.is_4k(x["name"]):
+        if len(grp) > 1:
+            tags = [f'<span class="k-q" title="Скачано кілька релізів — вибір на сторінці">🎞 {len(grp)} варіанти</span>']
+        if all(kino_engine.is_4k(v["name"]) for v in grp):
             tags.append('<span class="k-q k-q4k" title="4K: у браузері може гальмувати">⚠️ 4K</span>')
         tags.append(f'<span class="k-q">{"🌱 роздаємо" if pct >= 100 else f"⬇ {pct}%"}</span>')
-        if x.get("iid"):
+        if any(v.get("iid") for v in grp):
             tags.append('<span class="k-q hd">✅ у кінозалі</span>')
         cards.append(f'<div class="k-cell"><a class="k-film" href="/kino/seed/{esc(x["hash"])}">'
                      f'<span class="k-pwrap">{poster_html(it)}</span>'
@@ -594,6 +597,57 @@ def seed_item(x: dict) -> tuple[dict, str]:
           "overview": tm.get("overview") or tl.get("overview") or "", "tmdb_id": tm.get("id"),
           "kind": tm.get("kind") or ("series" if p["series"] else "movie")}
     return it, title + (f" ({year})" if year else "")
+
+
+def seed_key(x: dict) -> str:
+    """Що це за фільм (а не реліз): TMDB, або назва+рік — щоб різні релізи одного фільму були разом."""
+    it, _ = seed_item(x)
+    if it["tmdb_id"]:
+        return f'tmdb:{it["kind"]}:{it["tmdb_id"]}'
+    return "t:" + re.sub(r"[^0-9a-zа-яіїєґ]+", "", str(it["title"]).lower()) + f':{it["year"] or ""}'
+
+
+def seed_groups(lst: list[dict]) -> list[list[dict]]:
+    """Роздачі, згруповані за фільмом; порядок — як на полиці (найновіше перше)."""
+    groups: dict[str, list[dict]] = {}
+    for x in lst:
+        groups.setdefault(seed_key(x), []).append(x)
+    return list(groups.values())
+
+
+def seed_main(grp: list[dict]) -> dict:
+    """Який реліз показувати першим: скачаний, не 4K (піде всюди), найбільший з таких."""
+    return max(grp, key=lambda v: (v["progress"] >= 1, not kino_engine.is_4k(v["name"]), v["size"]))
+
+
+def seed_label(x: dict) -> str:
+    p = kino.parse_release(x["name"])
+    low = x["name"].lower()
+    src = next((d.split(" — ")[0] for r, d in RE_SRC if re.search(r, low)), "")
+    bits = [f'{p["res"]}p' if p["res"] else "", "H.265" if p["hevc"] else "", "HDR" if p["hdr"] else "", src,
+            kino.gb(x["size"])]
+    return " · ".join(b for b in bits if b)
+
+
+def seed_variants(x: dict, lst: list[dict]) -> str:
+    """Перемикач «інші релізи цього ж фільму» на сторінці роздачі."""
+    key = seed_key(x)
+    grp = [v for v in lst if seed_key(v) == key]
+    if len(grp) < 2:
+        return ""
+    rows = []
+    for v in sorted(grp, key=lambda v: -v["size"]):
+        pct = int(100 * v["progress"])
+        st = "✅ у кінозалі" if v.get("iid") else ("🌱 скачано" if pct >= 100 else f"⬇ {pct}%")
+        lab = f'<b>{esc(seed_label(v))}</b> <span class="muted small">{st}</span>'
+        if v["hash"] == x["hash"]:
+            rows.append(f'<li class="k-var on" aria-current="true">▶ {lab}</li>')
+        else:
+            rows.append(f'<li class="k-var"><a href="/kino/seed/{esc(v["hash"])}">{lab}</a></li>')
+    return ('<section class="card k-vars"><h2>🎞 Скачано кілька варіантів</h2>'
+            '<p class="muted small">Той самий фільм, різні релізи. «Разом» — окремо для кожного варіанту: '
+            'домовтесь, який дивитесь.</p>'
+            f'<ul class="k-varlist">{"".join(rows)}</ul></section>')
 
 
 _tl_tint: dict[str, str] = {}
@@ -720,7 +774,7 @@ async def kino_seed_page(request: Request, h: str):
                  + '">'
                  f'<input type="hidden" name="csrf" value="{tok}">'
                  f'<button type="submit" class="k-x">🗑️ Прибрати з роздачі{" (кінозал лишиться)" if x.get("iid") else ""}</button></form>')
-    side = f"""<aside class="k-side">
+    side = f"""<aside class="k-side">{seed_variants(x, lst)}
 <section class="card k-seedcard"><h2>🌱 Це на роздачі</h2>
 {"" if hero else poster_html(it, "side") + f'<h1 class="k-h1">{esc(name)}</h1>'}
 <p><b>{state}</b></p><span class="bar"><i class="w{pct}"></i></span>
@@ -744,8 +798,35 @@ async def kino_seed_page(request: Request, h: str):
     if not extra:
         extra = '<section class="card"><p class="muted">Про цей реліз TMDB нічого не знає — глянь опис на Толоці.</p></section>'
     qual = await seed_quality(x)
+    temp = ('<p class="k-note k-temp">⏳ <b>Це тимчасово.</b> Роздача живе на сервері, '
+            + ("поки її добре качають з Толоки, — потім роздавач її прибере" if good
+               else f"приблизно до <b>{gone}</b>, — потім роздавач її прибере")
+            + ', а якщо забракне місця — то й раніше. Не факт, що завтра вона ще буде тут. '
+            + ('Фільм уже є в кінозалі — там він назавжди.</p>' if x.get("iid")
+               else 'Хочеш, щоб лишилось, — «🎬 в кінозал».</p>'))
+    player = ""
+    if pct >= 100 and app_version(request) is None:      # браузер: плеєр «Разом» прямо тут, як у кінозалі
+        vids = await seed_videos(h)
+        if vids:
+            eps = [{"i": v["i"], "l": seed_ep(v["name"]) or os.path.basename(v["name"])[:60]} for v in vids[:200]]
+            player = (f'<section class="card k-sw" id="ksw" data-h="{esc(h)}" data-eps="{esc(json.dumps(eps, ensure_ascii=False))}">'
+                      '<div class="k-swbox"><video id="kswv" playsinline preload="none"></video>'
+                      '<button type="button" class="k-swgo" id="kswgo">▶ Дивитись тут — разом</button>'
+                      '<div class="k-swmsg" id="kswmsg" hidden></div><div class="k-toast" id="kswtoast" hidden></div></div>'
+                      '<div class="k-ctl k-swctl" id="kswctl" hidden>'
+                      '<button type="button" class="k-btn" id="kswplay" aria-label="Пауза або далі">▶</button>'
+                      '<span class="k-swt" id="kswtime">0:00</span>'
+                      '<input type="range" id="kswbar" min="0" max="1000" value="0" aria-label="Перемотка" class="k-swbar">'
+                      '<span class="k-swt" id="kswdur">0:00</span>'
+                      + ('<label class="k-sel">📺 <select id="kswep" aria-label="Серія"></select></label>' if len(eps) > 1 else "")
+                      + '<label class="k-sel">🔊 <select id="kswaud" aria-label="Озвучка"></select></label>'
+                      '<button type="button" class="k-btn" id="kswfull" aria-label="На весь екран">⛶</button></div>'
+                      '<p class="small" id="kswpeers"></p><p class="muted small" id="kswq"></p>'
+                      '<p class="muted small k-beta">⚠️ <b>Бета.</b> Перегляд роздачі в браузері новий і може працювати '
+                      'некоректно: довша перемотка, звук може трохи відставати, деякі файли не підуть зовсім. Якщо щось не так — '
+                      '«▶ Дивитись у VLC» праворуч або «🎬 в кінозал» (там усе перевірено й готово заздалегідь).</p></section>')
     body = (f'{hero}{take_flash(request)}<p><a class="k-btn" href="/kino">← до кінозалу</a></p>'
-            f'<div class="k-watch"><div class="k-main">{qual}{extra}</div>{side}</div>')
+            f'<div class="k-watch"><div class="k-main">{player}{temp}{qual}{extra}</div>{side}</div>')
     return kpage(name, body, user)
 
 
@@ -793,6 +874,11 @@ async def seed_videos(h: str) -> list[dict]:
             if not kino.is_video(f["name"]) or (f.get("progress") or 0) < 1:
                 continue
             path = os.path.realpath(os.path.join(t.get("save_path") or "", f["name"]))
+            if not os.path.isfile(path):
+                # деякі роздачі лягли на диск з «.» замість кожної не-латинської літери ([РГ] → [..])
+                alt = os.path.realpath(os.path.join(t.get("save_path") or "",
+                                                    "".join("." if ord(c) > 127 else c for c in f["name"])))
+                path = alt if os.path.isfile(alt) else path
             if path.startswith(SEED_ROOT + os.sep) and os.path.isfile(path):
                 out.append({"i": f.get("index", i), "name": f["name"], "path": path, "size": f["size"]})
         out.sort(key=lambda v: (kino.episode_of(v["name"]), v["name"]))
@@ -1609,6 +1695,10 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
+    (10, "1.9", ["Звук AC3, E-AC3, DTS тепер грає на будь-якому телефоні й телевізорі — програма вміє сама його розкодувати, "
+                 "якщо пристрій не вміє.",
+                 "Кнопка «🔇 Нема звуку?» угорі плеєра (видно разом з кнопками): якщо картинка є, а звуку нема — "
+                 "натисни, і звук розкодовуватиме сама програма."]),
     (9, "1.8", ["«Відкрити у VLC» відкриває VLC одразу, а якщо його нема — Play Маркет, щоб поставити.",
                 "Посилання на Толоку й інші сайти відкриваються у звичайному браузері телефона."]),
     (8, "1.7", ["Роздачі можна дивитись одразу, без «в кінозал»: кнопка «📺 Дивитись тут — разом» на сторінці роздачі. "
@@ -1890,10 +1980,13 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 continue
             now = time.monotonic()
             if t == "diag":                            # плеєр каже: чекав завантаження / стрибав — у журнал
-                if now - last_diag > 1.5 and d.get("k") in ("stall", "jump"):
+                if now - last_diag > 1.5 and d.get("k") in ("stall", "jump", "nosound"):
                     last_diag = now
-                    dkey = f"diag:{dt.datetime.now(core.TZ):%Y-%m-%d}:{d['k']}"     # лічильник для щоденного звіту
-                    core.db.set_meta(dkey, int(core.db.meta(dkey) or 0) + 1)
+                    day = f"{dt.datetime.now(core.TZ):%Y-%m-%d}"
+                    kinds = [d["k"]] + (["seedweb"] if str(d.get("w") or "").startswith("seedweb") else [])
+                    for kind in kinds:                         # лічильники для щоденного звіту
+                        dkey = f"diag:{day}:{kind}"
+                        core.db.set_meta(dkey, int(core.db.meta(dkey) or 0) + 1)
                     ua = ws.headers.get("user-agent", "")
                     dev = "ТВ" if "kinotv" in ua.lower() or "okhttp" in ua.lower() else (
                         "телефон" if "Mobile" in ua else "ПК")
@@ -2673,4 +2766,5 @@ def del_form(it, tok: str, back: str, cls: str, label: str) -> str:
 
 import kinofun  # noqa: E402
 import kinoguide  # noqa: E402,F401 — довідник «Що означає якість»
+import seedweb  # noqa: E402,F401 — роздача в браузері «Разом» (звук на льоту)
 import kinotmdb  # noqa: E402 — реакції, бажане, рулетка, «хто дивиться» (маршрути реєструються при імпорті)

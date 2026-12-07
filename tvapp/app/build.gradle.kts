@@ -10,8 +10,8 @@ android {
         applicationId = "ua.ozu.kinotv"
         minSdk = 23
         targetSdk = 37
-        versionCode = 9
-        versionName = "1.8"
+        versionCode = 10
+        versionName = "1.9"
         // Для перевірки на тестовій копії: ./gradlew assembleDebug -PkinoBase=http://10.0.2.2:8095 -PkinoStart=/__t
         val base = (project.findProperty("kinoBase") as String?) ?: "https://voicestats.tailf155f5.ts.net"
         buildConfigField("String", "BASE_URL", "\"$base\"")
@@ -37,10 +37,12 @@ android {
 }
 
 dependencies {
-    val media3 = "1.11.1"
+    val media3 = "1.9.0"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    // AC3/E-AC3/DTS/TrueHD програмно, якщо телефон чи ТВ сам не вміє (збірка Jellyfin; версія = media3)
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
 }
