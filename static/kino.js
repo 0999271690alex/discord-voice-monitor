@@ -275,6 +275,17 @@
         if (document.fullscreenElement) document.exitFullscreen();
         else kp.requestFullscreen().catch(function () {});
       });
+      // на весь екран емодзі ховаються, коли мишка спокійна 3 с (як керування плеєра)
+      var idleT = 0;
+      var wake = function () {
+        kp.classList.remove('k-idle');
+        clearTimeout(idleT);
+        if (document.fullscreenElement === kp) idleT = setTimeout(function () { if (!v.paused) kp.classList.add('k-idle'); }, 3000);
+      };
+      ['mousemove', 'pointerdown', 'keydown', 'touchstart'].forEach(function (e) { kp.addEventListener(e, wake, { passive: true }); });
+      document.addEventListener('fullscreenchange', wake);
+      v.addEventListener('pause', wake);
+      v.addEventListener('play', wake);
     }
   }
   if (heat) heat.parentNode.addEventListener('click', function (ev) {   // клік по карті — туди

@@ -213,9 +213,19 @@ button:disabled { opacity: .6; cursor: progress; }
 .k-reacts button:hover { background: rgba(255,255,255,.08); transform: scale(1.15); filter: none; }
 .k-reacts button:active { transform: scale(.9); }
 .k-reacts .k-fs { margin-left: auto; font-size: 18px; border-color: var(--k-line2, #3a3935); }
-.k-player:fullscreen { display: flex; flex-direction: column; background: #000; }
-.k-player:fullscreen video { flex: 1; min-height: 0; width: 100%; max-height: none; }
+.k-player:fullscreen { display: block; background: #000; border: 0; border-radius: 0; }
+.k-player:fullscreen video { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; max-height: none; }
 .k-player:fullscreen .k-fly { font-size: 64px; }
+/* на весь екран: емодзі — напівпрозора «пігулка» по центру над шкалою перемотки; ховається разом з керуванням */
+.k-player:fullscreen .k-reacts { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 5;
+  flex-wrap: nowrap; gap: 2px; padding: 6px 10px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 999px;
+  background: rgba(10, 10, 10, .62); backdrop-filter: blur(10px); max-width: calc(100% - 32px); overflow-x: auto;
+  scrollbar-width: none; transition: opacity .25s, transform .25s; }
+.k-player:fullscreen .k-reacts button { font-size: 26px; min-height: 44px; padding: 6px 8px; }
+.k-player:fullscreen .k-reacts .k-fs { margin-left: 8px; border-color: rgba(255, 255, 255, .25); }
+.k-player:fullscreen.k-idle .k-reacts { opacity: 0; transform: translate(-50%, 12px); pointer-events: none; }
+.k-player:fullscreen.k-idle { cursor: none; }
+.k-player:fullscreen .k-skipintro { bottom: 150px; right: 32px; }
 .k-heatcard h2 { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .k-heat { display: flex; align-items: flex-end; gap: 2px; height: 64px; padding-top: 18px; }
 .k-hb { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; position: relative;
