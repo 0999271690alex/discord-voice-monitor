@@ -1793,7 +1793,11 @@ async def kino_torrents(request: Request):
         if kino_engine.SEED_ON:
             parts.append('<section class="card">' + seed_why(open_=True).replace(
                 "видно тут, на полиці", 'видно на головній кінозалу, на полиці') + '</section>')
-        if ratio < 0.5 and dl > 5 * 2**30:
+        try:
+            tl_ratio = float((tl.get("ratio") or "").split()[0])
+        except (ValueError, IndexError):
+            tl_ratio = None
+        if (tl_ratio is not None and tl_ratio < 0.5) or (tl_ratio is None and "error" in tl and ratio < 0.5 and dl > 5 * 2**30):
             parts.append('<div class="k-note">⚠️ Роздаємо набагато менше, ніж качаємо. Толока стежить за рейтингом: '
                          'якщо він впаде надто низько, акаунт можуть обмежити. Допомагає тримати скачане на роздачі '
                          'і відкрити порт для qBittorrent (зараз до нас майже ніхто не може підключитись).</div>')
@@ -1802,11 +1806,13 @@ async def kino_torrents(request: Request):
         parts.append(f'<section class="card"><h2>Акаунт на Толоці</h2><p class="muted">Не вдалося взяти рейтинг: {esc(why)}</p></section>')
     else:
         parts.append('<section class="card"><h2>Акаунт кіноклубу на Толоці</h2><div class="grid kpis">'
-                     + W.kpi("Роздано", esc(tl["up"]), "так рахує трекер")
+                     + W.kpi("Роздано", esc(tl["up"]), f'сьогодні {esc(tl.get("up_today") or "—")}')
                      + W.kpi("Бонус", esc(tl["bonus"]), "за сидування")
-                     + W.kpi("Скачано", esc(tl["down"]), "")
-                     + W.kpi("Рейтинг", esc(tl["ratio"]), "(роздано + бонус) / скачано")
-                     + '</div><p class="muted small">Толока оновлює ці цифри із запізненням — після анонсів клієнта на трекер.</p></section>')
+                     + W.kpi("Скачано", esc(tl["down"]), f'сьогодні {esc(tl.get("down_today") or "—")}')
+                     + W.kpi("Рейтинг", esc(tl["ratio"].split("(")[0].strip()), esc("(роздано + бонус) / скачано"
+                             + (" · " + tl["ratio"].split("(", 1)[1].rstrip(")") if "(" in tl["ratio"] else "")))
+                     + '</div><p class="muted small">Так рахує сама Толока — з профілю акаунта. Рейтинг вище 1 — добре: '
+                       'роздаємо більше, ніж качаємо.</p></section>')
     if ts:
         peak = max((t.get("uploaded") or 0) for t in ts) or 1
         trs = []

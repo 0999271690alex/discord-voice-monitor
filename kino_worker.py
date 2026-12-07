@@ -563,19 +563,42 @@ RE_RATING = re.compile(r'Рейтинг:</b>&nbsp;\(<span class="seedsmall">([^<
                        r'\s*/\s*<span class="leechsmall">([^<]*)</span>&nbsp;\[<b>([^<]*)</b>\]')
 
 
+_ME: dict = {}
+
+
 def toloka_me() -> dict:
-    """Рейтинг акаунта кіноклубу на Толоці (з шапки сайту): роздано, бонус, скачано, співвідношення."""
+    """Статистика акаунта кіноклубу на Толоці — з його Torrent-профілю (лічильник у шапці сайту показує 0, хоча
+    трекер усе рахує): роздано, бонус за сідування, скачано, рейтинг; плюс те саме за сьогодні."""
     cfg = {x["id"]: x for x in json.load(open(JACKETT_TOLOKA, encoding="utf-8"))}
     head = {"Cookie": cfg["cookieheader"]["value"], "User-Agent": "Mozilla/5.0 (kino)"}
-    page = urllib.request.urlopen(urllib.request.Request("https://toloka.to/", headers=head),
-                                  timeout=25).read(2_000_000).decode("utf-8", "replace")
+
+    def get(url: str) -> str:
+        return urllib.request.urlopen(urllib.request.Request(url, headers=head),
+                                      timeout=25).read(3_000_000).decode("utf-8", "replace")
+    if not _ME.get("uid"):
+        page = get("https://toloka.to/profile.php?mode=editprofile")
+        if "logout" not in page:
+            raise RuntimeError("login")
+        m = re.search(r'/(u\d+)"[^>]*>\s*(?:Мій профіль|Профіль)', page)
+        if not m:
+            raise RuntimeError("не знайшов свій профіль")
+        _ME["uid"] = m.group(1)
+    page = get(f"https://toloka.to/{_ME['uid']}")
     if "logout" not in page:
+        _ME.clear()
         raise RuntimeError("login")
-    m = RE_RATING.search(page)
-    if not m:
-        raise RuntimeError("не знайшов рейтинг на сторінці")
-    up, bonus, down, ratio = (html.unescape(x).strip() for x in m.groups())
-    return {"up": up, "bonus": bonus, "down": down, "ratio": ratio}
+
+    def row(label: str) -> list[str]:
+        m = re.search(label + r":</b></span></td>(.*?)</tr>", page, re.S)
+        cells = re.findall(r"<b>([^<]*)</b>", m.group(1)) if m else []
+        return [html.unescape(c).replace(" ", " ").strip() for c in cells]
+    up, down, bonus = row("Віддано"), row("Завантажено"), row("Бонус за сідування")
+    rm = re.search(r"UL/DL рейтинг:</b></span></td>\s*<td><span class=\"gen\"><b>([^<]*)</b>", page)
+    if not up or not down:
+        raise RuntimeError("не знайшов статистику в профілі")
+    ratio = html.unescape(rm.group(1)).replace(" ", " ").strip() if rm else "-"
+    return {"up": up[0], "down": down[0], "bonus": bonus[0] if bonus else "0", "ratio": ratio,
+            "up_today": up[1] if len(up) > 1 else "", "down_today": down[1] if len(down) > 1 else ""}
 
 
 STARTED = time.time()
