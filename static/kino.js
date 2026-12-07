@@ -365,7 +365,7 @@
   var lastSave = 0;
   function save(force) {
     var d = isFinite(v.duration) && v.duration > 0 ? v.duration : dur0;
-    if (!d || v.currentTime < 5) return;
+    if (!d || v.currentTime < 2) return;      // хоч пару секунд глянув — уже глядач
     var now = Date.now();
     if (!force && now - lastSave < 15000) return;
     lastSave = now;

@@ -266,8 +266,9 @@ async def kino_catalog(request: Request):
                      (gid,))
     ready = [r for r in rows if r["state"] == "ready"]
     busy = [r for r in rows if r["state"] in ("meta", "choosing", "downloading", "processing")]
-    seen = {r["item_id"]: r["c"] for r in core.db.q(
-        "SELECT item_id, COUNT(DISTINCT uid) c FROM kino_watch GROUP BY item_id")}
+    seen: dict[int, set] = {}                    # хто відкривав і дивився хоч кілька секунд — по записах
+    for r in core.db.q("SELECT DISTINCT item_id, uid FROM kino_watch"):
+        seen.setdefault(r["item_id"], set()).add(r["uid"])
     mine = core.db.q("SELECT w.*, k.title FROM kino_watch w JOIN kino_items k ON k.id=w.item_id "
                      "WHERE w.uid=? AND k.state='ready' AND w.pos>60 AND w.pos<w.dur*0.93 ORDER BY w.ts DESC LIMIT 6",
                      (uid,))
@@ -331,7 +332,8 @@ async def kino_catalog(request: Request):
                 tags.append(f'<span class="k-q">📺 {len(files)} сер.</span>')
             if any(f.get("vcodec") == "hevc" for f in files):
                 tags.append('<span class="k-q" title="H.265: у деяких браузерах — лише через VLC">H.265</span>')
-            n_seen = seen.get(it["id"], 0)
+            # серіал з кількох записів (докачані сезони) — глядачі з усіх разом
+            n_seen = len(set().union(*(seen.get(x["id"], set()) for x in by_hash.get(it["hash"], [it]))))
             eye = f'<span class="k-seen">👁 {n_seen}</span>' if n_seen else ""
             name = it["title"] + (f" ({it['year']})" if it["year"] else "")
             cards.append(f'<div class="k-cell" data-name="{esc(name.lower())}"><a class="k-film" href="/kino/{it["id"]}">'
