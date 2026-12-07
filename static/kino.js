@@ -267,14 +267,30 @@
       if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
       var k = ev.key >= '1' && ev.key <= '9' ? +ev.key - 1 : -1;
       if (k >= 0 && emojis[k]) { ev.preventDefault(); react(emojis[k]); }
+      if ((ev.key === 'f' || ev.key === 'а') && kp.requestFullscreen) {   // F (або «а» в українській розкладці)
+        ev.preventDefault();
+        if (document.fullscreenElement) document.exitFullscreen().catch(function () {});
+        else kp.requestFullscreen().catch(function () {});
+      }
     });
     var fsBtn = document.getElementById('kfs');
     if (fsBtn) {
       if (!kp.requestFullscreen) fsBtn.hidden = true;
-      fsBtn.addEventListener('click', function () {
-        if (document.fullscreenElement) document.exitFullscreen();
+      var toggleFs = function () {
+        if (document.fullscreenElement) document.exitFullscreen().catch(function () {});
         else kp.requestFullscreen().catch(function () {});
-      });
+      };
+      fsBtn.addEventListener('click', toggleFs);
+      if (kp.requestFullscreen) {
+        // Вбудований «на весь екран» браузера розгортає лише <video> — без емодзі, заставки й реакцій.
+        // Ховаємо його кнопку, подвійний клік робить наш повний екран, а якщо таки відкрили відео — перемикаємо.
+        if (v.controlsList && v.controlsList.supports && v.controlsList.supports('nofullscreen')) v.controlsList.add('nofullscreen');
+        v.addEventListener('dblclick', function (ev) { ev.preventDefault(); toggleFs(); });
+        document.addEventListener('fullscreenchange', function () {
+          if (document.fullscreenElement !== v) return;
+          document.exitFullscreen().then(function () { return kp.requestFullscreen(); }).catch(function () {});
+        });
+      }
       // на весь екран емодзі ховаються, коли мишка спокійна 3 с (як керування плеєра)
       var idleT = 0;
       var wake = function () {
