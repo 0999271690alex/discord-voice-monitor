@@ -1552,7 +1552,7 @@ async def kino_app_page(request: Request):
     return kpage("Програма кінозалу", body, user)
 
 
-@app.get("/tv.apk")
+@app.api_route("/tv.apk", methods=["GET", "HEAD"])      # HEAD: завантажувачі на ТВ спершу питають розмір
 async def kino_apk(request: Request):
     """APK — без входу й без Tailscale: оновлення з програми відкриває звичайний браузер (у нього нема ні сесії,
     ні часто Tailscale), Downloader на телевізорі — теж. Секретів у файлі нема, сам кінозал однаково вимагає входу."""
