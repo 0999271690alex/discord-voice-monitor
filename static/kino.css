@@ -441,3 +441,4 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
 .k-hist summary { cursor: pointer; font-weight: 700; color: var(--k-t2); }
 .k-hist ol { margin: 8px 0 4px; padding-left: 20px; max-height: 220px; overflow: auto; }
 .k-hist li { padding: 2px 0; }
+.k-dl .k-4k { display: block; margin: 6px 0; padding: 6px 10px; font-size: 14px; }

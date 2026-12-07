@@ -373,7 +373,7 @@ async def finish(db, iid: int, announce: bool = True) -> dict:
         lay = kino.layout(files)
         if not lay["videos"]:
             raise kino.KinoError("у роздачі немає відео")
-        if any(kino.RE_4K.search(v["name"]) for v in lay["videos"]):
+        if any(kino.RE_4K.search(v["name"]) for v in lay["videos"]) and not allow_4k(db, iid):
             raise kino.KinoError("файли всередині — 4K")
     except (kino.KinoError, httpx.HTTPError) as e:
         await remove(db, iid)
@@ -477,7 +477,7 @@ def seed_pick(rels: list, have_names: set[str], have_ids: set[str], room: float)
             continue
         if r.seeders < 2 or leech < 4 or not tid or str(tid) in have_ids or r.title in have_names:
             continue
-        if r.too_big_res or r.is3d:                           # щоб, як захочеться, можна було й глянути
+        if r.is3d:                                            # 3D глянути нема як; 4K — можна, з попередженням
             continue
         out.append((leech / (r.seeders + 1), leech, r))
     out.sort(key=lambda x: (-x[0], -x[1]))
@@ -536,6 +536,15 @@ async def autoseed(db, gid: int) -> list[str]:
     return log
 
 
+def allow_4k(db, iid: int) -> bool:
+    """4K у кінозалі — лише свідомо (забрали з автороздачі, побачивши попередження)."""
+    return db.meta(f"allow4k:{iid}") == "1"
+
+
+def is_4k(name: str) -> bool:
+    return kino.parse_release(name or "")["too_big_res"]
+
+
 def seed_tid(t: dict) -> str | None:
     return next((x[2:] for x in (t.get("tags") or "").split(", ") if x.startswith("tl") and x[2:].isdigit()), None)
 
@@ -582,6 +591,8 @@ async def adopt_seed(db, gid: int, uid: int, h: str) -> int:
                (gid, title, year, kind, (tmdb or {}).get("id"), (tmdb or {}).get("poster"), (tmdb or {}).get("overview"),
                 release, 0 if p["series"] else size, uid, now(), "meta", h,
                 f"https://toloka.to/t{tid}" if tid else None))
+    if p["too_big_res"]:
+        db.set_meta(f"allow4k:{iid}", "1")
     tags = SEED_TAG + (f",tl{tid}" if tid else "")
     await q.call("POST", "/torrents/removeTags", data={"hashes": h, "tags": tags})
     await q.call("POST", "/torrents/addTags", data={"hashes": h, "tags": f"k{iid}"})

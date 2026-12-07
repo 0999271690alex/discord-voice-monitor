@@ -41,6 +41,7 @@ LANG_NAMES = {"ukr": "Українська", "uk": "Українська", "eng"
 
 jobs: dict[str, dict] = {}          # id → стан
 work: "queue.Queue[tuple[str, list[str]]]" = queue.Queue()
+BIG: set[str] = set()              # записи, для яких 4K дозволили свідомо (автороздача → «хочу глянути»)
 lock = threading.Lock()
 
 
@@ -125,7 +126,7 @@ def convert(item_id: str, rels: list[str]) -> None:
         src = safe_join(DOWNLOADS, rel)
         st.update(state="probing", file=n + 1, files=total)
         info = probe(src)
-        if info["width"] > MAX_WIDTH or info["height"] > 1600:
+        if item_id not in BIG and (info["width"] > MAX_WIDTH or info["height"] > 1600):
             raise RuntimeError(f"4K: {info['width']}×{info['height']} — беремо до 2K")
         dst = os.path.join(out_root, str(n))
         shutil.rmtree(dst, ignore_errors=True)
@@ -618,6 +619,8 @@ class H(BaseHTTPRequestHandler):
                     if jobs.get(item_id, {}).get("state") in ("queued", "probing", "converting"):
                         return self.reply(200, jobs[item_id])
                     jobs[item_id] = {"state": "queued", "pct": 0}
+                    if d.get("big"):
+                        BIG.add(item_id)
                 work.put((item_id, rels))
                 self.reply(200, jobs[item_id])
             elif self.path == "/probe":

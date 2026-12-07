@@ -6238,7 +6238,8 @@ async def kino_loop():
                         kino_set(it["id"], state="error", error=f"qBittorrent: {t['state']}")
                     elif t["progress"] >= 1 or t["state"] in ("uploading", "stalledUP", "queuedUP", "pausedUP",
                                                                  "stoppedUP", "forcedUP"):
-                        await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t)})
+                        await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t),
+                                                                              "big": kino_engine.allow_4k(db, it["id"])})
                         kino_set(it["id"], state="processing", pct=0, seeding=1)
                     else:
                         # картку в Discord оновлюємо, коли з минулого показу набіг 1% або минула хвилина
@@ -6271,7 +6272,8 @@ async def kino_loop():
                         if it["hash"] and not kino_engine.torrent_shared(db, it["hash"], it["id"]):
                             await qbit().delete(it["hash"], files=True)
                     elif st.get("state") == "unknown":            # воркер перезапускався — повторити
-                        await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t)})
+                        await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t),
+                                                                              "big": kino_engine.allow_4k(db, it["id"])})
                         continue
                     else:
                         new = (st.get("pct") or 0) / 100

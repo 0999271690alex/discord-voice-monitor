@@ -404,7 +404,9 @@ async def seed_shelf(request: Request) -> str:
         pct = int(100 * s["progress"])
         state = "скачано, роздаємо" if pct >= 100 else f"качається {pct}%"
         link = f' · <a href="https://toloka.to/t{s["tid"]}" target="_blank" rel="noopener">Толока</a>' if s["tid"] else ""
-        rows.append(f'<div class="k-dl"><b>{esc(s["name"])}</b><span class="k-pct">{kino.gb(s["size"])}</span>'
+        warn4k = ('<span class="k-note k-4k">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати '
+                  'або не піти зовсім. Найкраще — VLC на компі.</span>') if kino_engine.is_4k(s["name"]) else ""
+        rows.append(f'<div class="k-dl"><b>{esc(s["name"])}</b><span class="k-pct">{kino.gb(s["size"])}</span>{warn4k}'
                     f'<span class="muted small">{state} · сідів {s["seeds"]}, лічерів {s["leech"]} · '
                     f'роздали {kino.gb(s["uploaded"])}{link}</span>'
                     f'<form method="post" action="/kino/seed/{esc(s["hash"])}"><input type="hidden" name="csrf" value="{tok}">'
@@ -597,6 +599,9 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     sk = ", ".join(f'{x["label"]} ({(x.get("codec") or "?").upper()})' for x in f.get("skipped_audio") or [])
     skipped_note = (f'<p class="muted small k-skip">🔇 Не додано: {esc(sk)} — щоб браузер це грав, звук треба '
                     'перестиснути, а українська доріжка й так у порядку.</p>') if sk else ""
+    if kino_engine.allow_4k(core.db, iid):
+        skipped_note = ('<p class="k-note k-4k">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати або не '
+                        'піти зовсім. Якщо так — кнопка «VLC» вище.</p>') + skipped_note
     nx = next_episode(it, n)
     next_n = f"{nx[1]}" if nx and nx[0] == iid else ""
     next_href = f"/kino/{nx[0]}?n={nx[1]}" if nx else ""
