@@ -91,14 +91,29 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest r) {
                 Uri u = r.getUrl();
+                String scheme = u.getScheme() == null ? "" : u.getScheme();
+                if (scheme.equals("vlc") || scheme.equals("intent")) {    // «відкрити у VLC»
+                    String target = vlcTarget(u.toString());
+                    if (target != null) openVlc(target);
+                    return true;
+                }
                 if (Net.HOST.equals(u.getHost())) {
+                    if (u.getPath() != null && u.getPath().startsWith("/kino/sv/")) { openVlc(u.toString()); return true; }
                     String path = u.getPath() == null ? "/" : u.getPath();
                     for (String ok : ALLOWED) if (path.startsWith(ok)) return false;   // кінозал і вхід
                     view.loadUrl(Net.BASE + "/kino");            // у програмі — лише кінозал
                     return true;
                 }
+                // чужі сайти (Толока, TMDB…) — у звичайному браузері, не тут: міст KinoTV лише для свого сайту
+                if (scheme.equals("https") || scheme.equals("http")) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE));
+                        return true;
+                    } catch (android.content.ActivityNotFoundException ignored) {
+                    }
+                }
                 Toast.makeText(MainActivity.this, "Це посилання тут не відкривається", Toast.LENGTH_SHORT).show();
-                return true;                                     // чужі сайти не відкриваємо (міст KinoTV — лише для свого)
+                return true;
             }
 
             @Override
@@ -118,6 +133,11 @@ public class MainActivity extends Activity {
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
         }
         web.setDownloadListener((url, ua, cd, mime, len) -> {
+            Uri du = Uri.parse(url);
+            if (Net.HOST.equals(du.getHost()) && du.getPath() != null && du.getPath().startsWith("/kino/sv/")) {
+                openVlc(url);                                    // список для VLC — одразу у VLC, а не качати
+                return;
+            }
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (android.content.ActivityNotFoundException e) {
@@ -126,6 +146,40 @@ public class MainActivity extends Activity {
         });
         if (state == null) web.loadUrl(Net.BASE + BuildConfig.START_PATH);
         else web.restoreState(state);
+    }
+
+    static final String VLC = "org.videolan.vlc";
+
+    /** Куди веде «відкрити у VLC»: лише посилання на свій сайт (vlc://https://… або intent://…;package=VLC). */
+    private static String vlcTarget(String url) {
+        String t = null;
+        if (url.startsWith("vlc://")) t = url.substring(6);
+        else if (url.startsWith("intent://")) {
+            try {
+                Intent i = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                if (i.getData() != null) t = i.getData().toString();
+            } catch (java.net.URISyntaxException ignored) {
+            }
+        }
+        if (t == null || !t.startsWith("http")) return null;
+        return Net.HOST.equals(Uri.parse(t).getHost()) ? t : null;
+    }
+
+    /** Відкрити у VLC; нема VLC — Play Маркет на його сторінці. */
+    void openVlc(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(url), "video/*").setPackage(VLC));
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "Спершу встанови VLC — відкриваю Play Маркет", Toast.LENGTH_LONG).show();
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + VLC)));
+            } catch (android.content.ActivityNotFoundException e2) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + VLC)));
+                } catch (android.content.ActivityNotFoundException ignored) {
+                }
+            }
+        }
     }
 
     private void exitFull() {

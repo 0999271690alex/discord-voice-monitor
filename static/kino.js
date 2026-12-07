@@ -211,6 +211,16 @@
     });
   }
 
+  // «відкрити у VLC» на Android: intent:// — Chrome сам відкриє VLC, а якщо його нема — Play Маркет
+  if (/Android/i.test(navigator.userAgent)) {
+    var vl = document.querySelectorAll('a[href^="vlc://"]');
+    for (var vi = 0; vi < vl.length; vi++) {
+      var tu = vl[vi].getAttribute('href').slice(6), m = /^(https?):\/\/(.+)$/.exec(tu);
+      if (m) vl[vi].setAttribute('href', 'intent://' + m[2] + '#Intent;scheme=' + m[1] +
+        ';type=video/*;package=org.videolan.vlc;end');
+    }
+  }
+
   // Роздача в програмі 1.7+: оригінал грає рідний програвач, кімната «Разом» своя для роздачі
   var sps = document.querySelectorAll('.k-seedplay');
   for (var si = 0; si < sps.length; si++) {

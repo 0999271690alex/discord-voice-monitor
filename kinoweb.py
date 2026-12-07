@@ -683,7 +683,7 @@ async def kino_seed_page(request: Request, h: str):
     gone = dt.datetime.fromtimestamp(x["added"] + kino_engine.SEED_DAYS * 86400).strftime("%d.%m")
     keep = (f"до ~{dt.datetime.fromtimestamp(x['added'] + kino_engine.SEED_MAX_DAYS * 86400):%d.%m}"
             if kino_engine.SEED_MAX_DAYS else "поки добре віддається")
-    voices = list(dict.fromkeys(v.strip() for v in (x.get("meta") or {}).get("voices") or [] if (v or "").strip()))
+    voices = list(dict.fromkeys(v.strip() for v in (x.get("meta") or {}).get("voices") or [] if (v or "").strip(" ?")))  # «???» — Толока не вказала
     tok = csrf_token(request)
     warn4k = ('<p class="k-note">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати або не піти зовсім. '
               'Найкраще — VLC на компі або телевізор з 4K.</p>') if p["too_big_res"] else ""
@@ -1609,6 +1609,8 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
+    (9, "1.8", ["«Відкрити у VLC» відкриває VLC одразу, а якщо його нема — Play Маркет, щоб поставити.",
+                "Посилання на Толоку й інші сайти відкриваються у звичайному браузері телефона."]),
     (8, "1.7", ["Роздачі можна дивитись одразу, без «в кінозал»: кнопка «📺 Дивитись тут — разом» на сторінці роздачі. "
                 "Грає оригінал файлу, а пауза й перемотка — спільні для всіх, хто відкрив цю ж роздачу."]),
     (7, "1.6", ["Менше підвисань: коли розійшлись з іншими на кілька секунд, програма плавно доганяє (трохи швидше чи "
