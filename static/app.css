@@ -352,3 +352,7 @@ figure > figcaption h2 { margin: 0 0 12px; }
 .bd-form input { width: 9em; }
 .bd-cur { font-size: 1.1rem; margin: 4px 0; display: inline-block; margin-right: 12px; }
 .bd-del { display: inline-block; }
+
+/* випадні списки: Chrome на Windows малює варіанти на білому, а текст бере світлий з теми */
+select option, select optgroup { background: var(--surface-2); color: var(--text); }
+select option:checked { background: var(--surface-3); }
