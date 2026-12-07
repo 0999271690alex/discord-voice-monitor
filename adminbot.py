@@ -392,6 +392,68 @@ async def slowmode_cmd(inter: discord.Interaction, seconds: app_commands.Range[i
                   + (f"{seconds} с" if seconds else "вимкнено"))
 
 
+# ─── Ролі (лише власник) ────────────────────────────────────────────────────
+
+# Ролі з такими правами бот не видає й не забирає — лише вручну в налаштуваннях сервера
+DANGEROUS = discord.Permissions(administrator=True, ban_members=True, kick_members=True, manage_guild=True,
+                                manage_roles=True, manage_channels=True, manage_webhooks=True,
+                                moderate_members=True, mention_everyone=True)
+
+
+def role_problem(guild: discord.Guild, role: discord.Role) -> str | None:
+    if role.is_default():
+        return "@everyone є в усіх — її не видають."
+    if role.managed:
+        return "Цією роллю керує Discord або інший бот (бустери, боти) — її не можна видати вручну."
+    if role.permissions.value & DANGEROUS.value:
+        bad = [n for n, v in role.permissions if v and getattr(DANGEROUS, n)]
+        return f"Роль має небезпечні права ({', '.join(bad)}). Таку видавай лише вручну в налаштуваннях сервера."
+    if role >= guild.me.top_role:
+        return "Роль стоїть вище за мою — перетягни мою роль вище в налаштуваннях сервера."
+    return None
+
+
+role_group = app_commands.Group(name="role", description="Видати або забрати роль (лише власник)",
+                                guild_only=True, default_permissions=discord.Permissions(administrator=True))
+
+
+async def _role_change(inter: discord.Interaction, user: discord.Member, role: discord.Role, give: bool):
+    if not is_owner(inter.user, inter.guild):
+        return await inter.response.send_message("Це лише для власника сервера.", ephemeral=True)
+    if (p := role_problem(inter.guild, role)):
+        return await inter.response.send_message("❌ " + p, ephemeral=True)
+    if (role in user.roles) == give:
+        return await inter.response.send_message(
+            f"У {user.mention} {'вже є' if give else 'й так нема'} ролі {role.mention}.", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+    try:
+        if give:
+            await user.add_roles(role, reason=f"/role від {inter.user}")
+        else:
+            await user.remove_roles(role, reason=f"/role від {inter.user}")
+    except discord.HTTPException as e:
+        return await inter.response.send_message(f"❌ Не вийшло: {e.text or e}", ephemeral=True)
+    verb = "видав" if give else "забрав"
+    await inter.response.send_message(f"✅ {verb.capitalize()} {role.mention} {'для' if give else 'у'} {user.mention}.",
+                                      ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await journal(inter.guild, f"🏷️ {who(inter.user)} {verb} роль {role.mention} {'для' if give else 'у'} {who(user)}")
+
+
+@role_group.command(name="give", description="Видати роль людині")
+@app_commands.describe(user="Кому", role="Яку роль")
+async def role_give(inter: discord.Interaction, user: discord.Member, role: discord.Role):
+    await _role_change(inter, user, role, True)
+
+
+@role_group.command(name="take", description="Забрати роль у людини")
+@app_commands.describe(user="У кого", role="Яку роль")
+async def role_take(inter: discord.Interaction, user: discord.Member, role: discord.Role):
+    await _role_change(inter, user, role, False)
+
+
+tree.add_command(role_group)
+
+
 # ─── Антиспам ───────────────────────────────────────────────────────────────
 
 def spam_reason(key: tuple[int, int], msg: discord.Message) -> str | None:
