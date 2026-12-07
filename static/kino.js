@@ -429,6 +429,14 @@
     });
     nextBtn.addEventListener('click', function () { save(true); });
   }
+  // ⏭ системна «наступна»: клавіша на клавіатурі, кнопка в медіапанелі браузера/Windows і на екрані блокування
+  // телефону — працює й у браузерному повному екрані, куди сайт своїх кнопок додати не може
+  var nextHref = kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : '');
+  if (nextHref && 'mediaSession' in navigator) {
+    try {
+      navigator.mediaSession.setActionHandler('nexttrack', function () { save(true); location.href = nextHref; });
+    } catch (e) {}
+  }
 
   // наступна серія
   v.addEventListener('ended', function () {
