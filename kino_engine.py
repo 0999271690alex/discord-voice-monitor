@@ -471,7 +471,37 @@ SEED_MAX_GB = float(os.getenv("AUTOSEED_GB", "20"))         # одна розд�
 SEED_TOTAL_GB = float(os.getenv("AUTOSEED_TOTAL_GB", "100")) # усі автороздачі разом — не більше
 SEED_COUNT = int(os.getenv("AUTOSEED_COUNT", "6"))           # одночасно
 SEED_KEEP_FREE_GB = 40                                       # кінозалу лишаємо щонайменше стільки
-SEED_DAYS = 10                                               # довше не тримаємо
+SEED_DAYS = 10                                               # звичайний строк
+SEED_MAX_DAYS = int(os.getenv("AUTOSEED_MAX_DAYS", "30"))    # якщо добре роздається — тримаємо до стільки
+SEED_GOOD_GB_DAY = float(os.getenv("AUTOSEED_GOOD_GB", "2")) # «добре» = за останню добу віддали стільки ГБ
+
+
+def seed_rate(db, t: dict) -> float:
+    """Скільки ГБ роздача віддала за останню добу. Знімки «віддано» пишемо раз на прохід роздавача (кожні 3 год)."""
+    key = f"seedup:{t['hash']}"
+    try:
+        pts = json.loads(db.meta(key) or "[]")
+    except ValueError:
+        pts = []
+    now_, up = time.time(), t.get("uploaded") or 0
+    pts = [p for p in pts if now_ - p[0] < 2 * DAY] + [[int(now_), up]]
+    db.set_meta(key, json.dumps(pts[-20:]))
+    old = next((p for p in pts if now_ - p[0] <= DAY + 3 * 3600), pts[0])
+    hours = max(1.0, (now_ - old[0]) / 3600)
+    return (up - old[1]) / 2**30 * (24 / hours) if hours >= 6 else 0.0
+
+
+def seed_good(db, h: str) -> bool:
+    """Роздача зараз «добре дає» (за останніми знімками) — без нового знімка."""
+    try:
+        pts = json.loads(db.meta(f"seedup:{h}") or "[]")
+    except ValueError:
+        return False
+    if len(pts) < 2 or pts[-1][0] - pts[0][0] < 6 * 3600:
+        return False
+    old = next((p for p in pts if pts[-1][0] - p[0] <= DAY + 3 * 3600), pts[0])
+    hours = max(1.0, (pts[-1][0] - old[0]) / 3600)
+    return (pts[-1][1] - old[1]) / 2**30 * (24 / hours) >= SEED_GOOD_GB_DAY
 
 
 def _film_key(name: str) -> str:
@@ -521,9 +551,13 @@ async def autoseed(db, gid: int) -> list[str]:
         done = (t.get("progress") or 0) >= 1
         quiet = done and now_ - (t.get("completion_on") or now_) > 2 * DAY and (t.get("num_incomplete") or 0) < 2
         stuck = not done and age > 2 * DAY
-        if age > SEED_DAYS * DAY or quiet or stuck:
+        rate = seed_rate(db, t)
+        # 10 днів минуло, але досі добре віддає (рейтинг!) — тримаємо далі, до SEED_MAX_DAYS
+        expired = age > SEED_MAX_DAYS * DAY or (age > SEED_DAYS * DAY and rate < SEED_GOOD_GB_DAY)
+        if expired or quiet or stuck:
             kept = await _unseed(db, t)
-            why = "10 днів минуло" if age > SEED_DAYS * DAY else "більше ніхто не качає" if quiet else "не докачалось"
+            db.x("DELETE FROM meta WHERE key=?", (f"seedup:{t['hash']}",))
+            why = (f"{int(age // DAY)} днів минуло" if expired else "більше ніхто не качає" if quiet else "не докачалось")
             log.append(f"🌱 прибрав {t.get('name', '?')[:60]} ({why}, роздали {kino.gb(t.get('uploaded') or 0)})"
                        + (" — у кінозалі лишається" if kept else ""))
         else:

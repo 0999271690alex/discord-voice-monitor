@@ -679,7 +679,9 @@ async def kino_seed_page(request: Request, h: str):
     if not hero:                       # TMDB не знає — така ж смуга, але з того, що написано на Толоці
         hero = await toloka_hero(x, it, name, sub)
     pct = int(100 * x["progress"])
-    gone = dt.datetime.fromtimestamp(x["added"] + kino_engine.SEED_DAYS * 86400).strftime("%d.%m")
+    good = kino_engine.seed_good(core.db, h)
+    gone = dt.datetime.fromtimestamp(x["added"] + (kino_engine.SEED_MAX_DAYS if good else kino_engine.SEED_DAYS) * 86400
+                                     ).strftime("%d.%m")
     voices = list(dict.fromkeys(v.strip() for v in (x.get("meta") or {}).get("voices") or [] if (v or "").strip()))
     tok = csrf_token(request)
     warn4k = ('<p class="k-note">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати або не піти зовсім. '
@@ -707,6 +709,7 @@ async def kino_seed_page(request: Request, h: str):
 {"" if hero else poster_html(it, "side") + f'<h1 class="k-h1">{esc(name)}</h1>'}
 <p><b>{state}</b></p><span class="bar"><i class="w{pct}"></i></span>
 <p class="muted small">На Толоці: сідів {x["seeds"]}, лічерів {x["leech"]}. Ми вже роздали {kino.gb(x["uploaded"])}{up}.</p>
+{f'<p class="small">🔥 Добре роздається — тримаємо довше, ніж {kino_engine.SEED_DAYS} днів (до ~{gone}).</p>' if good else ""}
 {f'<p class="small">🎙 Озвучки: {esc(", ".join(voices[:6]))}</p>' if voices else ""}
 <p class="small k-rel">📦 {esc(x["name"])}</p>
 {warn4k}
@@ -788,7 +791,8 @@ def seed_why(open_: bool = False) -> str:
             '(її кінозал робить окремо — нарізає на шматки й переводить звук, щоб грало в браузері й на телевізорі);</li>'
             f'<li><b>раз на 3 години</b> він сам бере з Толоки до {kino_engine.SEED_COUNT} популярних роздач '
             f'(до {kino_engine.SEED_MAX_GB:g} ГБ кожна, разом не більше {kino_engine.SEED_TOTAL_GB:g} ГБ) — там, де качають багато, а роздають мало, — і роздає їх. '
-            f'Через {kino_engine.SEED_DAYS} днів або коли їх перестають качати — прибирає сам;</li>'
+            f'Через {kino_engine.SEED_DAYS} днів або коли їх перестають качати — прибирає сам. Те, що й далі добре '
+            f'віддається (від {kino_engine.SEED_GOOD_GB_DAY:g} ГБ на добу), тримає довше — до {kino_engine.SEED_MAX_DAYS} днів, бо це найкраще для рейтингу;</li>'
             f'<li><b>місце кінозалу не забирає:</b> завжди лишає щонайменше {kino_engine.SEED_KEEP_FREE_GB} ГБ вільними.</li></ul>'
             '<p>Вам нічого робити не треба. Те, що роздавач зараз роздає, видно тут, на полиці «🌱 Роздаємо», — і з неї '
             'можна забрати щось у кінозал. Скільки скачали й роздали — на сторінці <a href="/kino/torrents">📊 Торенти</a>.</p>'
