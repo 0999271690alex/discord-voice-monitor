@@ -274,7 +274,8 @@ button:disabled { opacity: .6; cursor: progress; }
 .k-eps2 a { display: flex; flex-direction: column; gap: 3px; padding: 6px; border-radius: 8px; text-decoration: none; color: inherit;
   border: 1px solid transparent; }
 .k-eps2 a:hover, .k-eps2 a:focus-visible { border-color: rgba(127, 127, 127, .5); }
-.k-eps2 a[aria-current] { border-color: #e53935; background: rgba(229, 57, 53, .1); }
+.k-eps2 a[aria-current] { border: 2px solid var(--k-accent); background: var(--k-soft); color: var(--text, #f1eee7); font-weight: 400; }
+.k-eps2 a[aria-current] b { color: var(--k-accent); }
 .k-eps2 img, .k-nostill { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: rgba(127, 127, 127, .2); display: block; }
 .k-eps2 b { font-size: .85rem; }
 .k-eps2 span:not(.k-nostill) { font-size: .82rem; opacity: .8; line-height: 1.25; }
