@@ -2349,6 +2349,8 @@ _SHAME = [
     Ach("owl5", "🦉 Сова-алкоголік", "сидіти у войсі о 5 ранку в будній день", lambda p: p["owl5"]),
     Ach("doors", "🚪 Двері", "зайти у войс 10 разів за годину", lambda p: p["doors"], secret=True),
     Ach("ghost", "👻 Привид", "годину сидіти в каналі самому — і ніхто не прийшов", lambda p: p["ghost"]),
+    Ach("alone2h", "🧍 Одинокий підар", "понад 2 години сидіти в каналі самому", lambda p: p["alone2h"],
+        secret=True),
     Ach("deafcat", "🎧 Глухий кіт", "2 години у войсі з вимкненим звуком і не виходити", lambda p: p["deafcat"],
         secret=True),
     Ach("sleepless", "🧟 Не спить", "12+ годин у войсі за одну добу", lambda p: p["sleepless"]),
@@ -2556,11 +2558,13 @@ def shame_profile(gid: int, uid: int, now: int, rows, daily: dict, seg, live: di
                                 (gid, uid))]
     doors = any(joins[i + 9] - joins[i] <= HOUR for i in range(len(joins) - 9))
     # 👻 зараз сам у каналі вже годину
-    ghost = False
+    ghost = alone2h = False
     if seg and not any(s.channel_id == seg.channel_id for (g, u), s in tracker.open.items() if g == gid and u != uid):
         last = db.q("SELECT MAX(end) FROM sessions WHERE guild_id=? AND channel_id=? AND user_id!=? AND end>?",
                     (gid, seg.channel_id, uid, seg.start))[0][0]
-        ghost = now - max(seg.start, last or 0) >= HOUR
+        alone = now - max(seg.start, last or 0)
+        ghost = alone >= HOUR
+        alone2h = alone > 2 * HOUR          # 🧍 те саме, але понад 2 години
     # ігри
     games = db.q("SELECT appid, start, COALESCE(end, ?) e, end IS NULL live FROM games WHERE guild_id=? AND user_id=?"
                  " ORDER BY start", (now, gid, uid))
@@ -2584,7 +2588,7 @@ def shame_profile(gid: int, uid: int, now: int, rows, daily: dict, seg, live: di
     forgot = db.q("SELECT COUNT(DISTINCT appid) FROM steam_library WHERE guild_id=? AND user_id=? AND forever=0",
                   (gid, uid))[0][0]
     return {
-        "furniture": furniture, "deafcat": deafcat, "owl5": owl5, "doors": doors, "ghost": ghost,
+        "furniture": furniture, "deafcat": deafcat, "owl5": owl5, "doors": doors, "ghost": ghost, "alone2h": alone2h,
         "sleepless": max(daily.values(), default=0) >= 12 * HOUR,
         "openclose": openclose, "schizo": schizo, "forgot": forgot,
         "onegame": tot >= 10 * HOUR and max(month.values()) >= 0.9 * tot,
