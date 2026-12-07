@@ -347,6 +347,7 @@ async def kino_catalog(request: Request):
                              f'<span class="muted small">{what}{extra} · додав(-ла) {esc(W.dirs.name(it["added_by"]))}</span>'
                              f'<span class="bar{" k-check" if it["state"] == "processing" else ""}"><i class="w{pct}"></i></span></div>')
         parts.append(f'<section class="card"><h2>Зараз готується</h2><div class="k-dls">{"".join(rows_html)}</div></section>')
+    parts.append(await seed_shelf(request))
 
     if ready:
         cards = []
@@ -379,6 +380,58 @@ async def kino_catalog(request: Request):
     elif not busy:
         parts.append(W.empty("Поки порожньо. Знайди щось командою /кіно знайти у Discord.", "🍿"))
     return kpage("Кінозал", "".join(parts), user, dock="/kino")
+
+
+_seed_cache: dict = {"ts": 0.0, "list": []}
+
+
+async def seed_shelf(request: Request) -> str:
+    """Полиця «🌱 Роздаємо»: що бот зараз сам роздає для рейтингу — можна забрати в кінозал і глянути."""
+    if not kino_engine.SEED_ON:
+        return ""
+    if time.monotonic() - _seed_cache["ts"] > 60:
+        try:
+            _seed_cache["list"] = await asyncio.wait_for(kino_engine.seed_list(core.db), 8)
+        except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError, ValueError):
+            pass
+        _seed_cache["ts"] = time.monotonic()
+    lst = _seed_cache["list"]
+    if not lst:
+        return ""
+    tok = csrf_token(request)
+    rows = []
+    for s in lst:
+        pct = int(100 * s["progress"])
+        state = "скачано, роздаємо" if pct >= 100 else f"качається {pct}%"
+        link = f' · <a href="https://toloka.to/t{s["tid"]}" target="_blank" rel="noopener">Толока</a>' if s["tid"] else ""
+        rows.append(f'<div class="k-dl"><b>{esc(s["name"])}</b><span class="k-pct">{kino.gb(s["size"])}</span>'
+                    f'<span class="muted small">{state} · сідів {s["seeds"]}, лічерів {s["leech"]} · '
+                    f'роздали {kino.gb(s["uploaded"])}{link}</span>'
+                    f'<form method="post" action="/kino/seed/{esc(s["hash"])}"><input type="hidden" name="csrf" value="{tok}">'
+                    f'<button class="k-btn" type="submit">🎬 Хочу глянути — в кінозал</button></form></div>')
+    return ('<section class="card"><h2>🌱 Роздаємо — можна глянути</h2>'
+            '<p class="muted small">Це бот сам узяв з Толоки популярне, щоб роздавати для рейтингу. Через 10 днів '
+            'або коли перестануть качати — прибере. Якщо щось цікаве — тисни кнопку: фільм піде в кінозал '
+            '(вже скачаний, заново качати не треба) і лишиться.</p>'
+            f'<div class="k-dls">{"".join(rows)}</div></section>')
+
+
+@app.post("/kino/seed/{h}")
+async def kino_seed_adopt(request: Request, h: str):
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    form = await post_form(request)
+    if form is None or not re.fullmatch(r"[0-9a-f]{40}", h):
+        return RedirectResponse("/kino", status_code=303)
+    try:
+        iid = await kino_engine.adopt_seed(core.db, W.guild_id(), user["id"], h)
+    except (kino.KinoError, httpx.HTTPError) as e:
+        flash(request, f"❌ {e}")
+        return RedirectResponse("/kino", status_code=303)
+    _seed_cache["ts"] = 0.0
+    spawn(kino_engine.finish(core.db, iid))
+    return RedirectResponse(f"/kino/manage/{iid}", status_code=303)
 
 
 def tailnet_note() -> str:

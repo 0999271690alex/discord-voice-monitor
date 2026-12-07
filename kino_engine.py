@@ -477,6 +477,8 @@ def seed_pick(rels: list, have_names: set[str], have_ids: set[str], room: float)
             continue
         if r.seeders < 2 or leech < 4 or not tid or str(tid) in have_ids or r.title in have_names:
             continue
+        if r.too_big_res or r.is3d:                           # щоб, як захочеться, можна було й глянути
+            continue
         out.append((leech / (r.seeders + 1), leech, r))
     out.sort(key=lambda x: (-x[0], -x[1]))
     return [r for _, _, r in out]
@@ -524,10 +526,63 @@ async def autoseed(db, gid: int) -> list[str]:
                 if not data.startswith(b"d"):
                     raise kino.KinoError("не torrent-файл")
                 await q.add(torrent=data, tag=f"{SEED_TAG},tl{tid}", paused=False,
-                            savepath=f"/srv/kino/downloads/{SEED_TAG}/tl{tid}")
+                            savepath=f"/srv/kino/downloads/seed-tl{tid}")
+                db.set_meta(f"autoseed:{tid}", r.title)
             except (kino.KinoError, httpx.HTTPError) as e:
                 log.append(f"🌱 не вдалося додати {r.title[:60]}: {e}")
                 continue
             room -= r.size
             log.append(f"🌱 роздаю {r.title[:70]} — {kino.gb(r.size)}, сідів {r.seeders}, лічерів {r.peers - r.seeders}")
     return log
+
+
+def seed_tid(t: dict) -> str | None:
+    return next((x[2:] for x in (t.get("tags") or "").split(", ") if x.startswith("tl") and x[2:].isdigit()), None)
+
+
+async def seed_list(db) -> list[dict]:
+    """Автороздачі для полиці «Роздаємо — можна глянути»."""
+    out = []
+    for t in await qbit().all():
+        if SEED_TAG not in (t.get("tags") or "").split(", "):
+            continue
+        tid = seed_tid(t)
+        out.append({"hash": t["hash"], "name": (tid and db.meta(f"autoseed:{tid}")) or t.get("name") or "?",
+                    "size": t.get("size") or 0, "progress": t.get("progress") or 0, "tid": tid,
+                    "seeds": t.get("num_complete") or 0, "leech": t.get("num_incomplete") or 0,
+                    "uploaded": t.get("uploaded") or 0, "added": t.get("added_on") or 0})
+    out.sort(key=lambda x: -x["added"])
+    return out
+
+
+async def adopt_seed(db, gid: int, uid: int, h: str) -> int:
+    """Автороздачу — в кінозал: той самий торент (вже скачаний) отримує тег запису, далі звичайний шлях
+    (finish → вибір серій / качати → воркер готує до перегляду). Нічого заново не качаємо."""
+    q = qbit()
+    t = next((x for x in await q.all() if x.get("hash") == h and SEED_TAG in (x.get("tags") or "").split(", ")), None)
+    if not t:
+        raise kino.KinoError("цієї роздачі вже немає — бот міг її прибрати")
+    if db.q("SELECT 1 FROM kino_items WHERE hash=? AND state NOT IN ('removed','error')", (h,)):
+        raise kino.KinoError("це вже є в кінозалі")
+    tid = seed_tid(t)
+    release = (tid and db.meta(f"autoseed:{tid}")) or t.get("name") or "роздача"
+    p = kino.parse_release(release)
+    size = t.get("size") or 0
+    lim = _max_gb(uid)
+    if not p["series"] and size > lim * 2**30:
+        raise kino.KinoError(f"роздача {kino.gb(size)} — забагато (максимум {lim:g} ГБ)")
+    async with httpx.AsyncClient() as c:
+        tmdb = await find_tmdb(release, c)
+    title, year = guess_title(release)
+    if tmdb:
+        title, year = tmdb["title"], tmdb.get("year") or year
+    kind = "series" if (tmdb or {}).get("kind") == "series" or p["series"] else "movie"
+    iid = db.x("INSERT INTO kino_items(guild_id, title, year, kind, tmdb_id, poster, overview, release, size, added_by,"
+               " ts, state, hash, src) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               (gid, title, year, kind, (tmdb or {}).get("id"), (tmdb or {}).get("poster"), (tmdb or {}).get("overview"),
+                release, 0 if p["series"] else size, uid, now(), "meta", h,
+                f"https://toloka.to/t{tid}" if tid else None))
+    tags = SEED_TAG + (f",tl{tid}" if tid else "")
+    await q.call("POST", "/torrents/removeTags", data={"hashes": h, "tags": tags})
+    await q.call("POST", "/torrents/addTags", data={"hashes": h, "tags": f"k{iid}"})
+    return iid
