@@ -4,6 +4,8 @@
   • /status — що працює: бот mon, сайт, музичний бот, кіно-воркер, qBittorrent, Jackett, Tailscale, пам'ять і диск.
   • /restart — перезапустити сервіс (з підтвердженням кнопкою); /logs — останні рядки журналу. Лише власник(и).
   • /clear, /mute, /unmute, /slowmode — модерація (кому дозволено — вирішують права Discord).
+  • #ролі — панель кнопок: 📊 Статист і 🍿 Кінолох люди беруть самі (доступ дає сайт, див. web.py).
+  • /role give|take — видати/забрати роль (лише власник, без небезпечних ролей).
   • Антиспам: флуд, однакові повідомлення, масові згадки → тайм-аут і прибирання.
   • Журнал у закритий канал #адмін: видалені/змінені повідомлення, вхід/вихід, ролі, канали, бани, тайм-аути — і хто це зробив.
 
@@ -454,6 +456,128 @@ async def role_take(inter: discord.Interaction, user: discord.Member, role: disc
 tree.add_command(role_group)
 
 
+# ─── #ролі: ролі, які людина бере сама ──────────────────────────────────────
+# Назви мають збігатися з web.py (STATIST_ROLE, KINOLOH_ROLE) — сайт шукає ролі за назвою.
+
+ROLES_CHANNEL = "ролі"
+PANEL_MARK = "self-roles v1"
+KINOLOH_GB = float(os.getenv("KINOLOH_GB", "10"))
+SELF_ROLES = {
+    "statist": {
+        "name": "📊 Статист", "color": 0x3498DB, "emoji": "📊", "label": "Статист",
+        "short": "дивитись статистику сервера на сайті",
+        "can": ["бачити сайт статистики: хто скільки сидить у войсі, графіки, рекорди, досягнення, "
+                "ігри, історію, профілі", "прив'язати **свої** ігрові акаунти (Steam / CS2, World of Tanks, PUBG) — "
+                "сторінка «Ігрові акаунти»"],
+        "cant": ["змінювати щось на сайті: чужі акаунти, дні народження, налаштування",
+                 "заходити в кінозал (для нього — 🍿 Кінолох)"],
+        "where": "/",
+    },
+    "kinoloh": {
+        "name": "🍿 Кінолох", "color": 0xE67E22, "emoji": "🍿", "label": "Кінолох",
+        "short": "кінозал: дивитись і додавати фільми",
+        "can": ["дивитись усе в кінозалі (браузер, телефон, ТВ-застосунок)",
+                "ставити оцінки й реакції, вести «Мій список», кидати фільми в рулетку",
+                f"додавати фільми й серіали — **до {KINOLOH_GB:g} ГБ за раз** (фільм у 1080p — зазвичай 2–6 ГБ; "
+                "у серіалі вибираєш серії, щоб уклались)"],
+        "cant": ["видаляти фільми, серії й роздачі (можна лише скасувати своє, поки воно не докачалось)",
+                 "вмикати автоскачування нових серій",
+                 "бачити статистику сервера (для неї — 📊 Статист)"],
+        "where": "/kino",
+    },
+}
+
+
+def role_text(key: str) -> str:
+    r = SELF_ROLES[key]
+    site = f"\n🔗 {WEB_URL}{r['where']}" if WEB_URL else ""
+    return (f"**{r['name']}** — {r['short']}.{site}\n"
+            + "".join(f"\n✅ {x}" for x in r["can"]) + "".join(f"\n🚫 {x}" for x in r["cant"]))
+
+
+def panel_embed() -> discord.Embed:
+    e = discord.Embed(title="🎛️ Ролі на вибір", color=COLOR, description=(
+        "Тисни кнопку — роль додасться. Ще раз — зніметься. Ролі незалежні: можна взяти обидві.\n\n"
+        + "\n\n".join(role_text(k) for k in SELF_ROLES)
+        + "\n\n**Як зайти на сайт**\n"
+        "1. Відкрий посилання вище й увійди через Discord (кнопка «Увійти»).\n"
+        "2. Якщо щойно взяв(-ла) роль, а пише «немає доступу» — зачекай до 5 хвилин і онови сторінку.\n"
+        "3. Відео в кінозалі найшвидше йде через **Tailscale** (попроси доступ в адміна). Без нього теж працює, "
+        "але повільніше.\n\n"
+        "Інші ролі (кіноклуб, адміни) видає лише адмін."))
+    e.set_footer(text=PANEL_MARK)
+    return e
+
+
+async def toggle_self_role(inter: discord.Interaction, key: str) -> None:
+    g, m = inter.guild, inter.user
+    if not g or not isinstance(m, discord.Member):
+        return await inter.response.send_message("Це працює лише на сервері.", ephemeral=True)
+    role = discord.utils.get(g.roles, name=SELF_ROLES[key]["name"])
+    if not role:
+        return await inter.response.send_message("Ролі ще немає — адмін має перезапустити бота.", ephemeral=True)
+    try:
+        if role in m.roles:
+            await m.remove_roles(role, reason="зняв(-ла) сам(-а) у #ролі")
+            await inter.response.send_message(f"Роль **{role.name}** знято.", ephemeral=True)
+            await journal(g, f"🎛️ {who(m)} зняв(-ла) з себе {role.mention}")
+        else:
+            await m.add_roles(role, reason="взяв(-ла) сам(-а) у #ролі")
+            await inter.response.send_message(
+                "Готово! Тепер у тебе " + role_text(key) + "\n\n_Сайт підхопить роль протягом 5 хвилин._", ephemeral=True)
+            await journal(g, f"🎛️ {who(m)} взяв(-ла) {role.mention}")
+    except discord.HTTPException as e:
+        await inter.response.send_message(f"❌ Не вийшло: {e.text or e}. Напиши адміну.", ephemeral=True)
+
+
+class RolePanel(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        for key, r in SELF_ROLES.items():
+            b = discord.ui.Button(label=r["label"], emoji=r["emoji"], style=discord.ButtonStyle.secondary,
+                                  custom_id=f"selfrole:{key}")
+            b.callback = (lambda k: lambda inter: toggle_self_role(inter, k))(key)
+            self.add_item(b)
+        mine = discord.ui.Button(label="Мої ролі", emoji="👤", style=discord.ButtonStyle.primary, custom_id="selfrole:mine")
+        mine.callback = self.mine
+        self.add_item(mine)
+
+    async def mine(self, inter: discord.Interaction):
+        have = [k for k, r in SELF_ROLES.items() if discord.utils.get(inter.user.roles, name=r["name"])]
+        text = ("\n\n".join(role_text(k) for k in have) if have
+                else "У тебе поки немає жодної з цих ролей — тисни кнопку, щоб узяти.")
+        await inter.response.send_message(text, ephemeral=True)
+
+
+async def ensure_self_roles(g: discord.Guild) -> None:
+    """Ролі без жодних прав у Discord (доступ дає сайт) + канал #ролі з панеллю кнопок."""
+    for r in SELF_ROLES.values():
+        if not discord.utils.get(g.roles, name=r["name"]):
+            try:
+                await g.create_role(name=r["name"], colour=discord.Colour(r["color"]), permissions=discord.Permissions.none(),
+                                    mentionable=False, reason="Роль на вибір (#ролі)")
+                log.info("створив роль %s", r["name"])
+            except discord.HTTPException as e:
+                log.warning("роль %s: %s", r["name"], e)
+    ch = discord.utils.get(g.text_channels, name=ROLES_CHANNEL)
+    if not ch:
+        try:
+            ch = await g.create_text_channel(
+                ROLES_CHANNEL, reason="Ролі на вибір", topic="Тисни кнопку — отримаєш роль. Детально — у повідомленні.",
+                overwrites={g.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False,
+                                                                        add_reactions=False, create_public_threads=False),
+                            g.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True)})
+        except discord.HTTPException as e:
+            return log.warning("не вдалось створити #%s: %s", ROLES_CHANNEL, e)
+    try:
+        async for msg in ch.history(limit=30):
+            if msg.author == g.me and msg.embeds and msg.embeds[0].footer.text == PANEL_MARK:
+                return await msg.edit(embed=panel_embed(), view=RolePanel())
+        await ch.send(embed=panel_embed(), view=RolePanel())
+    except discord.HTTPException as e:
+        log.warning("панель у #%s: %s", ROLES_CHANNEL, e)
+
+
 # ─── Антиспам ───────────────────────────────────────────────────────────────
 
 def spam_reason(key: tuple[int, int], msg: discord.Message) -> str | None:
@@ -601,8 +725,10 @@ async def on_audit_log_entry_create(e: discord.AuditLogEntry):
 
 @bot.event
 async def on_ready():
+    bot.add_view(RolePanel())                     # кнопки в #ролі працюють і після перезапуску
     for g in bot.guilds:
         await ensure_channel(g)
+        await ensure_self_roles(g)
         tree.copy_global_to(guild=g)
         try:
             await tree.sync(guild=g)
@@ -610,7 +736,7 @@ async def on_ready():
             log.warning("sync у %s: %s", g.name, e)
     perms = discord.Permissions(view_channel=True, send_messages=True, embed_links=True, attach_files=True,
                                 read_message_history=True, manage_messages=True, manage_channels=True,
-                                moderate_members=True, view_audit_log=True)
+                                moderate_members=True, view_audit_log=True, manage_roles=True)
     log.info("готовий: %s на %d серверах. Запросити: %s", bot.user, len(bot.guilds),
              discord.utils.oauth_url(bot.user.id, permissions=perms,
                                      scopes=("bot", "applications.commands")))
@@ -619,6 +745,7 @@ async def on_ready():
 @bot.event
 async def on_guild_join(g: discord.Guild):
     await ensure_channel(g)
+    await ensure_self_roles(g)
     tree.copy_global_to(guild=g)
     await tree.sync(guild=g)
 

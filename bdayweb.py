@@ -84,6 +84,10 @@ async def _form(request: Request):
     if uid != user["id"] and not gamelinks.is_admin(user["id"]):
         request.session["bd_flash"] = (False, "Чужий день народження може змінити лише адмін.")
         return None, form, RedirectResponse(URL, status_code=303)
+    if W.dirs.read_only(W.guild_id(), user["id"]):
+        request.session["bd_flash"] = (False, "З роллю 📊 Статист сторінки можна лише переглядати — "
+                                              "змінювати можна тільки свої ігрові акаунти.")
+        return None, form, RedirectResponse(URL, status_code=303)
     form["uid"] = uid
     return user, form, None
 

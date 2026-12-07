@@ -56,6 +56,10 @@ WEB_URL = os.getenv("WEB_URL", "http://localhost:8080").rstrip("/")
 REDIRECT_URI = WEB_URL + "/callback"
 HTTPS = WEB_URL.startswith("https")
 ADMIN_BITS = 0x8 | 0x20          # Administrator | Manage Server
+# Ролі, які люди беруть самі через бота-адміна (#ролі). Шукаємо за назвою — не перейменовуй їх у Discord.
+STATIST_ROLE = "📊 Статист"      # бачить статистику, нічого не змінює, крім своїх ігрових акаунтів
+KINOLOH_ROLE = "🍿 Кінолох"      # кінозал: дивитись і додавати до KINOLOH_GB за раз, без видалення
+KINOLOH_GB = float(os.getenv("KINOLOH_GB", "10"))
 CACHE_TTL = 600                   # с: учасники, канали, ролі з Discord
 ACCESS_TTL = 300                  # с: як часто перевіряти, чи доступ досі є
 PERIOD_LABEL = {1: "24 години", 7: "Тиждень", 30: "Місяць", 0: "Весь час"}
@@ -179,6 +183,7 @@ class Directory:
         self.members: dict[int, dict] = {}
         self.channels: dict[int, str] = {}
         self.roles: dict[int, int] = {}
+        self.role_names: dict[int, str] = {}
         self.owner = 0
         self.guild_name = "Сервер"
         self.guild_icon = ""
@@ -209,6 +214,7 @@ class Directory:
             self.guild_icon = (f"https://cdn.discordapp.com/icons/{gid}/{g['icon']}.png?size=64"
                                if g.get("icon") else "")
             self.roles = {int(r["id"]): int(r["permissions"]) for r in g.get("roles", [])}
+            self.role_names = {int(r["id"]): r.get("name", "") for r in g.get("roles", [])}
             self.channels = {int(ch["id"]): ch["name"] for ch in chans if isinstance(ch, dict)}
             self.members = {}
             for m in members:
@@ -232,7 +238,11 @@ class Directory:
     def channel(self, cid: int | None) -> str:
         return self.channels.get(cid or 0, "канал")
 
-    def can_see(self, gid: int, uid: int) -> bool:
+    def has_role(self, uid: int, name: str) -> bool:
+        m = self.members.get(uid)
+        return bool(m) and any(self.role_names.get(r) == name for r in m["roles"])
+
+    def is_admin(self, gid: int, uid: int) -> bool:
         m = self.members.get(uid)
         if not m:
             return False
@@ -241,9 +251,19 @@ class Directory:
         perms = self.roles.get(gid, 0)
         for r in m["roles"]:
             perms |= self.roles.get(r, 0)
-        if perms & ADMIN_BITS:
-            return True
-        return bool(set(m["roles"]) & core.db.roles(gid))
+        return bool(perms & ADMIN_BITS)
+
+    def full_access(self, gid: int, uid: int) -> bool:
+        """Адміни й ролі з /setup role-add — бачать і можуть змінювати своє (дні народження, акаунти)."""
+        m = self.members.get(uid)
+        return bool(m) and (self.is_admin(gid, uid) or bool(set(m["roles"]) & core.db.roles(gid)))
+
+    def can_see(self, gid: int, uid: int) -> bool:
+        return self.full_access(gid, uid) or self.has_role(uid, STATIST_ROLE)
+
+    def read_only(self, gid: int, uid: int) -> bool:
+        """Бачить статистику лише завдяки ролі Статист: змінювати може тільки свої ігрові акаунти."""
+        return not self.full_access(gid, uid) and self.has_role(uid, STATIST_ROLE)
 
 
 dirs = Directory()
@@ -570,7 +590,7 @@ async def gate(request: Request):
     if user.get("denied"):
         return None, page("Немає доступу", f"""<div class="card center-card"><span class="big" aria-hidden="true">🔒</span>
 <h1>Немає доступу</h1>
-<p>Статистику бачать адміни й ролі, яким дали доступ командою <code>/setup role-add</code>.</p>
+<p>Візьми роль <b>📊 Статист</b> у каналі <b>#ролі</b> в Discord — і статистика відкриється (оновлюється до 5 хвилин).</p>
 <p class="muted">Ти увійшов(-ла) як {esc(dirs.name(user["id"]))}.</p>
 <p><a class="btn" href="/logout">Вийти</a></p></div>""", user, status=403)
     return user, None

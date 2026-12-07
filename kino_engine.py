@@ -31,6 +31,15 @@ RE_BTIH = re.compile(r"xt=urn:btih:([0-9a-f]{40}|[a-z2-7]{32})", re.I)
 _qbit: kino.Qbit | None = None
 
 
+# uid → ліміт у ГБ для цієї людини (None — загальний MAX_GB). Ставить сайт (роль 🍿 Кінолох).
+limit_for = lambda uid: None  # noqa: E731
+
+
+def _max_gb(uid) -> float:
+    lim = limit_for(uid) if uid else None
+    return min(MAX_GB, lim) if lim else MAX_GB
+
+
 def qbit() -> kino.Qbit:
     global _qbit
     if _qbit is None:
@@ -294,8 +303,9 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
                 (info["hash"],)) if info["hash"] else []
     if any(d["kind"] == "series" for d in dups):
         pack = True
-    if size > MAX_GB * 2**30 and not pack:
-        raise kino.KinoError(f"роздача {kino.gb(size)} — забагато (максимум {MAX_GB:g} ГБ)")
+    lim = _max_gb(uid)
+    if size > lim * 2**30 and not pack:
+        raise kino.KinoError(f"роздача {kino.gb(size)} — забагато (максимум {lim:g} ГБ)")
     if p["too_big_res"]:
         raise kino.KinoError("це 4K — беремо до 2K (краще H.265) або 1080p")
     if p["is3d"]:
@@ -379,7 +389,7 @@ async def finish(db, iid: int, announce: bool = True) -> dict:
     chosen = [v["index"] for v in vids if v["size"] >= vids[0]["size"] * 0.35][:4]   # CD1/CD2
     try:
         await start(db, iid, chosen, announce)
-    except kino.NoSpace as e:             # фільм більший, ніж показала роздача: прибираємо, людина звільнить місце
+    except kino.KinoError as e:           # не влазить на диск або більший за ліміт людини: прибираємо
         await remove(db, iid)
         _err(db, iid, str(e))
         return {"state": "error", "error": str(e)}
@@ -404,8 +414,9 @@ async def start(db, iid: int, chosen: list[int], announce: bool = True, auto: bo
             keep.add(f.get("index", i))
     skip = [f.get("index", i) for i, f in enumerate(files) if f.get("index", i) not in keep]
     size = sum(f["size"] for i, f in enumerate(files) if f.get("index", i) in keep)
-    if size > MAX_GB * 2**30:
-        raise kino.KinoError(f"вибрано {kino.gb(size)} — максимум {MAX_GB:g} ГБ за раз, вибери менше серій")
+    lim = _max_gb(it["added_by"])
+    if size > lim * 2**30:
+        raise kino.KinoError(f"вибрано {kino.gb(size)} — максимум {lim:g} ГБ за раз, вибери менше серій")
     db.x("UPDATE kino_items SET size=0 WHERE id=?", (iid,))
     await make_room(db, it["guild_id"], size)
     await qbit().set_prio(it["hash"], skip, 0)

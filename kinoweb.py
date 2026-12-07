@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import datetime as dt
 import hashlib
 import hmac
@@ -79,26 +80,50 @@ def kino_role_id() -> int | None:
     return s["kino_role"] if s and "kino_role" in s.keys() else None
 
 
-def kino_ok(uid: int) -> bool:
-    """Кіно бачать адміни й роль кіноклубу (та сама, що може додавати фільми)."""
+def kino_full(uid: int) -> bool:
+    """Повний доступ до кіно: адміни й роль кіноклубу (та сама, що в Discord)."""
     m = W.dirs.members.get(uid)
     if not m:
         return False
-    if uid == W.dirs.owner:
-        return True
-    perms = W.dirs.roles.get(W.guild_id(), 0)
-    for r in m["roles"]:
-        perms |= W.dirs.roles.get(r, 0)
-    if perms & W.ADMIN_BITS:
+    if W.dirs.is_admin(W.guild_id(), uid):
         return True
     rid = kino_role_id()
     return bool(rid and rid in m["roles"])
 
 
+def kino_ok(uid: int) -> bool:
+    """Кіно бачать кіноклуб, адміни й 🍿 Кінолох (обмежено — див. kino_limited)."""
+    return kino_full(uid) or W.dirs.has_role(uid, W.KINOLOH_ROLE)
+
+
+def kino_limited(uid: int) -> bool:
+    """🍿 Кінолох без кіноклубу: додає до KINOLOH_GB за раз, нічого не видаляє, без автоскачування."""
+    return not kino_full(uid) and W.dirs.has_role(uid, W.KINOLOH_ROLE)
+
+
+def limit_gb(uid: int) -> float:
+    return min(kino_engine.MAX_GB, W.KINOLOH_GB) if kino_limited(uid) else kino_engine.MAX_GB
+
+
+kino_engine.limit_for = lambda uid: W.KINOLOH_GB if kino_limited(uid) else None
+VIEWER: "contextvars.ContextVar[int]" = contextvars.ContextVar("kino_viewer", default=0)
+
+
+def can_delete(uid: int, it=None) -> bool:
+    """Кінолох може лише скасувати своє, що ще не готове (помилково додане)."""
+    if not kino_limited(uid):
+        return True
+    return bool(it) and it["added_by"] == uid and it["state"] not in ("ready", "removed")
+
+
+NO_DELETE = "🍿 З роллю Кінолох видаляти не можна — попроси когось із кіноклубу."
+
+
 def kino_people() -> list[int]:
     """Кого показувати у списку «хто ти?» — учасники з роллю кіноклубу (і власник)."""
     rid = kino_role_id()
-    out = [uid for uid, m in W.dirs.members.items() if (rid and rid in m["roles"]) or uid == W.dirs.owner]
+    out = [uid for uid, m in W.dirs.members.items()
+           if (rid and rid in m["roles"]) or uid == W.dirs.owner or W.dirs.has_role(uid, W.KINOLOH_ROLE)]
     return sorted(out, key=lambda u: W.dirs.name(u).lower())
 
 
@@ -138,9 +163,10 @@ async def kgate(request: Request):
     if not kino_ok(uid):
         return None, W.page("Немає доступу", f"""<div class="card center-card"><span class="big" aria-hidden="true">🍿</span>
 <h1>Кінозал — лише для кіноклубу</h1>
-<p>Попроси адміна видати роль кіноклубу в Discord.</p>
+<p>Візьми роль <b>🍿 Кінолох</b> у каналі <b>#ролі</b> в Discord або попроси адміна видати роль кіноклубу.</p>
 <p class="muted">Ти увійшов(-ла) як {esc(W.dirs.name(uid))}.</p>
 <p><a class="btn" href="/logout">Вийти</a></p></div>""", user, status=403)
+    VIEWER.set(int(uid))
     return user, None
 
 
@@ -679,7 +705,7 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) ->
             links.append(f'<a class="k-ep2" href="/kino/{e["iid"]}?n={e["n"]}"{cur}>{img}<b>{esc(num)}{mark}</b>{title}</a>')
         cnt = len(eps_s)
         stat = f' · ✓ {seen}' if seen else ""
-        delete = (f'<form method="post" action="/kino/{iid}/season/{s}/delete" class="k-del k-sdel" '
+        delete = "" if kino_limited(VIEWER.get()) else (f'<form method="post" action="/kino/{iid}/season/{s}/delete" class="k-del k-sdel" '
                   f'data-confirm="Видалити сезон {s} ({core.plural(cnt, "серія", "серії", "серій")}) з кінозалу? Файли зітруться.">'
                   f'<input type="hidden" name="csrf" value="{esc(tok)}">'
                   f'<button type="submit" class="k-x">🗑️ Видалити сезон {s}</button></form>')
@@ -701,6 +727,9 @@ async def kino_season_delete(request: Request, iid: int, s: int):
     form = await post_form(request)
     it = item(iid)
     if form is None or not it or it["guild_id"] != W.guild_id() or it["kind"] != "series":
+        return RedirectResponse(f"/kino/{iid}", status_code=303)
+    if kino_limited(user["id"]):
+        flash(request, NO_DELETE)
         return RedirectResponse(f"/kino/{iid}", status_code=303)
     every = all_episodes(it)
     victims: dict[int, set] = {}
@@ -1359,7 +1388,7 @@ async def kino_manage(request: Request, q: str = ""):
 <input type="hidden" name="csrf" value="{esc(tok)}">
 <input class="k-in" name="link" required placeholder="toloka.to/t123456, magnet:?… або посилання на .torrent" aria-label="Посилання">
 <button type="submit">Качати</button></form>
-<p class="muted small">Серіал — після цього вибираєш сезони й серії (за раз до {kino_engine.MAX_GB:.0f} ГБ). 4K і 3D не беремо.</p></section>""")
+<p class="muted small">Серіал — після цього вибираєш сезони й серії (за раз до {limit_gb(user['id']):g} ГБ). 4K і 3D не беремо.</p></section>""")
 
     q = q.strip()[:500]
     res_html = ""
@@ -1372,6 +1401,8 @@ async def kino_manage(request: Request, q: str = ""):
     if q:
         try:
             rels = await search_releases(q)
+            if kino_limited(user["id"]):            # Кінолох бачить лише те, що може взяти
+                rels = [r for r in rels if r.series or r.size <= W.KINOLOH_GB * 2**30]
         except (kino.KinoError, httpx.HTTPError, ValueError) as e:
             rels, res_html = [], f'<p class="k-err">Пошук не вдався: {esc(str(e))}</p>'
         async with httpx.AsyncClient() as c:          # озвучки (студії) з опису роздач на Толоці
@@ -1568,6 +1599,9 @@ async def kino_auto_toggle(request: Request, iid: int):
     user, deny = await kgate(request)
     if deny:
         return deny
+    if kino_limited(user["id"]):
+        flash(request, "🍿 З роллю Кінолох автоскачування нових серій недоступне.")
+        return RedirectResponse(f"/kino/{iid}", status_code=303)
     form = await post_form(request)
     it = item(iid)
     if form is None or not it or it["kind"] != "series":
@@ -1681,7 +1715,7 @@ async def kino_manage_item(request: Request, iid: int):
         refresh = 3
     elif st == "choosing":
         pick = json.loads(it["pick"] or "[]")
-        on = " checked" if sum(p["size"] for p in pick) <= kino_engine.MAX_GB * 2**30 else ""   # велика збірка — нічого не вибрано
+        on = " checked" if sum(p["size"] for p in pick) <= limit_gb(user["id"]) * 2**30 else ""   # велика збірка — нічого не вибрано
         seasons: dict = {}
         for p in pick:
             seasons.setdefault(p.get("season") or 0, []).append(p)
@@ -1698,7 +1732,8 @@ async def kino_manage_item(request: Request, iid: int):
         body = (f'<section class="card"><h2>Які серії качати?</h2><form method="post" action="/kino/manage/{iid}/start">'
                 f'<input type="hidden" name="csrf" value="{esc(tok)}">{"".join(blocks)}'
                 + (f'<p><label class="k-auto"><input type="checkbox" name="auto" value="1" checked> 🔁 Нові серії, що '
-                   f'зʼявляться в цій роздачі на Толоці, — качати самі</label></p>' if it["src"] else "")
+                   f'зʼявляться в цій роздачі на Толоці, — качати самі</label></p>' if it["src"] and not kino_limited(user["id"]) else "")
+                + (f'<p class="k-note">🍿 Кінолох: за раз — до {W.KINOLOH_GB:g} ГБ.</p>' if kino_limited(user["id"]) else "")
                 + f'<p><button type="submit">⬇️ Качати вибране</button> <span class="muted small" id="kpicksum"></span></p>'
                 f'</form></section>')
     elif st in ("downloading", "processing"):
@@ -1717,7 +1752,7 @@ async def kino_manage_item(request: Request, iid: int):
         body = f'<section class="card"><p class="k-err">❌ {esc(it["error"] or "невідома помилка")}</p></section>'
     else:
         body = '<section class="card"><p>🗑️ Видалено.</p></section>'
-    if st != "removed":
+    if st != "removed" and can_delete(user["id"], it):
         body += (f'<form method="post" action="/kino/manage/{iid}/delete" class="k-del"><input type="hidden" name="csrf" '
                  f'value="{esc(tok)}"><button type="submit" class="k-x">🗑️ Видалити{" й скасувати" if st != "ready" else ""}</button></form>')
     return kpage(it["title"], head + take_flash(request) + body, user, refresh=refresh)
@@ -1737,7 +1772,7 @@ async def kino_manage_start(request: Request, iid: int):
         chosen = [int(x) for x in form.get("ep", []) if int(x) in allowed]
         if not chosen:
             raise kino.KinoError("нічого не вибрано")
-        await kino_engine.start(core.db, iid, chosen, auto=bool(form.get("auto")))
+        await kino_engine.start(core.db, iid, chosen, auto=bool(form.get("auto")) and not kino_limited(user["id"]))
     except kino.NoSpace as e:
         return no_space(request, e, f"/kino/manage/{iid}")
     except (kino.KinoError, httpx.HTTPError, ValueError) as e:
@@ -1752,7 +1787,9 @@ async def kino_manage_delete(request: Request, iid: int):
         return deny
     form = await post_form(request)
     it = item(iid)
-    if form is not None and it and it["guild_id"] == W.guild_id():
+    if form is not None and it and not can_delete(user["id"], it):
+        flash(request, NO_DELETE)
+    elif form is not None and it and it["guild_id"] == W.guild_id():
         await kino_engine.remove(core.db, iid)
         core.db.x("UPDATE kino_items SET channel_id=NULL WHERE id=? AND channel_id=-1", (iid,))
         flash(request, f"🗑️ Видалено: {it['title']}")
@@ -1786,6 +1823,9 @@ async def kino_space(request: Request):
     head = (f'<h1>💾 Звільнити місце</h1><p class="muted">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ'
             f'{f" · вільно ще {kino.gb(max(free, 0))}" if used else ""}. Роздаємо завжди — бот сам нічого не видаляє, '
             f'тож коли нове не влазить, вибираєте ви.</p><span class="bar"><i class="w{pct}"></i></span>')
+    if kino_limited(user["id"]):
+        head += ('<div class="k-note">🍿 З роллю Кінолох видаляти не можна. Попроси когось із кіноклубу '
+                 'звільнити місце, тоді додай ще раз.</div>')
     if short:
         head += (f'<div class="k-note">Для нового не вистачає ~{kino.gb(short)}. Звільни місце нижче й додай ще раз'
                  f'{f" — <a href={chr(34)}{esc(back)}{chr(34)}>повернутись до вибору</a>" if back else ""}.</div>')
@@ -1798,11 +1838,11 @@ async def kino_space(request: Request):
             if ss:
                 seen = (f"сезон {ss[0]}" if len(ss) == 1 else f"сезони {', '.join(map(str, ss))}") + " · " + seen
         acts = []
-        if it["seeding"]:
+        if it["seeding"] and not kino_limited(user["id"]):
             acts.append(f'<form method="post" action="/kino/space/{it["id"]}/unseed">'
                         f'<input type="hidden" name="csrf" value="{esc(tok)}"><button type="submit" class="k-btn" '
                         f'title="Оригінал зітреться, дивитись можна й далі">🌱 Зупинити роздачу (−~{kino.gb(size)})</button></form>')
-        if it["kind"] == "series":
+        if it["kind"] == "series" and not kino_limited(user["id"]):
             acts.append(f'<a class="k-btn" href="/kino/{it["id"]}" title="Видалити окремі сезони">📺 Сезони</a>')
         acts.append(del_form(it, tok, "/kino/space", "k-x", "🗑️ Видалити"))
         rows.append(f'<li class="k-item"><div><b><a href="/kino/{it["id"]}">{esc(it["title"])}</a></b>'
@@ -1822,6 +1862,9 @@ async def kino_space_unseed(request: Request, iid: int):
         return deny
     form = await post_form(request)
     it = item(iid)
+    if kino_limited(user["id"]):
+        flash(request, NO_DELETE)
+        return RedirectResponse("/kino/space", status_code=303)
     if form is not None and it and it["guild_id"] == W.guild_id() and it["seeding"]:
         if it["hash"] and not kino_engine.torrent_shared(core.db, it["hash"], iid):
             try:
@@ -1836,6 +1879,8 @@ async def kino_space_unseed(request: Request, iid: int):
 
 
 def del_form(it, tok: str, back: str, cls: str, label: str) -> str:
+    if not can_delete(VIEWER.get(), it):
+        return ""
     """Кнопка «видалити» (POST з CSRF; підтвердження питає kino.js)."""
     aria = f' aria-label="Видалити {esc(it["title"])}" title="Видалити"' if label == "🗑️" else ""
     return (f'<form method="post" action="/kino/manage/{it["id"]}/delete" class="k-del">'
