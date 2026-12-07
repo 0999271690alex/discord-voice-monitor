@@ -160,10 +160,55 @@ def date_ua(d: str | None) -> str:
     return f"{x.day} {MONTHS[x.month - 1]}" + ("" if x.year == dt.date.today().year else f" {x.year}")
 
 
-def hero(tm: dict | None) -> str:
-    if not tm or not tm.get("backdrop"):
+def _dominant(data: bytes) -> str:
+    """Головний колір постера, притемнений так, щоб на ньому добре читався білий текст (як на TMDB)."""
+    import colorsys
+    import io
+
+    from PIL import Image
+    im = Image.open(io.BytesIO(data)).convert("RGB")
+    im.thumbnail((64, 64))
+    q = im.quantize(colors=6, method=Image.Quantize.MEDIANCUT)
+    pal = q.getpalette()
+    best, score = (40, 40, 40), -1.0
+    for count, idx in q.getcolors():
+        r, g, b = pal[idx * 3: idx * 3 + 3]
+        h, l, sat = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+        sc = count * (0.25 + sat) * (0.3 if l < 0.08 or l > 0.92 else 1)   # не чорне й не біле
+        if sc > score:
+            best, score = (r, g, b), sc
+    h, l, sat = colorsys.rgb_to_hls(*(x / 255 for x in best))
+    r, g, b = colorsys.hls_to_rgb(h, min(l, 0.24), min(sat, 0.55))
+    return "#%02x%02x%02x" % (int(r * 255), int(g * 255), int(b * 255))
+
+
+async def tint(url: str | None) -> str:
+    if not url or not url.startswith(IMG):
+        return "#24221f"
+    small = url.replace("/w342/", "/w185/").replace("/w1280/", "/w300/")
+
+    async def fetch(c: httpx.AsyncClient):
+        r = await c.get(small, timeout=10)
+        r.raise_for_status()
+        return {"c": await asyncio.to_thread(_dominant, r.content)}
+    try:
+        d = await _cached("tint:" + small, 365 * 86400, fetch)
+    except Exception:  # noqa: BLE001 — без кольору теж гарно
+        d = None
+    return (d or {}).get("c") or "#24221f"
+
+
+def hero(tm: dict | None, it, name: str, sub: str, color: str, added_by: str) -> str:
+    """Широка смуга як на TMDB: кадр під кольором постера, зліва постер, справа назва, факти й опис."""
+    if not tm:
         return ""
-    return (f'<div class="k-hero" aria-hidden="true"><img src="{esc(tm["backdrop"])}" alt="" decoding="async"></div>')
+    bg = (f'<img class="k-hero-bg" src="{esc(tm["backdrop"])}" alt="" decoding="async">' if tm.get("backdrop") else "")
+    poster = (f'<img class="k-hero-poster" src="{esc(it["poster"])}" alt="" decoding="async">'
+              if (it["poster"] or "").startswith(IMG) else "")
+    ov = f'<h2>Опис</h2><p class="k-hero-ov">{esc(it["overview"])}</p>' if it["overview"] else ""
+    return (f'<section class="k-hero" id="khero" data-tint="{esc(color)}">{bg}<div class="k-hero-in">{poster}'
+            f'<div class="k-hero-info"><h1>{esc(name)}</h1>{facts(tm)}<p class="k-hero-sub">{sub}</p>'
+            f'{next_air(tm)}{ov}<p class="k-hero-by">Додав(-ла) {esc(added_by)}</p></div></div></section>')
 
 
 def facts(tm: dict | None) -> str:

@@ -133,23 +133,11 @@ def live_update(iid: int, n: int, room, force: bool = False) -> None:
               (iid, n, json.dumps(uids), int(room.playing), room.started, now))
 
 
-# ─── «Що подивитись?» з готового ────────────────────────────────────────────
+# ─── Старе посилання «🎲 Що подивитись?» — тепер рулетка живе в бажаному ──────────
 
 @app.get("/kino/random")
 async def kino_random(request: Request):
-    user, deny = await K.kgate(request)
-    if deny:
-        return deny
-    uid = user["id"]
-    ready = core.db.q("SELECT id, title, kind FROM kino_items WHERE guild_id=? AND state='ready'", (W.guild_id(),))
-    if not ready:
-        K.flash(request, "🎲 Кінозал порожній — нема з чого вибирати.")
-        return RedirectResponse("/kino", status_code=303)
-    done = {r["item_id"] for r in core.db.q("SELECT item_id FROM kino_watch WHERE uid=? AND dur>0 AND pos>=dur*0.93", (uid,))}
-    fresh = [r for r in ready if r["id"] not in done] or ready
-    pick = random.choice(fresh)
-    K.flash(request, f"🎲 Рулетка вибрала: {pick['title']}")
-    return RedirectResponse(f"/kino/{pick['id']}", status_code=303)
+    return RedirectResponse("/kino/wish#kroll", status_code=303)
 
 
 # ─── Список бажаного ───────────────────────────────────────────────────────
@@ -303,7 +291,7 @@ async def wish_page(request: Request):
                      f'<p><a class="btn" href="/kino/manage/{won_iid}">⬇️ Вже качається — подивитись</a></p></section>')
     names = json.dumps([w["title"] for w in rows] or ([won["title"]] if won else []), ensure_ascii=False)
     if rows:
-        parts.append(f'<section class="card k-roll"><div class="k-reel" id="kreel" data-names="{esc(names)}">'
+        parts.append(f'<section class="card k-roll" id="kroll"><div class="k-reel" id="kreel" data-names="{esc(names)}">'
                      f'<span>🎰</span></div>'
                      f'<form method="post" action="/kino/wish/roll" id="krollf"><input type="hidden" name="csrf" value="{esc(tok)}">'
                      f'<button type="submit" class="btn">🎰 Крутити рулетку</button></form>'

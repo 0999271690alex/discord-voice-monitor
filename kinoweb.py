@@ -249,8 +249,7 @@ async def kino_catalog(request: Request):
     parts = [take_flash(request), W.head("🎬 Кінозал", "Фільми й серіали кіноклубу. Додати — кнопкою праворуч або посиланням у каналі кінозалу.",
                     '<div class="k-headr"><input id="kq" class="k-search" type="search" placeholder="Пошук у кінозалі…" '
                     'aria-label="Пошук у кінозалі"><a class="btn" href="/kino/manage">➕ Додати / керувати</a>'
-                    '<a class="k-btn" href="/kino/random">🎲 Що подивитись?</a>'
-                    '<a class="k-btn" href="/kino/wish">⭐ Бажане</a>'
+                    '<a class="k-btn" href="/kino/wish#kroll">🎰 Рулетка: що качаємо далі</a>'
                     '<a class="k-btn" href="/kino/history">📜 Історія</a>'
                     '<a class="k-btn k-appl" href="/kino/app">📺 Програма</a></div>')]
     if not via_tailnet(request):
@@ -544,7 +543,15 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     sub.append(quality(f) + (" · H.265" if f.get("vcodec") == "hevc" else "") + (" · HDR" if f.get("hdr") else ""))
     if f.get("duration"):
         sub.append(fmt_time(f["duration"]))
-    side = f"""<aside class="k-side">
+    color = await kinotmdb.tint(it["poster"] or (tm or {}).get("backdrop"))
+    hero = kinotmdb.hero(tm, it, name, " · ".join(sub), color, W.dirs.name(it["added_by"]))
+    if hero:          # назва, факти й опис — у широкій смузі зверху; збоку лишаємо глядачів і видалення
+        side = f"""<aside class="k-side">
+<section class="card"><h2>{"Хто дивився цю серію" if it["kind"] == "series" else "Хто дивився"}</h2>{who}</section>
+<div class="card">{del_form(it, csrf_token(request), "/kino", "k-x", "🗑️ Видалити з кінозалу")}</div>
+</aside>"""
+    else:
+        side = f"""<aside class="k-side">
 <div class="card">{poster_html(it, "side")}
 <h1 class="k-h1">{esc(name)}</h1>
 {kinotmdb.facts(tm)}
@@ -558,7 +565,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     note = "" if via_tailnet(request) else tailnet_note()
     heat = kinofun.heatmap(iid, n, f.get("duration") or 0)
     extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
-    body = (f'{kinotmdb.hero(tm)}{take_flash(request)}{note}<div class="k-watch"><div class="k-main">{player}{ep_html}'
+    body = (f'{hero}{take_flash(request)}{note}<div class="k-watch"><div class="k-main">{player}{ep_html}'
             f'{heat}{eps}{extra}</div>{side}</div>')
     return kpage(name, body, user, player=True)
 

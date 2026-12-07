@@ -1,5 +1,9 @@
 /* Кінозал: пошук у каталозі, очікування входу через ЛС, плеєр і спільний перегляд. */
 (function () {
+  // смуга фільму: колір постера (CSP не дає inline-стилів — ставимо змінну з JS)
+  var hero = document.getElementById('khero');
+  if (hero && /^#[0-9a-f]{6}$/i.test(hero.dataset.tint || '')) hero.style.setProperty('--tint', hero.dataset.tint);
+
   'use strict';
   if (window.KinoTV) {                  // у програмі — лише кінозал, без решти сайту
     document.documentElement.classList.add('app');

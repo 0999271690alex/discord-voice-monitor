@@ -5682,6 +5682,26 @@ LIVE_MIN_AGE = 60                  # с: повідомляємо, коли пе
 LIVE_STALE = 90                    # с: сайт оновлює запис кожні ~20 с; старіше — кімнати вже нема
 KINO_LIVE: dict[tuple[int, int], dict] = {}   # (item, серія) → {msg, uids, started}
 _presence = [""]
+# «Про мене» в профілі бота: статус Discord не вміє посилань, а опис застосунку — вміє.
+# Свій текст з Developer Portal лишаємо, після BIO_MARK бот дописує посилання на кінозал або на поточну кімнату.
+BIO_MARK = "\n\n🎬 "
+_bio = {"base": None, "last": None, "ts": 0.0}
+
+
+async def kino_bio(link_line: str) -> None:
+    if not WEB_URL or _bio["last"] == link_line or time.monotonic() - _bio["ts"] < 60:
+        return                                   # не частіше разу на хвилину — це редагування застосунку
+    _bio["ts"] = time.monotonic()
+    try:
+        app_ = await bot.application_info()
+        if _bio["base"] is None:
+            _bio["base"] = (app_.description or "").split(BIO_MARK)[0].rstrip()
+        text = (_bio["base"] + BIO_MARK + link_line)[-400:] if _bio["base"] else "🎬 " + link_line
+        if (app_.description or "") != text:
+            await app_.edit(description=text)
+        _bio["last"] = link_line
+    except Exception:  # noqa: BLE001 — профіль не головне
+        log.warning("bot bio update failed", exc_info=True)
 
 
 def kino_ep_label(it: sqlite3.Row, n: int) -> str:
@@ -5770,6 +5790,12 @@ async def kino_live_loop():
                                       if name else DEFAULT_ACTIVITY)
         except Exception:  # noqa: BLE001
             log.exception("presence update failed")
+    if best:
+        ep = kino_ep_label(best, best["n"])
+        await kino_bio(f"Зараз дивляться {best['title']}{' ' + ep if ep else ''} — приєднуйся: "
+                       f"{WEB_URL}/kino/{best['item_id']}?n={best['n']}")
+    else:
+        await kino_bio(f"Кінозал: {WEB_URL}/kino")
 
 
 @kino_live_loop.before_loop
