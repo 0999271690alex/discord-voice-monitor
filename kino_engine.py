@@ -41,9 +41,15 @@ def _max_gb(uid) -> float:
 
 
 def qbit() -> kino.Qbit:
+    """Один клієнт на цикл подій: httpx-з'єднання не переживають чужий (закритий) цикл."""
     global _qbit
-    if _qbit is None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if _qbit is None or getattr(_qbit, "_loop", None) is not loop:
         _qbit = kino.Qbit()
+        _qbit._loop = loop
     return _qbit
 
 
