@@ -147,16 +147,75 @@ async def ensure_channel(guild: discord.Guild) -> None:
 
 
 async def journal(guild: discord.Guild, text: str, color: int = COLOR, *, title: str | None = None) -> None:
-    ch = admin_channel(guild)
-    if not ch:
-        return
     e = discord.Embed(description=text[:4000], color=color, timestamp=discord.utils.utcnow())
     if title:
         e.title = title
+    await journal_embed(guild, e)
+
+
+async def journal_embed(guild: discord.Guild, e: discord.Embed) -> None:
+    ch = admin_channel(guild)
+    if not ch:
+        return
     try:
         await ch.send(embed=e)
     except discord.HTTPException:
         pass
+
+
+def role_change_embed(e: discord.AuditLogEntry) -> discord.Embed:
+    """Зміна ролей людини — картка: хто, що додали/зняли, ким і чому. Ролі за досягнення — як нагорода."""
+    g = e.guild
+    tid = getattr(e.target, "id", 0)
+    member = g.get_member(tid) if tid else None
+    added = [r for r in (getattr(e.after, "roles", []) or [])]
+    removed = [r for r in (getattr(e.before, "roles", []) or [])]
+    added = [g.get_role(r.id) or r for r in added]
+    removed = [g.get_role(r.id) or r for r in removed]
+    actor = e.user or (discord.Object(e.user_id) if e.user_id else None)
+    actor_name = getattr(actor, "display_name", None) or getattr(actor, "name", None) or "хтось"
+    name = member.display_name if member else str(getattr(e.target, "name", "") or tid)
+    avatar = member.display_avatar.url if member else None
+
+    def rname(r) -> str:
+        return getattr(r, "name", None) or f"<@&{r.id}>"
+
+    def rcolor(rs) -> int | None:
+        for r in rs:
+            c = getattr(getattr(r, "color", None), "value", 0)
+            if c:
+                return c
+        return None
+    ach = (e.reason or "").strip().lower().startswith("ролі за досягнення")
+    if ach:
+        if added and removed:
+            title = "⬆️ Нова сходинка за досягнення"
+            desc = (f"<@{tid}> піднімається: ~~{', '.join(rname(r) for r in removed)}~~ → "
+                    f"**{', '.join(rname(r) for r in added)}**")
+        elif added:
+            title = "🏆 Нова роль за досягнення"
+            desc = f"<@{tid}> отримує " + ", ".join(f"**{rname(r)}**" for r in added)
+        else:
+            title = "📉 Роль за досягнення знята"
+            desc = f"<@{tid}> більше не " + ", ".join(f"**{rname(r)}**" for r in removed)
+        em = discord.Embed(title=title, description=desc, color=rcolor(added) or 0xF1C40F,
+                           timestamp=discord.utils.utcnow())
+        em.set_footer(text=f"видав {actor_name} · автоматично за досягнення")
+    else:
+        color = GREEN if added and not removed else RED if removed and not added else ORANGE
+        em = discord.Embed(title="🎭 Ролі змінено", description=f"Кому: <@{tid}>", color=color,
+                           timestamp=discord.utils.utcnow())
+        if added:
+            em.add_field(name="➕ Додано", value="\n".join(f"<@&{r.id}>" for r in added)[:1000], inline=True)
+        if removed:
+            em.add_field(name="➖ Знято", value="\n".join(f"<@&{r.id}>" for r in removed)[:1000], inline=True)
+        em.add_field(name="👮 Хто", value=who(actor), inline=False)
+        if e.reason:
+            em.add_field(name="📝 Причина", value=e.reason[:1000], inline=False)
+    em.set_author(name=name, icon_url=avatar)
+    if avatar:
+        em.set_thumbnail(url=avatar)
+    return em
 
 
 def who(u: discord.abc.User | discord.Object | None) -> str:
@@ -744,12 +803,8 @@ async def on_audit_log_entry_create(e: discord.AuditLogEntry):
     tname = (target.mention if hasattr(target, "mention") else f"`{getattr(target, 'name', target)}`") if target else ""
     details = []
     if e.action == A.member_role_update:
-        added = [f"<@&{r.id}>" for r in getattr(e.after, "roles", []) or []]
-        removed = [f"<@&{r.id}>" for r in getattr(e.before, "roles", []) or []]
-        if added:
-            details.append("➕ " + ", ".join(added))
-        if removed:
-            details.append("➖ " + ", ".join(removed))
+        await journal_embed(e.guild, role_change_embed(e))
+        return
     elif e.action == A.member_update:
         until = getattr(e.after, "timed_out_until", None)
         if until is not None or getattr(e.before, "timed_out_until", None) is not None:
