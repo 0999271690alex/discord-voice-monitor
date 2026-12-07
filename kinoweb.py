@@ -428,6 +428,43 @@ def seed_item(x: dict) -> tuple[dict, str]:
     return it, title + (f" ({year})" if year else "")
 
 
+_tl_tint: dict[str, str] = {}
+
+
+async def toloka_hero(x: dict, it: dict, name: str, sub: str) -> str:
+    """Смуга фільму для релізу, якого нема на TMDB: постер, жанр, країна, тривалість, режисер, актори, сюжет — з Толоки."""
+    tl = (x.get("meta") or {}).get("toloka") or {}
+    if not (it["poster"] or it["overview"] or tl.get("genre")):
+        return ""
+    color = "#24221f"
+    if tl.get("poster") and x.get("tid"):
+        color = _tl_tint.get(x["tid"]) or color
+        if x["tid"] not in _tl_tint:
+            try:
+                with open(os.path.join(kino_engine.SEED_POSTERS, f'{x["tid"]}.img'), "rb") as f:
+                    color = await asyncio.to_thread(kinotmdb._dominant, f.read())
+            except Exception:  # noqa: BLE001 — без кольору теж гарно
+                pass
+            _tl_tint[x["tid"]] = color
+    poster = (f'<img class="k-hero-poster" src="{esc(it["poster"])}" alt="" decoding="async">' if it["poster"] else "")
+    bits = [esc(v) for v in (tl.get("genre", "").lower(), tl.get("country", ""), tl.get("runtime", "")) if v]
+    links = []
+    if tl.get("imdb"):
+        links.append(f'<a href="https://www.imdb.com/title/{esc(tl["imdb"])}/" target="_blank" rel="noopener noreferrer">IMDb ↗</a>')
+    if x.get("tid"):
+        links.append(f'<a href="https://toloka.to/t{esc(x["tid"])}" target="_blank" rel="noopener">Толока ↗</a>')
+    people = ""
+    if tl.get("director"):
+        people += f'<p class="k-hero-by"><b>Режисер:</b> {esc(tl["director"])}</p>'
+    if tl.get("cast"):
+        people += f'<p class="k-hero-by"><b>У ролях:</b> {esc(tl["cast"])}</p>'
+    ov = f'<h2>Опис</h2><p class="k-hero-ov">{esc(it["overview"])}</p>' if it["overview"] else ""
+    return (f'<section class="k-hero" id="khero" data-tint="{esc(color)}"><div class="k-hero-in">{poster}'
+            f'<div class="k-hero-info"><h1>{esc(name)}</h1><p class="k-facts">{" · ".join(bits)}</p>'
+            f'<p class="k-ext small">{" · ".join(links)}</p><p class="k-hero-sub">{esc(sub)}</p>{ov}{people}'
+            '<p class="k-hero-by">Додав(-ла) 🌱 роздавач — сам, з Толоки · опис зі сторінки роздачі</p></div></div></section>')
+
+
 @app.get("/kino/seed/poster/{tid}")
 async def kino_seed_poster(request: Request, tid: str):
     """Постер зі сторінки Толоки, збережений у нас (для роздач, яких немає на TMDB)."""
@@ -471,6 +508,8 @@ async def kino_seed_page(request: Request, h: str):
     sub = " · ".join([v for v in q if v] + [kino.gb(x["size"])])
     color = await kinotmdb.tint(it["poster"] or (tm or {}).get("backdrop"))
     hero = kinotmdb.hero(tm, it, name, esc(sub), color, "🌱 роздавач — сам, з Толоки")
+    if not hero:                       # TMDB не знає — така ж смуга, але з того, що написано на Толоці
+        hero = await toloka_hero(x, it, name, sub)
     pct = int(100 * x["progress"])
     gone = dt.datetime.fromtimestamp(x["added"] + kino_engine.SEED_DAYS * 86400).strftime("%d.%m")
     voices = list(dict.fromkeys(v.strip() for v in (x.get("meta") or {}).get("voices") or [] if (v or "").strip()))
@@ -499,10 +538,9 @@ async def kino_seed_page(request: Request, h: str):
         "SELECT tmdb_id, id FROM kino_items WHERE state='ready' AND tmdb_id IS NOT NULL")}
     yt = (tm or {}).get("trailer") or ((x.get("meta") or {}).get("toloka") or {}).get("trailer")
     extra = kinotmdb.trailer({"trailer": yt} if yt else None) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
-    if not hero and it["overview"]:
-        extra = (f'<section class="card"><h2>Про що це</h2><p>{esc(it["overview"])}</p>'
-                 '<p class="muted small">Опис і постер — зі сторінки роздачі на Толоці (на TMDB цього релізу не знайшлося).</p>'
-                 '</section>' + extra)
+    if not extra and hero:
+        extra = ('<section class="card"><p class="muted">Трейлера й акторів з фото тут нема: цього релізу немає на TMDB, '
+                 'тож опис узято зі сторінки роздачі на Толоці.</p></section>')
     if not extra:
         extra = '<section class="card"><p class="muted">Про цей реліз TMDB нічого не знає — глянь опис на Толоці.</p></section>'
     body = (f'{hero}{take_flash(request)}<p><a class="k-btn" href="/kino">← до кінозалу</a></p>'

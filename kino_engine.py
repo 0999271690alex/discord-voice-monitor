@@ -602,7 +602,7 @@ async def seed_meta(db, tid: str | None, title: str) -> dict:
     постер, сюжет і трейлер прямо зі сторінки Толоки. Плюс озвучки. Кеш назавжди."""
     if not tid:
         return {}
-    key = f"autoseed_tmdb2:{tid}"
+    key = f"autoseed_tmdb3:{tid}"
     raw = db.meta(key)
     if raw:
         try:
@@ -626,7 +626,8 @@ async def seed_meta(db, tid: str | None, title: str) -> dict:
         if not tm:
             tm = await find_tmdb(title, c)
         toloka = {"title": card.get("title") or "", "overview": card.get("plot") or "",
-                  "trailer": card.get("youtube"), "imdb": card.get("imdb"), "poster": None}
+                  "trailer": card.get("youtube"), "imdb": card.get("imdb"), "poster": None,
+                  **{k: card.get(k) or "" for k in ("genre", "country", "director", "cast", "runtime")}}
         if not tm or not tm.get("poster"):
             toloka["poster"] = await _save_poster(c, card.get("poster"), tid)
     d = {"tmdb": tm, "voices": voices, "toloka": toloka}

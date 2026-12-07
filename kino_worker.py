@@ -534,14 +534,18 @@ def toloka_card(page: str) -> dict:
         poster = "https:" + poster
     yt = re.search(r"(?:youtube\.com/(?:watch\?v=|embed/)|youtu\.be/)([\w-]{11})", post)
     text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<br\s*/?>", " ", re.sub(r"<[^>]+>", " ", post))))
-    plot = ""
-    pm = re.search(r"(?:Сюжет|Опис)\s*:\s*(.+?)(?=\s(?:Тривалість|Якість|Відео|Аудіо|Субтитри|Формат|Скріншоти|"
-                   r"Рейтинг|Мова|Реліз|Розмір|Примітк)\b|$)", text)
-    if pm:
-        plot = pm.group(1).strip()[:900]
+    labels = ("Жанр|Країна|Кінокомпанія|Студія|Режисер|Актори|У ролях|Ролі озвучують|Сюжет|Опис|Тривалість|Якість|"
+              "Відео|Аудіо|Субтитри|Формат|Скріншоти|Рейтинг|Мова|Реліз|Розмір|Примітк\\w*|Сезон|Серії|Кількість серій|"
+              "Переклад|Озвучення|Озвучено|Рік виходу|Вік")
+
+    def field(name: str, limit: int = 300) -> str:
+        m = re.search(r"(?:" + name + r")\s*:\s*(.+?)(?=\s(?:" + labels + r")\s*:|$)", text)
+        return m.group(1).strip(" .;")[:limit] if m else ""
     first = text.split(" / ")[0].replace('class="postbody">', "").strip()
-    return {"imdb": imdb, "poster": poster, "plot": plot, "youtube": yt.group(1) if yt else None,
-            "title": first[:120] if 0 < len(first) < 120 else ""}
+    return {"imdb": imdb, "poster": poster, "plot": field("Сюжет|Опис", 900), "youtube": yt.group(1) if yt else None,
+            "title": first[:120] if 0 < len(first) < 120 else "",
+            "genre": field("Жанр", 120), "country": field("Країна", 80), "director": field("Режисер", 120),
+            "cast": field("Актори|У ролях|Ролі озвучують", 300), "runtime": field("Тривалість", 40)}
 
 
 def toloka_fetch(t: int) -> dict:
