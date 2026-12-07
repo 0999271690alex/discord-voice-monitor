@@ -13,6 +13,7 @@ import time
 import httpx
 
 import kino
+import kinorecs
 from web import core, esc
 
 core.db.c.executescript("""
@@ -87,6 +88,22 @@ def _cast(x: dict, kind: str) -> list[dict]:
     return out
 
 
+def _similar(x: dict, kind: str) -> list[dict]:
+    """«Схоже на це»: спершу рекомендації TMDB, добираємо з «подібних». Без старого (як і в рекомендаціях клубу)."""
+    out, seen = [], set()
+    for src in ("recommendations", "similar"):
+        for r in (x.get(src) or {}).get("results") or []:
+            k = "series" if (r.get("media_type") or ("tv" if kind == "series" else "movie")) == "tv" else "movie"
+            year = _year(r.get("release_date") or r.get("first_air_date"))
+            if (not r.get("poster_path") or r["id"] in seen or not year or year < kinorecs.MIN_YEAR[k]
+                    or (src == "similar" and (r.get("vote_count") or 0) < 50)):
+                continue
+            seen.add(r["id"])
+            out.append({"id": r["id"], "kind": k, "title": r.get("title") or r.get("name") or "", "year": year,
+                        "poster": IMG + "w185" + r["poster_path"], "rating": round(r.get("vote_average") or 0, 1)})
+    return out[:12]
+
+
 def _eps(n: int) -> str:
     if n % 10 == 1 and n % 100 != 11:
         return f"{n} серія"
@@ -97,7 +114,7 @@ def _eps(n: int) -> str:
 
 async def _fetch_info(c: httpx.AsyncClient, kind: str, tid: int) -> dict | None:
     path = f"/{'tv' if kind == 'series' else 'movie'}/{tid}"
-    extra = ("aggregate_credits" if kind == "series" else "credits") + ",videos,recommendations,external_ids," + ("content_ratings" if kind == "series" else "release_dates")
+    extra = ("aggregate_credits" if kind == "series" else "credits") + ",videos,recommendations,similar,external_ids," + ("content_ratings" if kind == "series" else "release_dates")
     x = await _get(c, path, language="uk-UA", append_to_response=extra, include_video_language="uk,en,null")
     if not x:
         return None
@@ -123,11 +140,7 @@ async def _fetch_info(c: httpx.AsyncClient, kind: str, tid: int) -> dict | None:
                  "name": nxt.get("name") or ""} if nxt else None,
         "trailer": yt[0]["key"] if yt else None,
         "cast": _cast(x, kind),
-        "similar": [{"id": r["id"], "kind": "series" if r.get("media_type") == "tv" else "movie",
-                     "title": r.get("title") or r.get("name") or "", "year": _year(r.get("release_date") or r.get("first_air_date")),
-                     "poster": IMG + "w185" + r["poster_path"] if r.get("poster_path") else None,
-                     "rating": round(r.get("vote_average") or 0, 1)}
-                    for r in ((x.get("recommendations") or {}).get("results") or [])[:12] if r.get("poster_path")],
+        "similar": _similar(x, kind),
     }
 
 
@@ -135,8 +148,8 @@ async def info(it) -> dict | None:
     if not kino.TMDB_TOKEN or not it["tmdb_id"]:
         return None
     kind = it["kind"] or "movie"
-    # «:2» — новий формат з серіями акторів (старий кеш не підхоплюємо)
-    return await _cached(f"{kind}:{it['tmdb_id']}:2", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
+    # «:3» — новий формат: серії акторів, «схоже» без старого (старий кеш не підхоплюємо)
+    return await _cached(f"{kind}:{it['tmdb_id']}:3", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
 
 
 def _generic(name: str, n: int) -> bool:
