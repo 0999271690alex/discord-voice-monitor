@@ -701,10 +701,17 @@ async def adopt_seed(db, gid: int, uid: int, h: str) -> int:
     lim = _max_gb(uid)
     if not p["series"] and size > lim * 2**30:
         raise kino.KinoError(f"роздача {kino.gb(size)} — забагато (максимум {lim:g} ГБ)")
-    async with httpx.AsyncClient() as c:
-        tmdb = await find_tmdb(release, c)
+    # роздавач уже знайшов, що це (TMDB за кодом IMDb зі сторінки Толоки — точніше, ніж пошук за назвою релізу)
+    sm = await seed_meta(db, tid, release) if tid else {}
+    tmdb = sm.get("tmdb")
+    if not tmdb:
+        async with httpx.AsyncClient() as c:
+            tmdb = await find_tmdb(release, c)
+    tl = sm.get("toloka") or {}
+    if not tmdb and (tl.get("poster") or tl.get("overview")):
+        tmdb = {"title": tl.get("title") or None, "poster": tl.get("poster"), "overview": tl.get("overview")}
     title, year = guess_title(release)
-    if tmdb:
+    if tmdb and tmdb.get("title"):
         title, year = tmdb["title"], tmdb.get("year") or year
     kind = "series" if (tmdb or {}).get("kind") == "series" or p["series"] else "movie"
     iid = db.x("INSERT INTO kino_items(guild_id, title, year, kind, tmdb_id, poster, overview, release, size, added_by,"

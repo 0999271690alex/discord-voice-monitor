@@ -498,3 +498,4 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
 .kg-gl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; }
 .kg-gl dt { font-weight: 700; } .kg-gl dd { margin: 0; }
 @media (min-width: 1280px) { .kg-sec { font-size: 1.05rem; } }
+details.k-hist[hidden] { display: none; }
