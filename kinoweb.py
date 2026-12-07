@@ -913,7 +913,8 @@ async def kino_app_page(request: Request):
     latest = app_name(APP_LATEST)
     v = app_version(request)
     if v is not None:                                   # відкрито в самій програмі — сторінка оновлення
-        body = W.head("📲 Оновлення програми", f"Остання версія — {latest}.")
+        body = ('<p><a class="k-btn" href="/kino">← До кінозалу</a></p>'
+                + W.head("📲 Оновлення програми", f"Остання версія — {latest}."))
         if v >= APP_LATEST:
             body += (f'<section class="card k-upd ok"><h2>✅ У тебе актуальна версія {esc(app_name(v))}</h2>'
                      '<p class="muted">Нічого робити не треба. Коли вийде нова — тут і в кінозалі з\'явиться кнопка.</p></section>')
@@ -936,7 +937,8 @@ async def kino_app_page(request: Request):
                          f'<li>«Встановити» → «Оновити». Прогрес і вхід збережуться.</li></ol>')
             body += '</section>'
         body += (f'<section class="card"><details><summary>📜 Історія всіх версій</summary>'
-                 f'{changes_html(APP_VERSIONS)}</details></section>')
+                 f'{changes_html(APP_VERSIONS)}</details></section>'
+                 '<p><a class="btn" href="/kino">← До кінозалу</a></p>')
         return kpage("Оновлення програми", body, user)
 
     body = W.head("📺 Програма кінозалу", "Для Android TV і телефона на Android. Лише кінозал: каталог, перегляд разом, "
