@@ -479,7 +479,9 @@ def parse_voices(page: str) -> list[str]:
             x = re.sub(r"\s*\d+\s*[-–]\s*\d+\s*сер\w*.*$|\s*\(.*?\)\s*$", "", x, flags=re.I)
             return re.sub(r"\s{2,}", " ", x).strip(" .,;-")
         studio, kind = tidy(studio), tidy(kind)
-        if not studio and re.search(r"оригінал|original", kind, re.I):
+        if re.search(r"commentary|коментар", v, re.I):   # коментар режисера — не озвучка
+            out.append("")
+        elif not studio and re.search(r"оригінал|original", kind, re.I):
             out.append("")
         else:
             out.append((studio or kind)[:40])
