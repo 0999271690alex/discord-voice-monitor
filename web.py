@@ -1343,6 +1343,7 @@ def profile_html(gid: int, uid: int, p: int) -> str:
     rows = core.session_rows(gid, since, now, uid)
     cur, best = core.user_streak(gid, uid)
     got = core.earned(gid, uid)
+    fakes = core.fake_achs(gid, uid)          # 🎭 видані для приколу
     ranking = sorted(core.per_user_time(gid, since, now).items(), key=lambda kv: kv[1], reverse=True)
     place = next((i for i, (u, _) in enumerate(ranking, 1) if u == uid), 0)
     live = next((r for r in rows if r["live"]), None)
@@ -1362,6 +1363,8 @@ def profile_html(gid: int, uid: int, p: int) -> str:
     lvl, _lt, left = core.level_info(gid, uid, now)
     chips.append(f'<span class="chip" title="до {lvl + 1}-го ще {esc(core.fmt_dur(left))}">⭐ рівень {lvl}</span>')
     chips.append(f'<span class="chip">🏅 {len(got)} з {len(core.ACHIEVEMENTS)} · {esc(core.tier_counts(got))}</span>')
+    if fakes:
+        chips.append(f'<span class="chip">🎭 {len(fakes)} фальшивих</span>')
     perfect = core.perfect_games(gid, uid)
     if perfect:
         chips.append(f'<span class="chip" title="{esc(", ".join(r["name"] for r in perfect))}">'
@@ -1426,6 +1429,7 @@ def profile_html(gid: int, uid: int, p: int) -> str:
         f'<li class="ach tier-{a.tier}{"" if a.key in got else " locked"}"><span class="ico" aria-hidden="true">{"🔒" if hidden(a) else esc(a.name.split(" ")[0])}</span>'
         f'<div><strong>{"???" if hidden(a) else esc(" ".join(a.name.split(" ")[1:]))}</strong>'
         f' <span class="tier">{core.TIERS[a.tier][0]} {core.TIERS[a.tier][1]}</span>'
+        f'{" <span class=tier>" + esc(core.FAKE_MARK) + "</span>" if a.key in fakes else ""}'
         f'<span class="sr-only">{" — отримано" if a.key in got else " — ще не отримано"}</span><br>'
         f'<span class="muted small">{esc("???" if a.secret and a.key not in got else a.desc)}'
         f'{(" · " + when(got[a.key], "%d.%m.%Y")) if a.key in got else ""}</span></div></li>'
@@ -1641,13 +1645,13 @@ def records_html(gid: int) -> str:
         sub = (f'{esc(dirs.name(r["user_id"])) + " · " if r and r["user_id"] else ""}{when(r["ts"], "%d.%m.%Y")}'
                if r else "ще не встановлено")
         cards += kpi(title, val, sub)
-    ach = core.db.q("SELECT user_id, COUNT(*) n, GROUP_CONCAT(key) ks FROM achievements WHERE guild_id=?"
+    ach = core.db.q("SELECT user_id, COUNT(*) n, GROUP_CONCAT(key) ks FROM achievements WHERE guild_id=? AND fake=0"
                     " GROUP BY user_id ORDER BY n DESC", (gid,))
     total_a = len(core.ACHIEVEMENTS)
     ar = [f'<tr><td class="rank">{medal(i)}</td><td>{who(r["user_id"])}'
           f'<br><span class="muted small">{esc(core.tier_counts(r["ks"].split(",")))}</span></td><td>{bar(r["n"], total_a)}</td>'
           f'<td class="num">{r["n"]} з {total_a}</td></tr>' for i, r in enumerate(ach)]
-    cnt = {r["key"]: r["n"] for r in core.db.q("SELECT key, COUNT(*) n FROM achievements WHERE guild_id=? GROUP BY key", (gid,))}
+    cnt = {r["key"]: r["n"] for r in core.db.q("SELECT key, COUNT(*) n FROM achievements WHERE guild_id=? AND fake=0 GROUP BY key", (gid,))}
     rl = [f'<tr><th scope="row">{esc(core.ach_label(a) if not a.secret or cnt.get(a.key) else core.TIERS[a.tier][0] + " ???")}</th><td class="muted small">{esc("???" if a.secret and not cnt.get(a.key) else a.desc)}'
           f'</td><td class="num">{cnt.get(a.key, 0)}</td></tr>'
           for a in sorted(core.ACHIEVEMENTS, key=lambda a: cnt.get(a.key, 0))]

@@ -191,7 +191,8 @@ class DB:
                            ("settings", "roles_enabled INTEGER DEFAULT 0"),
                            ("settings", "last_roles INTEGER DEFAULT 0"),
                            ("settings", "ach_channel INTEGER"),
-                           ("sessions", "video INTEGER DEFAULT 0")):
+                           ("sessions", "video INTEGER DEFAULT 0"),
+                           ("achievements", "fake INTEGER DEFAULT 0")):   # 🎭 видані для приколу, не зароблені
             try:
                 self.c.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
             except sqlite3.OperationalError:
@@ -1406,7 +1407,9 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
     cur, best = user_streak(gid, user.id)
     e.add_field(name="🔥 Стрік", value=f"{plural(cur, 'день', 'дні', 'днів')}\n-# рекорд: {best}")
     _have = earned(gid, user.id)
-    e.add_field(name="🏅 Досягнення", value=f"{len(_have)} з {len(ACHIEVEMENTS)}\n-# {tier_counts(_have)}")
+    _fk = len(fake_achs(gid, user.id))
+    e.add_field(name="🏅 Досягнення", value=f"{len(_have)} з {len(ACHIEVEMENTS)}" + (f" (🎭 {_fk} фальшивих)" if _fk else "")
+                + f"\n-# {tier_counts(_have)}")
     e.add_field(name="📍 Улюблені канали", inline=False,
                 value="\n".join(f"<#{c}> — {fmt_dur(t)}" for c, t in fav))
     facts = [fun.time_joke(longest["end"] - longest["start"], "session", used),
@@ -2613,12 +2616,22 @@ def perfect_games(gid: int, uid: int) -> list[sqlite3.Row]:
                 " GROUP BY a.appid ORDER BY name", (gid, uid, FARM_MAX, FARM_AVG))
 
 
-def earned(gid: int, uid: int) -> dict[str, int]:
-    return {r["key"]: r["ts"] for r in db.q("SELECT key, ts FROM achievements WHERE guild_id=? AND user_id=?", (gid, uid))}
+def earned(gid: int, uid: int, real: bool = False) -> dict[str, int]:
+    """Досягнення людини: ключ → коли. real=True — без фальшивих (🎭 виданих для приколу)."""
+    return {r["key"]: r["ts"] for r in db.q("SELECT key, ts FROM achievements WHERE guild_id=? AND user_id=?"
+                                            + (" AND fake=0" if real else ""), (gid, uid))}
+
+
+def fake_achs(gid: int, uid: int) -> set[str]:
+    """🎭 Фальшиві досягнення — видані адміном для приколу. Справжнє, коли заробиш, замінює фальшиве."""
+    return {r["key"] for r in db.q("SELECT key FROM achievements WHERE guild_id=? AND user_id=? AND fake=1", (gid, uid))}
+
+
+FAKE_MARK = "🎭 фальшива"
 
 
 def check_achievements(guild: discord.Guild, uid: int, **flags) -> list[Ach]:
-    have = earned(guild.id, uid)
+    have = earned(guild.id, uid, real=True)       # фальшиві не заважають заробити справжні
     todo = [a for a in ACHIEVEMENTS if a.key not in have]
     if not todo:
         return []
@@ -2630,7 +2643,9 @@ def check_achievements(guild: discord.Guild, uid: int, **flags) -> list[Ach]:
     if PLATINUM.key not in have and others <= set(have) | {a.key for a in new}:
         new.append(PLATINUM)
     for a in new:
-        db.x("INSERT OR IGNORE INTO achievements(guild_id, user_id, key, ts) VALUES(?, ?, ?, ?)", (guild.id, uid, a.key, now))
+        db.x("INSERT INTO achievements(guild_id, user_id, key, ts, fake) VALUES(?, ?, ?, ?, 0)"
+             " ON CONFLICT(guild_id, user_id, key) DO UPDATE SET ts=excluded.ts, fake=0 WHERE fake=1",
+             (guild.id, uid, a.key, now))
         if a is PLATINUM:
             text = (f"💎 <@{uid}> збирає **всі {len(others)} досягнень** і отримує **ПЛАТИНУ**!\n"
                     f"-# 💎 Легенда сервера. Більше тут нічого не зібрати.")
@@ -2771,6 +2786,7 @@ def daily_records(g: discord.Guild) -> None:
 async def achievements_cmd(inter: discord.Interaction, user: discord.Member | None = None):
     user = user or inter.user
     have = earned(inter.guild_id, user.id)
+    fakes = fake_achs(inter.guild_id, user.id)
     best = min((TIER_ORDER.index(ACH_BY_KEY[k].tier) for k in have if k in ACH_BY_KEY), default=None)
     e = discord.Embed(color=TIERS[TIER_ORDER[best]][2] if best is not None else ACCENT,
                       title=f"🏅 Досягнення — {user.display_name} ({len(have)}/{len(ACHIEVEMENTS)})")
@@ -2778,11 +2794,14 @@ async def achievements_cmd(inter: discord.Interaction, user: discord.Member | No
     got, locked = [], []
     for a in sorted(ACHIEVEMENTS, key=lambda a: (TIER_ORDER.index(a.tier), have.get(a.key, 1 << 62))):
         if a.key in have:
-            got.append(f"{ach_label(a)} · <t:{have[a.key]}:d>\n-# {a.desc}")
+            got.append(f"{ach_label(a)} · <t:{have[a.key]}:d>" + (f" · **{FAKE_MARK}**" if a.key in fakes else "")
+                       + f"\n-# {a.desc}")
         elif a.secret:
             locked.append(f"🔒 {TIERS[a.tier][0]} ??? — секретне")
         else:
             locked.append(f"🔒 {ach_label(a)} — {a.desc}")
+    if fakes:
+        e.title += f" · 🎭 {len(fakes)} фальшивих"
     e.description = (f"{tier_counts(have)}\n\n" + "\n".join(got)) if got else "Поки жодного. Час заходити у войс 🎧"
     e.add_field(name="Ще попереду", value="\n".join(locked)[:1024] or "Зібрано все! 🤯", inline=False)
     await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none(), **site(f"/u/{user.id}", "🏅 Усі досягнення на сайті"))
@@ -2806,7 +2825,7 @@ async def records_cmd(inter: discord.Interaction):
     if times:
         uid, t = max(times.items(), key=lambda kv: kv[1])
         lines.append(f"⏱️ Найбільше часу у войсі загалом — <@{uid}>\n**{fmt_dur(t)}**")
-    top_ach = db.q("SELECT user_id, COUNT(*) n FROM achievements WHERE guild_id=? GROUP BY user_id ORDER BY n DESC LIMIT 1", (gid,))
+    top_ach = db.q("SELECT user_id, COUNT(*) n FROM achievements WHERE guild_id=? AND fake=0 GROUP BY user_id ORDER BY n DESC LIMIT 1", (gid,))
     if top_ach:
         lines.append(f"🏅 Найбільше досягнень — <@{top_ach[0]['user_id']}>\n**{top_ach[0]['n']} з {len(ACHIEVEMENTS)}**")
     e.description = "\n\n".join(lines)
@@ -4876,7 +4895,7 @@ async def wrapped_cmd(inter: discord.Interaction, user: discord.Member | None = 
     slides.append(("🎭 Твій архетип", f"**{arch.name}**\n-# {arch.joke}"))
 
     got = [ach_label(ACH_BY_KEY[r["key"]]) for r in db.q(
-        "SELECT key FROM achievements WHERE guild_id=? AND user_id=? AND ts>=? ORDER BY ts", (gid, user.id, since))
+        "SELECT key FROM achievements WHERE guild_id=? AND user_id=? AND ts>=? AND fake=0 ORDER BY ts", (gid, user.id, since))
         if r["key"] in ACH_BY_KEY]
     if got:
         slides.append(("🏅 Досягнення", f"Отримано **{len(got)}**: " + " · ".join(got)))
