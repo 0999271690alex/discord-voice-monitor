@@ -72,9 +72,32 @@ def _cert_tv(x: dict) -> str:
     return next((res[cc] for cc in ("UA", "US", "GB", "DE") if res.get(cc)), "")
 
 
+def _cast(x: dict, kind: str) -> list[dict]:
+    """Актори як на TMDB: ім'я (українською, якщо є переклад), роль і — для серіалу — у скількох серіях за всі сезони."""
+    out = []
+    if kind == "series":
+        for p in ((x.get("aggregate_credits") or {}).get("cast") or [])[:15]:
+            roles = [r.get("character") for r in p.get("roles") or [] if r.get("character")]
+            out.append({"name": p.get("name"), "role": " / ".join(roles[:2]), "eps": p.get("total_episode_count") or 0,
+                        "photo": IMG + "w185" + p["profile_path"] if p.get("profile_path") else None})
+    else:
+        for p in ((x.get("credits") or {}).get("cast") or [])[:15]:
+            out.append({"name": p.get("name"), "role": p.get("character") or "", "eps": 0,
+                        "photo": IMG + "w185" + p["profile_path"] if p.get("profile_path") else None})
+    return out
+
+
+def _eps(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} серія"
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return f"{n} серії"
+    return f"{n} серій"
+
+
 async def _fetch_info(c: httpx.AsyncClient, kind: str, tid: int) -> dict | None:
     path = f"/{'tv' if kind == 'series' else 'movie'}/{tid}"
-    extra = "credits,videos,recommendations,external_ids," + ("content_ratings" if kind == "series" else "release_dates")
+    extra = ("aggregate_credits" if kind == "series" else "credits") + ",videos,recommendations,external_ids," + ("content_ratings" if kind == "series" else "release_dates")
     x = await _get(c, path, language="uk-UA", append_to_response=extra, include_video_language="uk,en,null")
     if not x:
         return None
@@ -99,9 +122,7 @@ async def _fetch_info(c: httpx.AsyncClient, kind: str, tid: int) -> dict | None:
         "next": {"date": nxt.get("air_date"), "s": nxt.get("season_number"), "e": nxt.get("episode_number"),
                  "name": nxt.get("name") or ""} if nxt else None,
         "trailer": yt[0]["key"] if yt else None,
-        "cast": [{"name": p.get("name"), "role": p.get("character") or "",
-                  "photo": IMG + "w185" + p["profile_path"] if p.get("profile_path") else None}
-                 for p in ((x.get("credits") or {}).get("cast") or [])[:12]],
+        "cast": _cast(x, kind),
         "similar": [{"id": r["id"], "kind": "series" if r.get("media_type") == "tv" else "movie",
                      "title": r.get("title") or r.get("name") or "", "year": _year(r.get("release_date") or r.get("first_air_date")),
                      "poster": IMG + "w185" + r["poster_path"] if r.get("poster_path") else None,
@@ -114,7 +135,8 @@ async def info(it) -> dict | None:
     if not kino.TMDB_TOKEN or not it["tmdb_id"]:
         return None
     kind = it["kind"] or "movie"
-    return await _cached(f"{kind}:{it['tmdb_id']}", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
+    # «:2» — новий формат з серіями акторів (старий кеш не підхоплюємо)
+    return await _cached(f"{kind}:{it['tmdb_id']}:2", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
 
 
 def _generic(name: str, n: int) -> bool:
@@ -379,8 +401,14 @@ def cast(tm: dict | None) -> str:
     for p in tm["cast"]:
         ph = (f'<img src="{esc(p["photo"])}" alt="" loading="lazy" decoding="async">' if p.get("photo")
               else '<span class="k-noface" aria-hidden="true">👤</span>')
-        li.append(f'<li>{ph}<b>{esc(p["name"] or "")}</b><span class="muted small">{esc(p["role"])}</span></li>')
-    return f'<section class="card"><h2>Актори</h2><ul class="k-cast">{"".join(li)}</ul></section>'
+        eps = f'<span class="k-ceps">{_eps(p["eps"])}</span>' if p.get("eps") else ""
+        li.append(f'<li>{ph}<div><b>{esc(p["name"] or "")}</b><span>{esc(p["role"])}</span>{eps}</div></li>')
+    series = tm.get("kind") == "series"
+    url = f'https://www.themoviedb.org/{"tv" if series else "movie"}/{tm["id"]}/cast?language=uk'
+    return (f'<section class="card"><h2>Акторський склад {"серіалу" if series else "фільму"}</h2>'
+            f'<ul class="k-cast">{"".join(li)}</ul>'
+            f'<p class="k-castall"><a href="{esc(url)}" target="_blank" rel="noopener noreferrer">'
+            f'Уся знімальна група й акторський склад ↗</a></p></section>')
 
 
 def similar(tm: dict | None, ours: dict[int, int]) -> str:

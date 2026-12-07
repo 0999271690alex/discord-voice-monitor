@@ -312,10 +312,19 @@ html:has(.k-hero) { overflow-x: clip; }
 .k-eps2 img, .k-nostill { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: rgba(127, 127, 127, .2); display: block; }
 .k-eps2 b { font-size: .85rem; }
 .k-eps2 span:not(.k-nostill) { font-size: .82rem; opacity: .8; line-height: 1.25; }
-.k-cast { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 12px; }
-.k-cast li { display: flex; flex-direction: column; gap: 2px; text-align: center; font-size: .85rem; }
-.k-cast img, .k-noface { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 8px; background: rgba(127, 127, 127, .2);
+/* акторський склад — стрічка карток, як на TMDB: фото, ім'я, роль, у скількох серіях */
+.k-cast { list-style: none; margin: 0; padding: 0 0 10px; display: flex; gap: 14px; overflow-x: auto; scroll-snap-type: x proximity;
+  scrollbar-width: thin; }
+.k-cast li { flex: 0 0 140px; scroll-snap-align: start; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
+  background: rgba(127, 127, 127, .1); border: 1px solid rgba(127, 127, 127, .22); font-size: .85rem; }
+.k-cast img, .k-noface { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; background: rgba(127, 127, 127, .2);
   display: grid; place-items: center; font-size: 2rem; }
+.k-cast li div { display: flex; flex-direction: column; gap: 3px; padding: 10px 10px 12px; line-height: 1.3; }
+.k-cast b { font-size: .92rem; }
+.k-cast span { overflow-wrap: anywhere; }
+.k-ceps { opacity: .6; }
+.k-castall { margin: 10px 0 0; font-weight: 600; }
+@media (max-width: 600px) { .k-cast li { flex-basis: 118px; } }
 .k-sim { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 12px; }
 .k-sim a { display: flex; flex-direction: column; gap: 4px; text-decoration: none; color: inherit; font-size: .85rem; }
 .k-sim img { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 8px; }
