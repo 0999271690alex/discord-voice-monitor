@@ -179,6 +179,7 @@ async def switch_ui(v: str = "new", next: str = "/"):
 class Directory:
     def __init__(self):
         self.ts = 0.0
+        self.tried = 0.0
         self.lock = asyncio.Lock()
         self.members: dict[int, dict] = {}
         self.channels: dict[int, str] = {}
@@ -191,6 +192,18 @@ class Directory:
     async def refresh(self, gid: int) -> None:
         if time.time() - self.ts < CACHE_TTL:
             return
+        if self.ts:
+            # дані вже є — оновлюємо у фоні, а запит іде одразу. Раніше раз на 10 хв усі запити (і шматки відео
+            # в кінозалі) чекали кілька запитів до Discord — відео підвисало, кімната розсинхронювалась.
+            if not self.lock.locked() and time.time() - self.tried > 30:
+                self.tried = time.time()
+                task = asyncio.get_running_loop().create_task(self._fetch(gid))
+                task.add_done_callback(lambda t: t.cancelled() or not t.exception() or core.log.warning(
+                    "directory refresh: %s", t.exception()))
+            return
+        await self._fetch(gid)
+
+    async def _fetch(self, gid: int) -> None:
         async with self.lock:
             if time.time() - self.ts < CACHE_TTL:
                 return
