@@ -421,7 +421,10 @@
   var tr = document.getElementById('ktrailer');
   if (tr) tr.addEventListener('click', function () {
     var f = document.createElement('iframe');
-    f.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(tr.dataset.yt) + '?autoplay=1&rel=0';
+    // YouTube відмовляє вбудованому плеєру без Referer (помилка 153), а сайт за замовчуванням його не шле
+    // (Referrer-Policy: same-origin). Тут віддаємо лише адресу сайту, без шляху сторінки.
+    f.referrerPolicy = 'strict-origin-when-cross-origin';
+    f.src ='https://www.youtube-nocookie.com/embed/' + encodeURIComponent(tr.dataset.yt) + '?autoplay=1&rel=0';
     f.title = 'Трейлер';
     f.className = 'k-trframe';
     f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
