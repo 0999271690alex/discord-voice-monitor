@@ -421,8 +421,11 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
   .k-dock a span { font-size: 21px; }
   .k-dock a[aria-current] { opacity: 1; color: var(--k-accent, #c6ef5f); font-weight: 700; background: rgba(198, 239, 95, .1); }
   .k-dock a:active { background: rgba(127, 127, 127, .2); }
-  .k-dock-auto { transform: translateY(110%); }
-  .k-dock-auto.show { transform: none; }
+  /* кнопки вгорі каталогу — у нижньому меню; лишаємо пошук і червону «Є оновлення програми» */
+  .k-headr a { display: none; }
+  .k-headr a.k-appl { display: inline-flex; margin-left: 0; }     /* у браузері — де скачати програму */
+  .app .k-headr a.k-updl.btn { display: inline-flex; margin-left: 0; }
+  .app .k-headr a.k-updl.k-btn { display: none; }
   body:has(.k-dock) { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
 }
 @media (max-width: 700px) and (prefers-reduced-motion: reduce) { .k-dock { transition: none; } }

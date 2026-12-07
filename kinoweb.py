@@ -361,16 +361,15 @@ def tailnet_note() -> str:
 
 
 DOCK = [("/kino", "🎬", "Каталог"), ("/kino/recs", "💡", "Порадь"), ("/kino/later", "🕓", "Мій список"),
-        ("/kino/wish", "🎰", "Рулетка"), ("/kino/history", "📜", "Історія")]
+        ("/kino/wish", "🎰", "Рулетка"), ("/kino/history", "📜", "Історія"), ("/kino/manage", "➕", "Додати")]
 
 
 def dock_html(active: str) -> str:
     """Нижнє меню для телефона (на ширших екранах і телевізорі не показується — див. kino.css).
-    На каталозі виринає знизу, коли кнопки вгорі сторінки сховались під час гортання."""
+    На телефоні замість кнопок угорі каталогу (там лишається пошук)."""
     items = "".join(f'<a href="{href}"{" aria-current=page" if href == active else ""}>'
                     f'<span aria-hidden="true">{ico}</span>{name}</a>' for href, ico, name in DOCK)
-    auto = " k-dock-auto" if active == "/kino" else ""
-    return f'<nav class="k-dock{auto}" aria-label="Меню кінозалу">{items}</nav>'
+    return f'<nav class="k-dock" aria-label="Меню кінозалу">{items}</nav>'
 
 
 def kpage(title: str, body: str, user: dict | None, status: int = 200, player: bool = False,
@@ -1437,7 +1436,7 @@ async def kino_manage(request: Request, q: str = ""):
                     f'aria-label="Видалити {esc(it["title"])}">🗑️</button></form></div></li>')
     parts.append(f'<section class="card"><h2>Усе в кінозалі</h2>{disk}'
                  f'<ul class="k-items" id="kitems">{"".join(rows) or "<li class=muted>Поки порожньо.</li>"}</ul></section>')
-    return kpage("Керування кінозалом", "".join(parts), user)   # стан оновлює kino.js кожні 5 с
+    return kpage("Керування кінозалом", "".join(parts), user, dock="/kino/manage")   # стан оновлює kino.js кожні 5 с
 
 
 ACTIVE_UA = ("meta", "downloading", "processing")
