@@ -1645,12 +1645,14 @@ def records_html(gid: int) -> str:
         sub = (f'{esc(dirs.name(r["user_id"])) + " · " if r and r["user_id"] else ""}{when(r["ts"], "%d.%m.%Y")}'
                if r else "ще не встановлено")
         cards += kpi(title, val, sub)
-    ach = core.db.q("SELECT user_id, COUNT(*) n, GROUP_CONCAT(key) ks FROM achievements WHERE guild_id=? AND fake=0"
+    ach = core.db.q("SELECT user_id, COUNT(*) n, GROUP_CONCAT(key) ks, SUM(fake) fk FROM achievements WHERE guild_id=?"
                     " GROUP BY user_id ORDER BY n DESC", (gid,))
     total_a = len(core.ACHIEVEMENTS)
     ar = [f'<tr><td class="rank">{medal(i)}</td><td>{who(r["user_id"])}'
           f'<br><span class="muted small">{esc(core.tier_counts(r["ks"].split(",")))}</span></td><td>{bar(r["n"], total_a)}</td>'
-          f'<td class="num">{r["n"]} з {total_a}</td></tr>' for i, r in enumerate(ach)]
+          f'<td class="num">{r["n"]} з {total_a}'
+          f'{"<br><span class=muted small>🎭 " + str(r["fk"]) + " фальшивих</span>" if r["fk"] else ""}</td></tr>'
+          for i, r in enumerate(ach)]
     cnt = {r["key"]: r["n"] for r in core.db.q("SELECT key, COUNT(*) n FROM achievements WHERE guild_id=? AND fake=0 GROUP BY key", (gid,))}
     rl = [f'<tr><th scope="row">{esc(core.ach_label(a) if not a.secret or cnt.get(a.key) else core.TIERS[a.tier][0] + " ???")}</th><td class="muted small">{esc("???" if a.secret and not cnt.get(a.key) else a.desc)}'
           f'</td><td class="num">{cnt.get(a.key, 0)}</td></tr>'

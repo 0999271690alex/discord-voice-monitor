@@ -2825,9 +2825,10 @@ async def records_cmd(inter: discord.Interaction):
     if times:
         uid, t = max(times.items(), key=lambda kv: kv[1])
         lines.append(f"⏱️ Найбільше часу у войсі загалом — <@{uid}>\n**{fmt_dur(t)}**")
-    top_ach = db.q("SELECT user_id, COUNT(*) n FROM achievements WHERE guild_id=? AND fake=0 GROUP BY user_id ORDER BY n DESC LIMIT 1", (gid,))
+    top_ach = db.q("SELECT user_id, COUNT(*) n, SUM(fake) fk FROM achievements WHERE guild_id=? GROUP BY user_id ORDER BY n DESC LIMIT 1", (gid,))
     if top_ach:
-        lines.append(f"🏅 Найбільше досягнень — <@{top_ach[0]['user_id']}>\n**{top_ach[0]['n']} з {len(ACHIEVEMENTS)}**")
+        lines.append(f"🏅 Найбільше досягнень — <@{top_ach[0]['user_id']}>\n**{top_ach[0]['n']} з {len(ACHIEVEMENTS)}**"
+                     + (f" · 🎭 {top_ach[0]['fk']} фальшивих" if top_ach[0]["fk"] else ""))
     e.description = "\n\n".join(lines)
     await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none(), **site("/records", "🏆 Рекорди на сайті"))
 
