@@ -9,7 +9,7 @@ DIR=/opt/voice-monitor
 cd "$DIR"
 G() { sudo -u voicemon git "$@"; }
 PY="$DIR/venv/bin/python"
-WEB_ONLY='^(web|kinoweb|kinofun|bdayweb|gamelinks|adminbot)\.py$|^static/|^tests/|^deploy/|^tvapp/|\.md$|^kino_worker\.py$'
+WEB_ONLY='^(web|kinoweb|kinofun|kinoguide|bdayweb|gamelinks|adminbot)\.py$|^static/|^tests/|^deploy/|^tvapp/|\.md$|^kino_worker\.py$'
 
 say() { echo "▸ $*"; }
 die() { echo "✗ $*"; exit 1; }

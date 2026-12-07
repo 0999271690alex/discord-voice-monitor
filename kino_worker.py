@@ -76,13 +76,25 @@ def probe(path: str) -> dict:
         title = tags.get("title") or ""
         if s.get("codec_type") == "audio":
             audio.append({"index": s["index"], "codec": s.get("codec_name"), "lang": lang, "title": title,
-                          "channels": s.get("channels"), "default": bool((s.get("disposition") or {}).get("default"))})
+                          "channels": s.get("channels"), "default": bool((s.get("disposition") or {}).get("default")),
+                          "profile": s.get("profile") or "", "br": int(s.get("bit_rate") or 0)})
         elif s.get("codec_type") == "subtitle":
             subs.append({"index": s["index"], "codec": s.get("codec_name"), "lang": lang, "title": title,
                          "text": s.get("codec_name") in TEXT_SUBS})
     hdr = (v.get("color_transfer") in ("smpte2084", "arib-std-b67"))
+    fmt = d.get("format") or {}
+    try:
+        a_, b_ = (v.get("avg_frame_rate") or v.get("r_frame_rate") or "0/1").split("/")
+        fps = round(int(a_) / int(b_), 3) if int(b_) else 0
+    except ValueError:
+        fps = 0
+    bits = int(v.get("bits_per_raw_sample") or 0) or (10 if "10" in (v.get("pix_fmt") or "") else 8)
+    dv = any((x.get("side_data_type") or "").startswith("DOVI") for x in v.get("side_data_list") or [])
     return {"width": v.get("width") or 0, "height": v.get("height") or 0, "vcodec": v.get("codec_name"),
-            "hdr": hdr, "duration": float(d.get("format", {}).get("duration") or 0), "audio": audio, "subs": subs}
+            "hdr": hdr, "duration": float(fmt.get("duration") or 0), "audio": audio, "subs": subs,
+            "fps": fps, "bits": bits, "dv": dv, "hlg": v.get("color_transfer") == "arib-std-b67",
+            "vprofile": v.get("profile") or "", "vbr": int(v.get("bit_rate") or 0),
+            "br": int(fmt.get("bit_rate") or 0), "size": int(fmt.get("size") or 0)}
 
 
 def label(t: dict, n: int) -> str:

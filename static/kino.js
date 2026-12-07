@@ -481,6 +481,44 @@
     } catch (e) {}
   }
 
+  // ⧉ Поверх інших програм (картинка в картинці): Chrome/Edge — requestPictureInPicture, Safari — webkit
+  var pipBtn = document.getElementById('kpip');
+  var pipStd = !!(document.pictureInPictureEnabled && v.requestPictureInPicture);
+  var pipWk = typeof v.webkitSetPresentationMode === 'function' &&
+    (!v.webkitSupportsPresentationMode || v.webkitSupportsPresentationMode('picture-in-picture'));
+  function pipOn() { return pipStd ? document.pictureInPictureElement === v : v.webkitPresentationMode === 'picture-in-picture'; }
+  function pipGo(on) {
+    try {
+      if (pipStd) return on ? v.requestPictureInPicture() : document.exitPictureInPicture();
+      if (pipWk) v.webkitSetPresentationMode(on ? 'picture-in-picture' : 'inline');
+    } catch (e) {}
+  }
+  if (pipBtn && (pipStd || pipWk)) {
+    pipBtn.hidden = false;
+    v.setAttribute('autopictureinpicture', '');          // Safari/Chrome: самі у віконце, коли йдеш на головний екран
+    pipBtn.addEventListener('click', function () {
+      try { localStorage.setItem('kpip', '1'); } catch (e) {}
+      var p = pipGo(!pipOn());
+      if (p && p.catch) p.catch(function () { toast('Браузер не дав відкрити віконце'); });
+    });
+    document.addEventListener('visibilitychange', function () {
+      var want = false;
+      try { want = localStorage.getItem('kpip') === '1'; } catch (e) {}
+      if (document.hidden && want && !v.paused && !pipOn()) {
+        var p = pipGo(true);
+        if (p && p.catch) p.catch(function () {});
+      }
+    });
+  }
+  if ('mediaSession' in navigator) {                    // віконце, шторка й екран блокування: назва і ±10 с
+    try {
+      var ttl = (document.querySelector('.k-hero h1, .k-h1') || {}).textContent || document.title;
+      if (window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: ttl.trim(), artist: 'Кінозал' });
+      navigator.mediaSession.setActionHandler('seekbackward', function () { v.currentTime = Math.max(0, v.currentTime - 10); });
+      navigator.mediaSession.setActionHandler('seekforward', function () { v.currentTime = v.currentTime + 10; });
+    } catch (e) {}
+  }
+
   // наступна серія
   v.addEventListener('ended', function () {
     if (rateEl) { rateEl.classList.add('k-pulse'); rateEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
@@ -682,3 +720,13 @@
   setRoom(room);
 })();
 
+// 📖 Довідник якості: відкрити розділ, на який вело посилання (#hdr…)
+(function () {
+  if (!document.querySelector('.kg-sec')) return;
+  function open_() {
+    var d = location.hash && document.getElementById(location.hash.slice(1));
+    if (d && d.tagName === 'DETAILS') { d.open = true; d.scrollIntoView(); }
+  }
+  open_();
+  addEventListener('hashchange', open_);
+})();

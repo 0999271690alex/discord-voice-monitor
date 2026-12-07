@@ -238,7 +238,9 @@ ACTIVE = ("meta", "choosing", "downloading", "processing")
 
 
 def torrent_shared(db, h: str | None, iid: int) -> bool:
-    """Цей самий торент зараз потрібен іншому запису (докачування серій з тієї ж роздачі)?"""
+    """Цей самий торент зараз потрібен іншому запису (докачування серій з тієї ж роздачі) або роздавачу?"""
+    if h and db.meta(f"seedhold:{h}") == "1":
+        return True
     return bool(h and db.q(f"SELECT 1 FROM kino_items WHERE hash=? AND id!=? AND (state IN {ACTIVE} OR seeding=1)",
                            (h, iid)))
 
@@ -446,7 +448,8 @@ async def start(db, iid: int, chosen: list[int], announce: bool = True, auto: bo
         raise kino.KinoError(f"вибрано {kino.gb(size)} — максимум {lim:g} ГБ за раз, вибери менше серій")
     db.x("UPDATE kino_items SET size=0 WHERE id=?", (iid,))
     await make_room(db, it["guild_id"], size)
-    await qbit().set_prio(it["hash"], skip, 0)
+    if db.meta(f"seedhold:{it['hash']}") != "1":     # роздача роздавача — роздає всі файли далі
+        await qbit().set_prio(it["hash"], skip, 0)
     await qbit().resume(it["hash"])
     order = []
     for v in vids:
@@ -519,14 +522,10 @@ async def autoseed(db, gid: int) -> list[str]:
         quiet = done and now_ - (t.get("completion_on") or now_) > 2 * DAY and (t.get("num_incomplete") or 0) < 2
         stuck = not done and age > 2 * DAY
         if age > SEED_DAYS * DAY or quiet or stuck:
-            await q.delete(t["hash"], files=True)
-            for ext in (".img", ".type"):
-                try:
-                    os.remove(os.path.join(SEED_POSTERS, f"{seed_tid(t)}{ext}"))
-                except OSError:
-                    pass
+            kept = await _unseed(db, t)
             why = "10 днів минуло" if age > SEED_DAYS * DAY else "більше ніхто не качає" if quiet else "не докачалось"
-            log.append(f"🌱 прибрав {t.get('name', '?')[:60]} ({why}, роздали {kino.gb(t.get('uploaded') or 0)})")
+            log.append(f"🌱 прибрав {t.get('name', '?')[:60]} ({why}, роздали {kino.gb(t.get('uploaded') or 0)})"
+                       + (" — у кінозалі лишається" if kept else ""))
         else:
             keep.append(t)
     if len(keep) >= SEED_COUNT:
@@ -559,6 +558,39 @@ async def autoseed(db, gid: int) -> list[str]:
             room -= r.size
             log.append(f"🌱 роздаю {r.title[:70]} — {kino.gb(r.size)}, сідів {r.seeders}, лічерів {r.peers - r.seeders}")
     return log
+
+
+def adopted_iid(db, h: str) -> int | None:
+    """Запис кінозалу, перенесений з цієї роздачі (живий)."""
+    r = db.q("SELECT id FROM kino_items WHERE hash=? AND state NOT IN ('removed','error') ORDER BY id DESC LIMIT 1", (h,))
+    return r[0]["id"] if r else None
+
+
+async def _unseed(db, t: dict) -> bool:
+    """Зняти з роздавача. Якщо його забрали в кінозал — лише прибрати теги (файли потрібні кінозалу). → лишився в кінозалі?"""
+    q = qbit()
+    h = t["hash"]
+    tid = seed_tid(t)
+    db.x("DELETE FROM meta WHERE key=?", (f"seedhold:{h}",))
+    kept = bool(adopted_iid(db, h))
+    if kept:
+        await q.call("POST", "/torrents/removeTags", data={"hashes": h, "tags": SEED_TAG + (f",tl{tid}" if tid else "")})
+    else:
+        await q.delete(h, files=True)
+    for ext in (".img", ".type"):
+        try:
+            os.remove(os.path.join(SEED_POSTERS, f"{tid}{ext}"))
+        except OSError:
+            pass
+    return kept
+
+
+async def drop_seed(db, h: str) -> bool:
+    """Прибрати з роздачі вручну (кнопка на сторінці роздачі). Кінозал не чіпає."""
+    t = next((x for x in await qbit().all() if x.get("hash") == h and SEED_TAG in (x.get("tags") or "").split(", ")), None)
+    if not t:
+        raise kino.KinoError("цієї роздачі вже немає")
+    return await _unseed(db, t)
 
 
 def allow_4k(db, iid: int) -> bool:
@@ -647,7 +679,8 @@ async def seed_list(db) -> list[dict]:
                     "size": t.get("size") or 0, "progress": t.get("progress") or 0, "tid": tid,
                     "seeds": t.get("num_complete") or 0, "leech": t.get("num_incomplete") or 0,
                     "uploaded": t.get("uploaded") or 0, "added": t.get("added_on") or 0,
-                    "upspeed": t.get("upspeed") or 0, "meta": await seed_meta(db, tid, name)})
+                    "upspeed": t.get("upspeed") or 0, "meta": await seed_meta(db, tid, name),
+                    "iid": adopted_iid(db, t["hash"]), "save_path": t.get("save_path") or ""})
     out.sort(key=lambda x: -x["added"])
     return out
 
@@ -659,8 +692,8 @@ async def adopt_seed(db, gid: int, uid: int, h: str) -> int:
     t = next((x for x in await q.all() if x.get("hash") == h and SEED_TAG in (x.get("tags") or "").split(", ")), None)
     if not t:
         raise kino.KinoError("цієї роздачі вже немає — бот міг її прибрати")
-    if db.q("SELECT 1 FROM kino_items WHERE hash=? AND state NOT IN ('removed','error')", (h,)):
-        raise kino.KinoError("це вже є в кінозалі")
+    if adopted_iid(db, h):
+        raise kino.KinoError("це вже перенесено в кінозал")
     tid = seed_tid(t)
     release = (tid and db.meta(f"autoseed:{tid}")) or t.get("name") or "роздача"
     p = kino.parse_release(release)
@@ -681,7 +714,7 @@ async def adopt_seed(db, gid: int, uid: int, h: str) -> int:
                 f"https://toloka.to/t{tid}" if tid else None))
     if p["too_big_res"]:
         db.set_meta(f"allow4k:{iid}", "1")
-    tags = SEED_TAG + (f",tl{tid}" if tid else "")
-    await q.call("POST", "/torrents/removeTags", data={"hashes": h, "tags": tags})
+    # роздача лишається роздачею (своя сторінка, свій строк) — торент просто має ще й тег запису
+    db.set_meta(f"seedhold:{h}", "1")
     await q.call("POST", "/torrents/addTags", data={"hashes": h, "tags": f"k{iid}"})
     return iid

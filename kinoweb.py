@@ -257,6 +257,172 @@ def quality(f: dict) -> str:
     return "2K" if h > 1200 or w > 2000 else "1080p" if h > 800 or w > 1600 else "720p" if h > 560 or w > 1100 else f"{h}p" if h else "?"
 
 
+# ─── Детально про якість (сторінка фільму/серії і сторінка роздачі) ─────────
+
+RE_SRC = [(r"remux", "Remux — диск без перестискання, найкраща якість"),
+          (r"blu-?ray|bdrip|bd-?rip|\bbd\b|hdrip", "BDRip — перестиснуто з Blu-ray"),
+          (r"web-?dl", "WEB-DL — зі стрімінгу без перестискання"),
+          (r"web-?rip|\bweb\b", "WEBRip — записано зі стрімінгу"),
+          (r"hdtv", "HDTV — запис з телебачення"),
+          (r"dvd", "DVDRip — з DVD (стара якість)"),
+          (r"\bcam\b|\bts\b|telesync|camrip", "CAM/TS — знято камерою в кінотеатрі, погано")]
+ACODEC = {"aac": "AAC", "mp3": "MP3", "ac3": "Dolby Digital (AC3)", "eac3": "Dolby Digital Plus (E-AC3)",
+          "dts": "DTS", "truehd": "Dolby TrueHD", "flac": "FLAC", "opus": "Opus", "vorbis": "Vorbis", "mp2": "MP2"}
+VCODEC = {"h264": "H.264 (AVC)", "hevc": "H.265 (HEVC)", "av1": "AV1", "mpeg4": "MPEG-4 / XviD",
+          "mpeg2video": "MPEG-2", "vc1": "VC-1", "vp9": "VP9"}
+
+
+def _ch(n) -> str:
+    return {1: "моно", 2: "стерео 2.0", 6: "5.1", 7: "6.1", 8: "7.1"}.get(n or 0, f"{n} кан." if n else "")
+
+
+def _acodec(a: dict) -> str:
+    c = ACODEC.get(a.get("codec") or "", (a.get("codec") or "?").upper())
+    prof = a.get("profile") or ""
+    if a.get("codec") == "dts" and "MA" in prof:
+        c = "DTS-HD Master Audio"
+    elif a.get("codec") == "dts" and "HRA" in prof:
+        c = "DTS-HD HR"
+    if re.search(r"atmos|joc", prof + " " + (a.get("title") or ""), re.I):
+        c += " · Atmos"
+    return c
+
+
+def quality_card(info: dict, release: str = "", size: int = 0, dur: float = 0, note: str = "", approx: bool = False) -> str:
+    """Блок «🎞 Якість»: що за картинка й звук, наскільки добре і де це піде."""
+    w, h = info.get("width") or 0, info.get("height") or 0
+    p = kino.parse_release(release or "")
+    vc = info.get("vcodec") or ("hevc" if p["hevc"] else "h264" if release and p["avc"] else "")
+    if not h and p["res"]:
+        h = p["res"]
+    res_name = ("4K" if h > 1600 or w > 3000 else quality({"width": w, "height": h})) if (w or h) else "?"
+    size = info.get("size") or size
+    dur = info.get("duration") or dur
+    br = info.get("vbr") or info.get("br") or (size * 8 / dur if size and dur else 0)
+    rows = []
+    pic = [f"{w}×{h}" if w and h else "", res_name if res_name != "?" else ""]
+    rows.append(("🖼 Картинка", " · ".join(x for x in pic if x) or "невідомо"))
+    vbits = [VCODEC.get(vc, (vc or "").upper())] if vc else []
+    if info.get("bits") == 10:
+        vbits.append("10 біт")
+    if info.get("fps"):
+        vbits.append(f'{info["fps"]:.3f}'.rstrip("0").rstrip(".").replace(".", ",") + " кадр/с")
+    if vbits:
+        rows.append(("🎥 Кодек", " · ".join(vbits)))
+    hdr = []
+    if info.get("dv") or re.search(r"\bdv\b|dolby ?vision", release, re.I):
+        hdr.append("Dolby Vision")
+    if info.get("hlg"):
+        hdr.append("HLG")
+    elif info.get("hdr") or (not info and p["hdr"]):
+        hdr.append("HDR10")
+    rows.append(("🌈 Динамічний діапазон", " + ".join(hdr) if hdr else "SDR — звичайний"))
+    grade = 0
+    if br:
+        k = {"hevc": 0.6, "av1": 0.5}.get(vc, 1.0) * (2.5 if res_name == "4K" else 1.6 if res_name == "2K" else
+                                                    1 if res_name == "1080p" else 0.5 if res_name == "720p" else 0.3)
+        mb = br / 1e6
+        grade = 3 if mb >= 8 * k else 2 if mb >= 4 * k else 1
+        rate = {3: "висока", 2: "нормальна", 1: "низька — можуть бути квадратики в темних сценах"}[grade]
+        rows.append(("📶 Бітрейт", f'{"≈ " if approx or not info.get("vbr") else ""}{mb:.1f} Мбіт/с'.replace(".", ",")
+                     + f" — {rate} для {res_name}"))
+    src = next((d for r, d in RE_SRC if re.search(r, release or "", re.I)), "")
+    if src:
+        rows.append(("📀 Джерело", src))
+    aud = info.get("audio") or []
+    if aud:
+        lis = []
+        for i, a in enumerate(aud):
+            name = a.get("label") or a.get("title") or a.get("lang") or f"Доріжка {i + 1}"
+            lang = {"ukr": "🇺🇦 ", "uk": "🇺🇦 ", "eng": "🇬🇧 ", "en": "🇬🇧 "}.get(a.get("lang") or "", "")
+            tech = " · ".join(x for x in (_acodec(a) if a.get("codec") else "", _ch(a.get("channels"))) if x)
+            ok = "" if not a.get("codec") else (" ✓ браузер грає" if a["codec"] in ("aac", "mp3")
+                                                else " — у кінозал не піде (браузер не грає, є українська AAC)" if a.get("conv") == "skip"
+                                                else " — для браузера перестискається" if a.get("conv") else "")
+            lis.append(f'<li>{lang}{esc(name)}{f" <span class=muted>— {esc(tech)}{ok}</span>" if tech else ""}</li>')
+        rows.append(("🔊 Звук", f'<ul class="k-ql">{"".join(lis)}</ul>'))
+    subs = info.get("subs") or []
+    if subs:
+        rows.append(("💬 Субтитри", esc(", ".join(dict.fromkeys(
+            (x.get("label") or x.get("title") or x.get("lang") or "?") for x in subs)))))
+    tail = []
+    if size:
+        tail.append(("≈ " if approx else "") + kino.gb(size))
+    if dur:
+        tail.append(fmt_time(dur))
+    if tail:
+        rows.append(("📦 Файл", " · ".join(tail)))
+    where = []
+    if res_name == "4K":
+        where.append("⚠️ 4K: у браузері й на слабкому ТВ гальмує — краще VLC або 4K-телевізор.")
+    if vc == "hevc":
+        where.append("H.265 грають програма кінозалу на ТВ, Safari, Chrome/Edge на ПК з відеокартою; "
+                     "якщо чорний екран — кнопка VLC.")
+    elif vc in ("h264", ""):
+        where.append("H.264 грає скрізь: браузер, телефон, телевізор.")
+    elif vc:
+        where.append("Цей кодек браузер не грає — кінозал перестискає картинку в H.264 (довше готується).")
+    if hdr and "Dolby Vision" in hdr and len(hdr) == 1:
+        where.append("Лише Dolby Vision: правильні кольори тільки на ТВ з DV, на інших екранах можуть бути зелено-фіолетові.")
+    elif hdr:
+        where.append("HDR: на звичайному (не HDR) екрані кольори трохи бляклі.")
+    stars = {3: "★★★ відмінна", 2: "★★☆ добра", 1: "★☆☆ так собі"}.get(
+        max(1, grade - (1 if res_name in ("?", "480p", "576p") or h and h < 700 else 0)) if grade else 0, "")
+    head = (f'<h2>🎞 Якість{f" <span class=k-qstar>{stars}</span>" if stars else ""}'
+            '<a class="k-qhelp small" href="/kino/quality">що це означає?</a></h2>')
+    body = "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in rows)
+    return (f'<section class="card k-qual">{head}<dl>{body}</dl>'
+            + "".join(f'<p class="muted small">{esc(x)}</p>' for x in where)
+            + (f'<p class="muted small">{note}</p>' if note else "") + "</section>")
+
+
+async def probe_cached(key: str, rel: str | None, keep_fail: bool) -> dict:
+    """ffprobe оригіналу через воркер (раз; кеш у meta). Не встиг — порожньо, спробуємо наступного разу."""
+    raw = core.db.meta(key)
+    if raw is not None:
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return {}
+    if not rel:
+        return {}
+    try:
+        async with httpx.AsyncClient() as c:
+            d = await asyncio.wait_for(kino.worker("POST", "/probe", c, json={"file": rel}), 4)
+    except kino.KinoError:
+        if keep_fail:
+            core.db.set_meta(key, "{}")
+        return {}
+    except (httpx.HTTPError, asyncio.TimeoutError, ValueError):
+        return {}
+    core.db.set_meta(key, json.dumps(d, ensure_ascii=False))
+    return d
+
+
+async def item_quality(it, f: dict, n: int) -> str:
+    """Якість поточного фільму/серії: що відомо з підготовки + ffprobe оригіналу (якщо він ще лежить)."""
+    pr = await probe_cached(f"probe:{it['id']}:{n}", f.get("src"), True) if f.get("src") else {}
+    info = {**{k: f.get(k) for k in ("width", "height", "vcodec", "hdr", "duration")}, **{k: v for k, v in pr.items() if v}}
+    if pr.get("audio"):
+        aud = []
+        for i, a in enumerate(pr["audio"][:6]):
+            lab = next((x["label"] for x in f.get("audio") or [] if x.get("lang") == a.get("lang")), None)
+            aud.append({**a, "label": (a.get("title") and lab and lab) or lab or a.get("title") or a.get("lang"),
+                        "skip": any(x.get("label") and x.get("codec") == a.get("codec") and x.get("lang") == a.get("lang")
+                                    for x in f.get("skipped_audio") or [])})
+        info["audio"] = [{**a, "conv": a.get("codec") not in ("aac", "mp3")} for a in aud if not a["skip"]]
+    else:
+        info["audio"] = [{"label": a.get("label"), "lang": a.get("lang")} for a in f.get("audio") or []]
+    info["subs"] = f.get("subs") or info.get("subs") or []
+    files = meta_of(it).get("files") or [f]
+    size = info.get("size") or ((it["size"] or 0) // max(1, len(files)))
+    sk = ", ".join(f'{x["label"]} ({(x.get("codec") or "?").upper()})' for x in f.get("skipped_audio") or [])
+    note = (f"🔇 Не додано: {esc(sk)} — щоб грало в браузері, цей звук довелось би перестискати." if sk else "")
+    if not pr:
+        note += (" " if note else "") + "Детальніше (бітрейт, біти, формат звуку) — коли оригінал ще роздається."
+    return quality_card(info, it["release"] or "", size, f.get("duration") or 0, note, approx=not pr.get("size"))
+
+
 def fmt_time(sec: float) -> str:
     sec = int(sec or 0)
     h, m = divmod(sec // 60, 60)
@@ -404,6 +570,8 @@ async def seed_shelf(request: Request) -> str:
         if kino_engine.is_4k(x["name"]):
             tags.append('<span class="k-q k-q4k" title="4K: у браузері може гальмувати">⚠️ 4K</span>')
         tags.append(f'<span class="k-q">{"🌱 роздаємо" if pct >= 100 else f"⬇ {pct}%"}</span>')
+        if x.get("iid"):
+            tags.append('<span class="k-q hd">✅ у кінозалі</span>')
         cards.append(f'<div class="k-cell"><a class="k-film" href="/kino/seed/{esc(x["hash"])}">'
                      f'<span class="k-pwrap">{poster_html(it)}</span>'
                      f'<span class="k-name">{esc(name)}</span><span class="k-tags">{"".join(tags)}</span></a></div>')
@@ -518,6 +686,22 @@ async def kino_seed_page(request: Request, h: str):
               'Найкраще — VLC на компі або телевізор з 4K.</p>') if p["too_big_res"] else ""
     state = ("✅ Скачано повністю — роздаємо" if pct >= 100 else f"⬇ Качається: {pct}%")
     up = f' · зараз віддаємо {speed(x["upspeed"])}' if x["upspeed"] else ""
+    if x.get("iid"):
+        take = (f'<p class="k-moved">✅ <b>Уже перенесено в кінозал</b> — вдруге забрати не можна.</p>'
+                f'<a class="k-btn k-big" href="/kino/{x["iid"]}">▶ Дивитись у кінозалі</a>'
+                f'<p class="muted small">Це дві окремі речі: роздача живе тут до ~{gone} (або поки її качають), а фільм у '
+                'кінозалі лишається, поки його не видалять. Видалиш одне — друге не зачепить.</p>')
+    else:
+        take = (f'<form method="post" action="/kino/seed/{esc(h)}"><input type="hidden" name="csrf" value="{tok}">'
+                '<button class="k-btn k-big" type="submit">🎬 Хочу глянути — в кінозал</button></form>'
+                '<p class="muted small">Уже скачане — кінозал лише підготує його до перегляду (кілька хвилин), і воно '
+                f'лишиться назавжди. Не забереш — роздавач прибере саме приблизно {gone}.</p>')
+    if not kino_limited(user["id"]):
+        take += (f'<form method="post" action="/kino/seed/{esc(h)}/drop" class="k-del k-seeddrop" data-confirm="'
+                 + ("Прибрати з роздачі? У кінозалі фільм лишиться." if x.get("iid") else "Прибрати з роздачі? Файли зітруться.")
+                 + '">'
+                 f'<input type="hidden" name="csrf" value="{tok}">'
+                 f'<button type="submit" class="k-x">🗑️ Прибрати з роздачі{" (кінозал лишиться)" if x.get("iid") else ""}</button></form>')
     side = f"""<aside class="k-side">
 <section class="card k-seedcard"><h2>🌱 Це на роздачі</h2>
 {"" if hero else poster_html(it, "side") + f'<h1 class="k-h1">{esc(name)}</h1>'}
@@ -526,10 +710,7 @@ async def kino_seed_page(request: Request, h: str):
 {f'<p class="small">🎙 Озвучки: {esc(", ".join(voices[:6]))}</p>' if voices else ""}
 <p class="small k-rel">📦 {esc(x["name"])}</p>
 {warn4k}
-<form method="post" action="/kino/seed/{esc(h)}"><input type="hidden" name="csrf" value="{tok}">
-<button class="k-btn k-big" type="submit">🎬 Хочу глянути — в кінозал</button></form>
-<p class="muted small">Уже скачане — кінозал лише підготує його до перегляду (кілька хвилин), і воно лишиться назавжди.
-Не забереш — роздавач прибере саме приблизно {gone}.</p>
+{take}
 {f'<p class="small"><a href="https://toloka.to/t{x["tid"]}" target="_blank" rel="noopener">Сторінка роздачі на Толоці ↗</a></p>' if x["tid"] else ""}
 </section>
 <section class="card">{seed_why()}</section>
@@ -543,9 +724,57 @@ async def kino_seed_page(request: Request, h: str):
                  'тож опис узято зі сторінки роздачі на Толоці.</p></section>')
     if not extra:
         extra = '<section class="card"><p class="muted">Про цей реліз TMDB нічого не знає — глянь опис на Толоці.</p></section>'
+    qual = await seed_quality(x)
     body = (f'{hero}{take_flash(request)}<p><a class="k-btn" href="/kino">← до кінозалу</a></p>'
-            f'<div class="k-watch"><div class="k-main">{extra}</div>{side}</div>')
+            f'<div class="k-watch"><div class="k-main">{qual}{extra}</div>{side}</div>')
     return kpage(name, body, user)
+
+
+async def seed_quality(x: dict) -> str:
+    """Якість роздачі: ffprobe найбільшого відео, коли воно вже скачане; до того — з назви релізу."""
+    pr = {}
+    key = f"seedprobe:{x['hash']}"
+    if core.db.meta(key) is not None or x["progress"] >= 1:
+        rel = None
+        if core.db.meta(key) is None:
+            try:
+                files = await asyncio.wait_for(kino_engine.qbit().files(x["hash"]), 4)
+                vids = [v for v in files if kino.is_video(v["name"]) and (v.get("progress") or 0) >= 1]
+                if vids and x.get("save_path"):
+                    big = max(vids, key=lambda v: v["size"])
+                    rel = os.path.relpath(os.path.join(x["save_path"], big["name"]).replace("\\", "/"),
+                                          "/srv/kino/downloads").replace("\\", "/")
+            except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError):
+                rel = None
+        pr = await probe_cached(key, rel, False)
+    ok_ukr = any(a.get("lang") in ("ukr", "uk") and a.get("codec") in ("aac", "mp3") for a in pr.get("audio") or [])
+    for a in pr.get("audio") or []:
+        a["conv"] = ("skip" if ok_ukr else True) if a.get("codec") not in ("aac", "mp3") else False
+    note = "" if pr else "Поки качається — це лише з назви релізу; коли скачається, тут будуть точні дані з файлу."
+    return quality_card(pr, x["name"], x["size"], 0, note, approx=not pr)
+
+
+@app.post("/kino/seed/{h}/drop")
+async def kino_seed_drop(request: Request, h: str):
+    """Прибрати з роздачі вручну. Якщо воно вже в кінозалі — там лишається."""
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    form = await post_form(request)
+    if form is None or not re.fullmatch(r"[0-9a-f]{40}", h):
+        return RedirectResponse("/kino", status_code=303)
+    if kino_limited(user["id"]):
+        flash(request, NO_DELETE)
+        return RedirectResponse(f"/kino/seed/{h}", status_code=303)
+    try:
+        kept = await kino_engine.drop_seed(core.db, h)
+    except (kino.KinoError, httpx.HTTPError) as e:
+        flash(request, f"❌ {e}")
+        return RedirectResponse("/kino", status_code=303)
+    _seed_cache["ts"] = 0.0
+    core.log.info("kino: %s dropped autoseed %s via site", user["id"], h)
+    flash(request, "🌱 Прибрано з роздачі" + (" — у кінозалі фільм лишився." if kept else "."))
+    return RedirectResponse("/kino", status_code=303)
 
 
 def seed_why(open_: bool = False) -> str:
@@ -771,6 +1000,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
  <span class="k-sp"></span>
  <label class="k-sel">🔊 <select id="kaudio" aria-label="Озвучка">{audio_opts}</select></label>
  <label class="k-sel">💬 <select id="ksubs" aria-label="Субтитри">{sub_opts}</select></label>
+ <button type="button" class="k-btn" id="kpip" hidden title="Віконце поверх інших програм">⧉ Поверх</button>
  <a class="k-btn" href="/kino/vlc/{iid}/{n}.m3u" download="{esc(safe_name(name))}.m3u" title="Відкрити у VLC на комп'ютері">VLC</a>
 </div>
 <details class="k-hist" id="khist" hidden><summary></summary><ol></ol>
@@ -887,8 +1117,13 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     note = "" if via_tailnet(request) else tailnet_note()
     heat = kinofun.heatmap(iid, n, f.get("duration") or 0)
     extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
+    qual = await item_quality(it, f, n)
+    hold = (it["hash"] and core.db.meta(f"seedhold:{it['hash']}") == "1")
+    if hold:
+        rate += (f'<a class="card k-nextcard" href="/kino/seed/{esc(it["hash"])}"><span class="k-nc-t">🌱 Ще й на роздачі</span>'
+                 '<span class="k-nc-s">Сторінка роздачі лишається окремо — видалення звідси роздачу не чіпає</span></a>')
     body = (f'{hero}{take_flash(request)}{note}<div class="k-watch"><div class="k-main">{player}{ep_html}'
-            f'{heat}{eps}{extra}</div>{side}</div>')
+            f'{qual}{heat}{eps}{extra}</div>{side}</div>')
     return kpage(name, body, user, player=True)
 
 
@@ -2181,4 +2416,5 @@ def del_form(it, tok: str, back: str, cls: str, label: str) -> str:
 
 
 import kinofun  # noqa: E402
+import kinoguide  # noqa: E402,F401 — довідник «Що означає якість»
 import kinotmdb  # noqa: E402 — реакції, бажане, рулетка, «хто дивиться» (маршрути реєструються при імпорті)

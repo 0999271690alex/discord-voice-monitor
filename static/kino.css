@@ -452,3 +452,49 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
 .k-seedcard .bar i { background: var(--k-accent); }
 .k-seedcard .k-rel { word-break: break-word; color: var(--k-t2); }
 .k-btn.k-big { width: 100%; justify-content: center; padding: 12px 16px; font-size: 17px; margin: 6px 0; }
+
+/* блок «🎞 Якість» */
+.k-qual h2 { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.k-qstar { font-size: .8em; font-weight: 600; color: var(--k-accent); }
+.k-qual dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 6px 0 10px; }
+.k-qual dt { color: var(--k-t2); white-space: nowrap; }
+.k-qual dd { margin: 0; }
+.k-ql { margin: 0; padding: 0; list-style: none; }
+.k-ql li { margin: 0 0 3px; }
+@media (max-width: 520px) { .k-qual dl { grid-template-columns: 1fr; gap: 2px; } .k-qual dd { margin-bottom: 6px; } }
+.k-moved { margin: 8px 0; padding: 8px 12px; border-radius: 10px; background: rgba(80, 180, 110, .14); }
+.k-seeddrop { margin-top: 10px; }
+.k-seeddrop .k-x { width: 100%; }
+.k-qhelp { margin-left: auto; font-weight: 400; font-size: .75rem; color: var(--k-t3); }
+
+/* 📖 довідник якості */
+.kg-toc { columns: 2 220px; margin: 8px 0 0; }
+.kg-toc li { margin: 3px 0; }
+.kg-sec > summary { cursor: pointer; list-style: none; }
+.kg-sec > summary::-webkit-details-marker { display: none; }
+.kg-sec > summary h2 { display: inline; }
+.kg-sec > summary::before { content: "▸ "; color: var(--k-t3); }
+.kg-sec[open] > summary::before { content: "▾ "; }
+.kg-sec > summary:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 4px; border-radius: 6px; }
+.kg-sec p, .kg-sec ul { line-height: 1.55; }
+.kg-t { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: .92em; display: block; overflow-x: auto; }
+.kg-t th, .kg-t td { padding: 6px 10px; border-bottom: 1px solid var(--k-line2); text-align: left; vertical-align: top; }
+.kg-t th { color: var(--k-t2); font-weight: 600; }
+.kg-res { position: relative; aspect-ratio: 16 / 9; max-width: 520px; margin: 12px 0; }
+.kg-res i { position: absolute; left: 0; bottom: 0; border: 2px solid var(--k-accent); border-radius: 4px;
+  font-style: normal; font-size: .75rem; padding: 2px 5px; color: var(--k-t2); background: var(--k-soft); }
+.kg-res .r4 { width: 100%; height: 100%; } .kg-res .r3 { width: 67%; height: 67%; }
+.kg-res .r2 { width: 50%; height: 50%; } .kg-res .r1 { width: 33%; height: 33%; } .kg-res .r0 { width: 19%; height: 19%; }
+.kg-name { font-family: ui-monospace, monospace; line-height: 2.1; }
+.kg-name span, .kg-legend span { padding: 2px 6px; border-radius: 6px; }
+.kg-legend { list-style: none; padding: 0; } .kg-legend li { margin: 6px 0; }
+.kg-name .c1, .kg-legend .c1 { background: rgba(150, 150, 150, .25); }
+.kg-name .c2, .kg-legend .c2 { background: rgba(90, 160, 240, .28); }
+.kg-name .c3, .kg-legend .c3 { background: rgba(240, 170, 60, .28); }
+.kg-name .c4, .kg-legend .c4 { background: rgba(170, 110, 230, .28); }
+.kg-name .c5, .kg-legend .c5 { background: rgba(240, 90, 120, .28); }
+.kg-name .c6, .kg-legend .c6 { background: rgba(80, 190, 120, .28); }
+.kg-name .c7, .kg-legend .c7 { background: rgba(60, 190, 200, .28); }
+.kg-gl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; }
+.kg-gl dt { font-weight: 700; } .kg-gl dd { margin: 0; }
+@media (min-width: 1280px) { .kg-sec { font-size: 1.05rem; } }
