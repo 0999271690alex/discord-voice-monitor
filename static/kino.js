@@ -11,6 +11,18 @@
     document.addEventListener('DOMContentLoaded', function () {
       document.querySelectorAll('a.brand').forEach(function (a) { a.href = '/kino'; });
     });
+    // шапки сайту в програмі нема — своя кнопка «назад» (на телефоні; на ТБ є кнопка на пульті)
+    if (location.pathname !== '/kino' && !window.KinoTV.isTv()) {
+      var back = document.createElement('a');
+      back.className = 'k-btn k-appback';
+      back.href = '/kino';
+      back.textContent = '← Назад';
+      back.addEventListener('click', function (e) {
+        if (history.length > 1) { e.preventDefault(); history.back(); }
+      });
+      var host = document.querySelector('main') || document.body;
+      host.insertBefore(back, host.firstChild);
+    }
   }
 
   // ── Оновлення програми (сторінка /kino/app у самій програмі, з версії 1.2) ──

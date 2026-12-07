@@ -112,6 +112,11 @@ public class MainActivity extends Activity {
             }
         });
 
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            // Android 16+: жест «назад» більше не приходить як KEYCODE_BACK — ловимо через диспетчер
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
+        }
         web.setDownloadListener((url, ua, cd, mime, len) -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -165,6 +170,12 @@ public class MainActivity extends Activity {
         web.onPause();
         CookieManager.getInstance().flush();
         super.onPause();
+    }
+
+    private void goBack() {
+        if (fullView != null) exitFull();
+        else if (web.canGoBack()) web.goBack();
+        else finish();
     }
 
     @Override

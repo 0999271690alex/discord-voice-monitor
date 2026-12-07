@@ -112,6 +112,15 @@ public class PlayerActivity extends Activity {
         player.addListener(listener);
         view.setPlayer(player);
 
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> {
+                        if (skipMode != 0 && !view.isControllerFullyVisible()) {
+                            if (skipMode == 1) introDismissed = true; else nextDismissed = true;
+                            showSkip(0);
+                        } else finish();
+                    });
+        }
         load(want >= 0 ? want : null);
         h.postDelayed(tick, 1000);
     }
