@@ -551,6 +551,14 @@ def toloka_me() -> dict:
     return {"up": up, "bonus": bonus, "down": down, "ratio": ratio}
 
 
+STARTED = time.time()
+
+
+def encoding_now() -> bool:
+    """Чи зараз іде перекодування (ffmpeg) — тоді перезапуск зіпсував би роботу."""
+    return subprocess.run(["pgrep", "-x", "ffmpeg"], stdout=subprocess.DEVNULL).returncode == 0
+
+
 class H(BaseHTTPRequestHandler):
     def reply(self, code: int, data) -> None:
         body = json.dumps(data, ensure_ascii=False).encode()
@@ -582,7 +590,8 @@ class H(BaseHTTPRequestHandler):
                 self.reply(200, {"downloads": du(DOWNLOADS), "library": du(LIBRARY),
                                  "free": shutil.disk_usage(ROOT).free})
             elif path == "/health":
-                self.reply(200, {"ok": True, "queue": work.qsize()})
+                self.reply(200, {"ok": True, "queue": work.qsize(), "encoding": encoding_now(),
+                                 "free": shutil.disk_usage(ROOT).free, "up": int(time.time() - STARTED)})
             elif path == "/meta":
                 with open(os.path.join(LIBRARY, safe_id(args.get("id", "")), "meta.json"), encoding="utf-8") as f:
                     self.reply(200, json.load(f))
@@ -622,6 +631,12 @@ class H(BaseHTTPRequestHandler):
                 shutil.rmtree(os.path.join(LIBRARY, item_id), ignore_errors=True)
                 jobs.pop(item_id, None)
                 self.reply(200, {"ok": True})
+            elif self.path == "/restart":          # бот-адмін: перезапуск (systemd піднімає знову, Restart=on-failure)
+                if encoding_now() and not d.get("force"):
+                    self.reply(409, {"error": "encoding"})
+                else:
+                    self.reply(200, {"ok": True})
+                    threading.Timer(0.5, lambda: os._exit(3)).start()
             elif self.path == "/delete_files":       # окремі серії (напр. цілий сезон): теки library/{id}/{n} + meta.json
                 item_id = safe_id(str(d.get("id")))
                 ns = {int(x) for x in d.get("ns") or []}

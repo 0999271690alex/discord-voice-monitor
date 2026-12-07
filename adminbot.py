@@ -1,0 +1,571 @@
+"""Бот-адмін: окремий малий бот для керування сервером і модерації.
+
+Що вміє:
+  • /status — що працює: бот mon, сайт, музичний бот, кіно-воркер, qBittorrent, Jackett, Tailscale, пам'ять і диск.
+  • /restart — перезапустити сервіс (з підтвердженням кнопкою); /logs — останні рядки журналу. Лише власник(и).
+  • /clear, /mute, /unmute, /slowmode — модерація (кому дозволено — вирішують права Discord).
+  • Антиспам: флуд, однакові повідомлення, масові згадки → тайм-аут і прибирання.
+  • Журнал у закритий канал #адмін: видалені/змінені повідомлення, вхід/вихід, ролі, канали, бани, тайм-аути — і хто це зробив.
+
+Запуск: systemd-сервіс voicemon-admin від окремого користувача adminbot (deploy/adminbot-setup.sh).
+Налаштування (/etc/adminbot.env): ADMIN_TOKEN — токен цього бота; ADMIN_OWNER_IDS — хто може керувати сервером
+(через кому; за замовчуванням — власник Discord-сервера); ADMIN_CHANNEL — назва каналу журналу (адмін).
+Решту (адреса воркера, qBittorrent, Jackett, сайту) бере з .env бота mon.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import logging
+import os
+import re
+import shutil
+import time
+from collections import defaultdict, deque
+
+import discord
+import httpx
+from discord import app_commands
+
+log = logging.getLogger("adminbot")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+TOKEN = os.getenv("ADMIN_TOKEN", "")
+OWNERS = {int(x) for x in re.findall(r"\d+", os.getenv("ADMIN_OWNER_IDS", ""))}
+CHANNEL_NAME = os.getenv("ADMIN_CHANNEL", "адмін")
+WORKER_URL = os.getenv("KINO_WORKER_URL", "").rstrip("/")
+WORKER_TOKEN = os.getenv("KINO_WORKER_TOKEN", "")
+QBIT_URL = os.getenv("QBIT_URL", "").rstrip("/")
+JACKETT_URL = os.getenv("JACKETT_URL", "").rstrip("/")
+WEB_URL = os.getenv("WEB_URL", "").rstrip("/")
+
+# сервіс → (назва, systemd-юніт або None для воркера на CT102)
+SERVICES = {
+    "mon": ("🤖 Бот mon", "voicemon"),
+    "web": ("🌐 Сайт", "voicemon-web"),
+    "music": ("🎵 Музичний бот", "musicbot"),
+    "worker": ("🎬 Кіно-воркер (CT102)", None),
+    "admin": ("🛡️ Бот-адмін", "voicemon-admin"),
+}
+SYSTEMCTL = "/usr/bin/systemctl"
+COLOR = 0x5865F2
+RED, GREEN, ORANGE = 0xE74C3C, 0x2ECC71, 0xE67E22
+
+# антиспам
+FLOOD_N, FLOOD_S = 6, 6            # 6 повідомлень за 6 с
+DUP_N, DUP_S = 4, 30               # 4 однакових за 30 с
+MENTIONS_MAX = 6                   # згадок людей в одному повідомленні
+SPAM_TIMEOUT = dt.timedelta(minutes=5)
+
+intents = discord.Intents.default()
+intents.members = True
+intents.message_content = True
+intents.moderation = True
+bot = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+tree = app_commands.CommandTree(bot)
+recent: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=20))
+punished: dict[tuple[int, int], float] = {}
+
+
+# ─── Допоміжне ──────────────────────────────────────────────────────────────
+
+def is_owner(user: discord.abc.User, guild: discord.Guild | None) -> bool:
+    return user.id in OWNERS or (not OWNERS and guild is not None and user.id == guild.owner_id)
+
+
+async def run(*cmd: str, timeout: float = 20) -> tuple[int, str]:
+    p = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    try:
+        out, _ = await asyncio.wait_for(p.communicate(), timeout)
+    except asyncio.TimeoutError:
+        p.kill()
+        return 124, "таймаут"
+    return p.returncode or 0, out.decode(errors="replace")
+
+
+async def unit_state(unit: str) -> tuple[str, int | None]:
+    """(active/failed/…, коли запущено — unix-час або None)."""
+    _, out = await run(SYSTEMCTL, "show", unit, "-p", "ActiveState", "-p", "ActiveEnterTimestampMonotonic")
+    kv = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    mono = int(kv.get("ActiveEnterTimestampMonotonic") or 0)
+    since = int(time.time() - (time.monotonic() - mono / 1e6)) if mono else None
+    return kv.get("ActiveState", "?"), since
+
+
+async def http_alive(c: httpx.AsyncClient, url: str, **kw) -> tuple[bool, dict | None]:
+    """Чи відповідає (будь-яка HTTP-відповідь крім 5xx) і JSON, якщо є."""
+    if not url:
+        return False, None
+    try:
+        r = await c.get(url, timeout=6, **kw)
+    except httpx.HTTPError:
+        return False, None
+    try:
+        data = r.json() if r.headers.get("content-type", "").startswith("application/json") else None
+    except ValueError:
+        data = None
+    return r.status_code < 500, data
+
+
+async def worker(c: httpx.AsyncClient, method: str, path: str, **kw) -> httpx.Response | None:
+    if not WORKER_URL:
+        return None
+    try:
+        return await c.request(method, WORKER_URL + path, timeout=8,
+                               headers={"Authorization": f"Bearer {WORKER_TOKEN}"}, **kw)
+    except httpx.HTTPError:
+        return None
+
+
+def gb(n: float) -> str:
+    return f"{n / 2**30:.1f} ГБ".replace(".", ",")
+
+
+def admin_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    return discord.utils.get(guild.text_channels, name=CHANNEL_NAME)
+
+
+async def ensure_channel(guild: discord.Guild) -> None:
+    """Закритий канал журналу: бачать лише адміни (у кого право «Адміністратор») і цей бот."""
+    if admin_channel(guild):
+        return
+    try:
+        await guild.create_text_channel(
+            CHANNEL_NAME, reason="Журнал бота-адміна",
+            topic="Журнал модерації й стан сервера (бот-адмін). Бачать лише адміни.",
+            overwrites={guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True,
+                                                              embed_links=True, attach_files=True)})
+        log.info("створив #%s у %s", CHANNEL_NAME, guild.name)
+    except discord.HTTPException as e:
+        log.warning("не вдалось створити #%s: %s", CHANNEL_NAME, e)
+
+
+async def journal(guild: discord.Guild, text: str, color: int = COLOR, *, title: str | None = None) -> None:
+    ch = admin_channel(guild)
+    if not ch:
+        return
+    e = discord.Embed(description=text[:4000], color=color, timestamp=discord.utils.utcnow())
+    if title:
+        e.title = title
+    try:
+        await ch.send(embed=e)
+    except discord.HTTPException:
+        pass
+
+
+def who(u: discord.abc.User | discord.Object | None) -> str:
+    if u is None:
+        return "хтось"
+    return f"<@{u.id}>" + (f" ({u})" if isinstance(u, (discord.User, discord.Member)) else "")
+
+
+def quote(text: str, n: int = 900) -> str:
+    text = (text or "").strip()
+    if not text:
+        return "_(без тексту)_"
+    text = text[:n] + ("…" if len(text) > n else "")
+    return "\n".join("> " + line for line in text.splitlines())
+
+
+# ─── Керування сервером (лише власник) ──────────────────────────────────────
+
+owner_only = app_commands.default_permissions(administrator=True)
+
+
+@tree.command(name="status", description="Що працює на сервері: боти, сайт, кіно, пам'ять і диск")
+@owner_only
+@app_commands.guild_only()
+async def status_cmd(inter: discord.Interaction):
+    if not is_owner(inter.user, inter.guild):
+        return await inter.response.send_message("Це лише для власника сервера.", ephemeral=True)
+    await inter.response.defer(ephemeral=True, thinking=True)
+    lines, bad = [], 0
+    for key, (name, unit) in SERVICES.items():
+        if unit:
+            st, since = await unit_state(unit)
+            ok = st == "active"
+            lines.append(f"{'🟢' if ok else '🔴'} {name} — {'працює' if ok else st}"
+                         + (f" · з <t:{since}:R>" if ok and since else ""))
+            bad += not ok
+    async with httpx.AsyncClient() as c:
+        r = await worker(c, "GET", "/health")
+        if r is not None and r.status_code == 200:
+            h = r.json()
+            extra = " · 🎞️ перекодовує" if h.get("encoding") else ""
+            extra += f" · черга {h['queue']}" if h.get("queue") else ""
+            extra += f" · вільно {gb(h['free'])}" if h.get("free") else ""
+            up = f" · з <t:{int(time.time() - h['up'])}:R>" if h.get("up") else ""
+            lines.append(f"🟢 {SERVICES['worker'][0]} — працює{up}{extra}")
+        else:
+            lines.append(f"🔴 {SERVICES['worker'][0]} — не відповідає")
+            bad += 1
+        for name, url in (("🧲 qBittorrent", QBIT_URL + "/api/v2/app/version" if QBIT_URL else ""),
+                          ("🔎 Jackett", JACKETT_URL + "/UI/Login" if JACKETT_URL else "")):
+            ok, _ = await http_alive(c, url)
+            lines.append(f"{'🟢' if ok else '🔴'} {name} — {'відповідає' if ok else 'не відповідає'}")
+            bad += not ok
+        ok, _ = await http_alive(c, "http://127.0.0.1:8080/healthz")
+        pub, _ = await http_alive(c, WEB_URL + "/healthz") if WEB_URL.startswith("https") else (ok, None)
+        lines.append(f"{'🟢' if pub else '🔴'} 🌍 Сайт з інтернету (Tailscale Funnel) — "
+                     f"{'доступний' if pub else 'НЕ доступний'}")
+        bad += not pub
+    st, _ = await unit_state("tailscaled")
+    lines.append(f"{'🟢' if st == 'active' else '🔴'} 🔐 Tailscale — {'працює' if st == 'active' else st}")
+    bad += st != "active"
+    mem = dict(line.split(":", 1) for line in open("/proc/meminfo"))
+    total, avail = (int(mem[k].split()[0]) * 1024 for k in ("MemTotal", "MemAvailable"))
+    disk = shutil.disk_usage("/")
+    load = os.getloadavg()[0]
+    up = float(open("/proc/uptime").read().split()[0])
+    e = discord.Embed(title="🛡️ Стан сервера", color=GREEN if not bad else RED, description="\n".join(lines))
+    e.add_field(name="🧠 Пам'ять", value=f"{gb(total - avail)} з {gb(total)}")
+    e.add_field(name="💾 Диск", value=f"вільно {gb(disk.free)} з {gb(disk.total)}")
+    e.add_field(name="⚙️ Навантаження", value=f"{load:.2f}".replace(".", ","))
+    e.set_footer(text=f"Контейнер бота працює {int(up // 86400)} д {int(up % 86400 // 3600)} год")
+    await inter.followup.send(embed=e, ephemeral=True)
+
+
+class Confirm(discord.ui.View):
+    def __init__(self, user_id: int, label: str, style=discord.ButtonStyle.danger):
+        super().__init__(timeout=60)
+        self.user_id, self.ok = user_id, None
+        self.go.label = label
+        self.go.style = style
+
+    async def interaction_check(self, inter: discord.Interaction) -> bool:
+        return inter.user.id == self.user_id
+
+    @discord.ui.button(label="Так")
+    async def go(self, inter: discord.Interaction, _b):
+        self.ok = True
+        await inter.response.defer()
+        self.stop()
+
+    @discord.ui.button(label="Скасувати", style=discord.ButtonStyle.secondary)
+    async def no(self, inter: discord.Interaction, _b):
+        self.ok = False
+        await inter.response.defer()
+        self.stop()
+
+
+SERVICE_CHOICES = [app_commands.Choice(name=v[0], value=k) for k, v in SERVICES.items()]
+
+
+@tree.command(name="restart", description="Перезапустити сервіс (з підтвердженням)")
+@app_commands.describe(service="Що перезапустити")
+@app_commands.choices(service=SERVICE_CHOICES)
+@owner_only
+@app_commands.guild_only()
+async def restart_cmd(inter: discord.Interaction, service: app_commands.Choice[str]):
+    if not is_owner(inter.user, inter.guild):
+        return await inter.response.send_message("Це лише для власника сервера.", ephemeral=True)
+    name, unit = SERVICES[service.value]
+    warn = {"mon": "\n-# Якщо хтось саме вибирає реліз у Discord — його кнопки перестануть працювати.",
+            "music": "\n-# Музика зупиниться, чергу треба буде запустити знову.",
+            "admin": "\n-# Я сам перезапущусь і повернусь за кілька секунд."}.get(service.value, "")
+    force = False
+    if service.value == "worker":
+        async with httpx.AsyncClient() as c:
+            r = await worker(c, "GET", "/health")
+        if r is not None and r.status_code == 200 and r.json().get("encoding"):
+            warn = "\n⚠️ **Зараз іде перекодування** — перезапуск його обірве, і фільм доведеться готувати знову."
+            force = True
+    view = Confirm(inter.user.id, "Перезапустити примусово" if force else "Перезапустити")
+    await inter.response.send_message(f"Перезапустити **{name}**?{warn}", view=view, ephemeral=True)
+    await view.wait()
+    if not view.ok:
+        return await inter.edit_original_response(content="Скасовано.", view=None)
+    await inter.edit_original_response(content=f"⏳ Перезапускаю {name}…", view=None)
+    await journal(inter.guild, f"🔄 {who(inter.user)} перезапускає **{name}**", ORANGE)
+    if unit:
+        rc, out = await run("sudo", "-n", SYSTEMCTL, "restart", unit, timeout=60)
+        if rc:
+            return await inter.edit_original_response(content=f"❌ Не вийшло: ```{out[-1500:]}```")
+        await asyncio.sleep(4)
+        st, _ = await unit_state(unit)
+        ok = st == "active"
+    else:
+        async with httpx.AsyncClient() as c:
+            r = await worker(c, "POST", "/restart", json={"force": force})
+            if r is None or r.status_code != 200:
+                return await inter.edit_original_response(
+                    content="❌ Воркер не відповів." if r is None else f"❌ Воркер відмовив ({r.status_code}).")
+            ok = False
+            for _ in range(15):
+                await asyncio.sleep(2)
+                h = await worker(c, "GET", "/health")
+                if h is not None and h.status_code == 200 and h.json().get("up", 99) < 60:
+                    ok = True
+                    break
+    msg = f"✅ {name} перезапущено, працює." if ok else f"❌ {name} після перезапуску не піднявся — глянь /logs."
+    await inter.edit_original_response(content=msg)
+    await journal(inter.guild, msg, GREEN if ok else RED)
+
+
+@tree.command(name="logs", description="Останні рядки журналу сервісу")
+@app_commands.describe(service="Чий журнал", lines="Скільки рядків (за замовчуванням 30)")
+@app_commands.choices(service=[c for c in SERVICE_CHOICES if c.value != "worker"])
+@owner_only
+@app_commands.guild_only()
+async def logs_cmd(inter: discord.Interaction, service: app_commands.Choice[str],
+                   lines: app_commands.Range[int, 5, 300] = 30):
+    if not is_owner(inter.user, inter.guild):
+        return await inter.response.send_message("Це лише для власника сервера.", ephemeral=True)
+    await inter.response.defer(ephemeral=True, thinking=True)
+    _, out = await run("journalctl", "-u", SERVICES[service.value][1], "-n", str(lines), "--no-pager",
+                       "-o", "short-iso")
+    out = re.sub(r"(?i)(token|key|secret|pass)\w*=\S+", r"\1=***", out)   # раптом щось таке потрапило в журнал
+    if len(out) <= 1850:
+        await inter.followup.send(f"**{SERVICES[service.value][0]}**```\n{out or '(порожньо)'}\n```", ephemeral=True)
+    else:
+        import io
+        await inter.followup.send(f"**{SERVICES[service.value][0]}** — {lines} рядків", ephemeral=True,
+                                  file=discord.File(io.BytesIO(out.encode()), filename=f"{service.value}.log"))
+
+
+# ─── Модерація ──────────────────────────────────────────────────────────────
+
+DURATIONS = {"5m": ("5 хвилин", 5), "10m": ("10 хвилин", 10), "1h": ("1 годину", 60), "6h": ("6 годин", 360),
+             "1d": ("1 добу", 1440), "1w": ("1 тиждень", 10080)}
+
+
+@tree.command(name="clear", description="Видалити останні повідомлення в цьому каналі")
+@app_commands.describe(amount="Скільки (1–100)", user="Лише від цієї людини")
+@app_commands.default_permissions(manage_messages=True)
+@app_commands.guild_only()
+async def clear_cmd(inter: discord.Interaction, amount: app_commands.Range[int, 1, 100],
+                    user: discord.Member | None = None):
+    await inter.response.defer(ephemeral=True, thinking=True)
+    try:
+        kw = {"check": (lambda m: m.author.id == user.id)} if user else {}
+        gone = await inter.channel.purge(limit=amount if not user else 300, reason=f"/clear від {inter.user}", **kw)
+    except discord.HTTPException as e:
+        return await inter.followup.send(f"❌ Не вийшло: {e}", ephemeral=True)
+    if user:
+        gone = gone[:amount]
+    await inter.followup.send(f"🧹 Видалено {len(gone)}.", ephemeral=True)
+    await journal(inter.guild, f"🧹 {who(inter.user)} видаляє **{len(gone)}** повідомл. у {inter.channel.mention}"
+                  + (f" від {who(user)}" if user else ""))
+
+
+@tree.command(name="mute", description="Тайм-аут: людина не пише й не говорить певний час")
+@app_commands.describe(user="Кого", duration="На скільки", reason="Причина (побачить у журналі)")
+@app_commands.choices(duration=[app_commands.Choice(name=v[0], value=k) for k, v in DURATIONS.items()])
+@app_commands.default_permissions(moderate_members=True)
+@app_commands.guild_only()
+async def mute_cmd(inter: discord.Interaction, user: discord.Member, duration: app_commands.Choice[str],
+                   reason: str | None = None):
+    name, minutes = DURATIONS[duration.value]
+    try:
+        await user.timeout(dt.timedelta(minutes=minutes), reason=f"{inter.user}: {reason or 'без причини'}")
+    except discord.HTTPException as e:
+        return await inter.response.send_message(
+            f"❌ Не вийшло ({e.text or e}). Моя роль має бути вище за ролі цієї людини.", ephemeral=True)
+    await inter.response.send_message(f"🔇 {user.mention} у тайм-ауті на {name}.", ephemeral=True)
+
+
+@tree.command(name="unmute", description="Зняти тайм-аут")
+@app_commands.default_permissions(moderate_members=True)
+@app_commands.guild_only()
+async def unmute_cmd(inter: discord.Interaction, user: discord.Member):
+    try:
+        await user.timeout(None, reason=f"зняв {inter.user}")
+    except discord.HTTPException as e:
+        return await inter.response.send_message(f"❌ Не вийшло: {e.text or e}", ephemeral=True)
+    await inter.response.send_message(f"🔊 З {user.mention} знято тайм-аут.", ephemeral=True)
+
+
+@tree.command(name="slowmode", description="Повільний режим у цьому каналі (0 — вимкнути)")
+@app_commands.describe(seconds="Пауза між повідомленнями однієї людини, с")
+@app_commands.default_permissions(manage_channels=True)
+@app_commands.guild_only()
+async def slowmode_cmd(inter: discord.Interaction, seconds: app_commands.Range[int, 0, 21600]):
+    try:
+        await inter.channel.edit(slowmode_delay=seconds, reason=f"/slowmode від {inter.user}")
+    except discord.HTTPException as e:
+        return await inter.response.send_message(f"❌ Не вийшло: {e.text or e}", ephemeral=True)
+    await inter.response.send_message("🐢 Повільний режим вимкнено." if not seconds
+                                      else f"🐢 Повільний режим: {seconds} с.", ephemeral=True)
+    await journal(inter.guild, f"🐢 {who(inter.user)}: повільний режим у {inter.channel.mention} — "
+                  + (f"{seconds} с" if seconds else "вимкнено"))
+
+
+# ─── Антиспам ───────────────────────────────────────────────────────────────
+
+def spam_reason(key: tuple[int, int], msg: discord.Message) -> str | None:
+    now = time.monotonic()
+    text = re.sub(r"\s+", " ", (msg.content or "").lower()).strip()
+    q = recent[key]
+    q.append((now, msg.channel.id, msg.id, text))
+    if len([1 for t, *_ in q if now - t <= FLOOD_S]) >= FLOOD_N:
+        return f"флуд: {FLOOD_N}+ повідомлень за {FLOOD_S} с"
+    if text and len([1 for t, _, _, x in q if now - t <= DUP_S and x == text]) >= DUP_N:
+        return f"те саме повідомлення {DUP_N} рази за {DUP_S} с"
+    if len({m.id for m in msg.mentions if not m.bot}) >= MENTIONS_MAX:
+        return f"масові згадки ({len(msg.mentions)})"
+    if msg.mention_everyone and not msg.channel.permissions_for(msg.author).mention_everyone:
+        return "спроба @everyone"
+    return None
+
+
+@bot.event
+async def on_message(msg: discord.Message):
+    if msg.author.bot or not msg.guild or not isinstance(msg.author, discord.Member):
+        return
+    p = msg.channel.permissions_for(msg.author)
+    if p.manage_messages or p.moderate_members or p.administrator:
+        return                                              # модераторів не чіпаємо
+    key = (msg.guild.id, msg.author.id)
+    why = spam_reason(key, msg)
+    if not why or time.monotonic() - punished.get(key, 0) < 60:
+        return
+    punished[key] = time.monotonic()
+    ids = [(ch, mid) for t, ch, mid, _ in recent[key] if time.monotonic() - t <= DUP_S]
+    recent[key].clear()
+    try:
+        await msg.author.timeout(SPAM_TIMEOUT, reason=f"антиспам: {why}")
+        done = f"тайм-аут на {int(SPAM_TIMEOUT.total_seconds() // 60)} хв"
+    except discord.HTTPException:
+        done = "тайм-аут не вдався (моя роль нижче?)"
+    removed = 0
+    for ch_id, mid in ids:
+        ch = msg.guild.get_channel(ch_id)
+        try:
+            await ch.get_partial_message(mid).delete()
+            removed += 1
+        except (discord.HTTPException, AttributeError):
+            pass
+    await journal(msg.guild, f"🚫 **Антиспам**: {who(msg.author)} у {msg.channel.mention} — {why}.\n"
+                  f"{done}, прибрано повідомлень: {removed}.\n{quote(msg.content, 300)}", RED)
+
+
+# ─── Журнал подій ───────────────────────────────────────────────────────────
+
+@bot.event
+async def on_message_delete(msg: discord.Message):
+    if not msg.guild or msg.author.bot or (msg.channel and msg.channel.name == CHANNEL_NAME):
+        return
+    files = "".join(f"\n📎 {a.filename}" for a in msg.attachments)
+    await journal(msg.guild, f"🗑️ Видалено повідомлення {who(msg.author)} у {msg.channel.mention}\n"
+                  f"{quote(msg.content)}{files}", 0x95A5A6)
+
+
+@bot.event
+async def on_raw_bulk_message_delete(ev: discord.RawBulkMessageDeleteEvent):
+    g = bot.get_guild(ev.guild_id) if ev.guild_id else None
+    if g:
+        await journal(g, f"🗑️ Масово видалено **{len(ev.message_ids)}** повідомл. у <#{ev.channel_id}>", 0x95A5A6)
+
+
+@bot.event
+async def on_message_edit(before: discord.Message, after: discord.Message):
+    if not after.guild or after.author.bot or before.content == after.content:
+        return
+    await journal(after.guild, f"✏️ {who(after.author)} змінив(-ла) повідомлення у {after.channel.mention} "
+                  f"([перейти]({after.jump_url}))\n**Було:**\n{quote(before.content, 700)}\n"
+                  f"**Стало:**\n{quote(after.content, 700)}", 0x3498DB)
+
+
+@bot.event
+async def on_member_join(m: discord.Member):
+    age = (discord.utils.utcnow() - m.created_at).days
+    warn = " ⚠️ **новий акаунт!**" if age < 7 else ""
+    await journal(m.guild, f"📥 Зайшов(-ла) {who(m)} · акаунту {age} дн.{warn}", GREEN)
+
+
+@bot.event
+async def on_member_remove(m: discord.Member):
+    await journal(m.guild, f"📤 Вийшов(-ла) {who(m)}", 0x95A5A6)
+
+
+A = discord.AuditLogAction
+AUDIT = {
+    A.ban: ("🔨", "банить"), A.unban: ("🕊️", "розбанює"), A.kick: ("👢", "кікає"),
+    A.channel_create: ("📁", "створює канал"), A.channel_delete: ("🗑️", "видаляє канал"),
+    A.channel_update: ("🛠️", "змінює канал"), A.role_create: ("🎭", "створює роль"),
+    A.role_delete: ("🗑️", "видаляє роль"), A.role_update: ("🛠️", "змінює роль"),
+    A.member_role_update: ("🎭", "змінює ролі"), A.guild_update: ("🏠", "змінює налаштування сервера"),
+    A.invite_create: ("🔗", "створює запрошення"), A.webhook_create: ("🪝", "створює вебхук"),
+    A.bot_add: ("🤖", "додає бота"), A.member_update: ("👤", "змінює учасника"),
+    A.member_move: ("🔀", "перекидає з войсу"), A.member_disconnect: ("🔌", "викидає з войсу"),
+}
+
+
+@bot.event
+async def on_audit_log_entry_create(e: discord.AuditLogEntry):
+    if e.action not in AUDIT or (e.user_id == bot.user.id and e.action != A.member_update):
+        return
+    icon, verb = AUDIT[e.action]
+    target = e.target
+    tname = (target.mention if hasattr(target, "mention") else f"`{getattr(target, 'name', target)}`") if target else ""
+    details = []
+    if e.action == A.member_role_update:
+        added = [f"<@&{r.id}>" for r in getattr(e.after, "roles", []) or []]
+        removed = [f"<@&{r.id}>" for r in getattr(e.before, "roles", []) or []]
+        if added:
+            details.append("➕ " + ", ".join(added))
+        if removed:
+            details.append("➖ " + ", ".join(removed))
+    elif e.action == A.member_update:
+        until = getattr(e.after, "timed_out_until", None)
+        if until is not None or getattr(e.before, "timed_out_until", None) is not None:
+            icon, verb = ("🔇", "дає тайм-аут") if until else ("🔊", "знімає тайм-аут з")
+            if until:
+                details.append(f"до <t:{int(until.timestamp())}:f>")
+        elif getattr(e.after, "nick", None) is not None or getattr(e.before, "nick", None) is not None:
+            icon, verb = "📝", "змінює нік"
+            details.append(f"`{getattr(e.before, 'nick', None) or '—'}` → `{getattr(e.after, 'nick', None) or '—'}`")
+        else:
+            return
+    elif e.action in (A.member_move, A.member_disconnect):
+        n = getattr(e.extra, "count", 1)
+        ch = getattr(e.extra, "channel", None)
+        details.append(f"{n} осіб" + (f" → {ch.mention}" if ch and hasattr(ch, "mention") else ""))
+    elif e.action in (A.channel_update, A.role_update):
+        keys = [k for k, _ in e.after] if e.after else []
+        if keys:
+            details.append("змінено: " + ", ".join(keys[:8]))
+    if e.reason:
+        details.append(f"причина: {e.reason}")
+    color = RED if e.action in (A.ban, A.kick, A.channel_delete, A.role_delete) else ORANGE
+    actor = e.user or (discord.Object(e.user_id) if e.user_id else None)
+    await journal(e.guild, f"{icon} {who(actor)} {verb} {tname}".rstrip()
+                  + ("\n" + "\n".join(details) if details else ""), color)
+
+
+# ─── Запуск ─────────────────────────────────────────────────────────────────
+
+@bot.event
+async def on_ready():
+    for g in bot.guilds:
+        await ensure_channel(g)
+        tree.copy_global_to(guild=g)
+        try:
+            await tree.sync(guild=g)
+        except discord.HTTPException as e:
+            log.warning("sync у %s: %s", g.name, e)
+    perms = discord.Permissions(view_channel=True, send_messages=True, embed_links=True, attach_files=True,
+                                read_message_history=True, manage_messages=True, manage_channels=True,
+                                moderate_members=True, view_audit_log=True)
+    log.info("готовий: %s на %d серверах. Запросити: %s", bot.user, len(bot.guilds),
+             discord.utils.oauth_url(bot.user.id, permissions=perms,
+                                     scopes=("bot", "applications.commands")))
+
+
+@bot.event
+async def on_guild_join(g: discord.Guild):
+    await ensure_channel(g)
+    tree.copy_global_to(guild=g)
+    await tree.sync(guild=g)
+
+
+def main() -> None:
+    if not TOKEN:
+        raise SystemExit("Нема ADMIN_TOKEN у /etc/adminbot.env — створи бота на discord.com/developers і впиши токен.")
+    bot.run(TOKEN, log_handler=None)
+
+
+if __name__ == "__main__":
+    main()

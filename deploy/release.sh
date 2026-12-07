@@ -9,7 +9,7 @@ DIR=/opt/voice-monitor
 cd "$DIR"
 G() { sudo -u voicemon git "$@"; }
 PY="$DIR/venv/bin/python"
-WEB_ONLY='^(web|kinoweb|kinofun|bdayweb|gamelinks)\.py$|^static/|^tests/|^deploy/|^tvapp/|\.md$|^kino_worker\.py$'
+WEB_ONLY='^(web|kinoweb|kinofun|bdayweb|gamelinks|adminbot)\.py$|^static/|^tests/|^deploy/|^tvapp/|\.md$|^kino_worker\.py$'
 
 say() { echo "▸ $*"; }
 die() { echo "✗ $*"; exit 1; }
@@ -89,6 +89,9 @@ done
 if [ "$BOT" ]; then
     sleep 8
     systemctl is-active --quiet voicemon || rollback "бот впав після перезапуску"
+fi
+if echo "$CHANGED" | grep -qx adminbot.py && systemctl is-enabled --quiet voicemon-admin 2>/dev/null; then
+    say "перезапуск бота-адміна"; systemctl restart voicemon-admin || true
 fi
 echo "$CHANGED" | grep -qx kino_worker.py && say "увага: змінився kino_worker.py — його треба викласти на CT102 окремо"
 echo "✓ готово: $(G log -1 --format='%h %s')"
