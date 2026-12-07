@@ -173,6 +173,15 @@ async def alert_loop():
                 await post(discord.Embed(description=f"✅ Минуло: {k}", color=0x30A46C))
             seen.pop(k, None)
             sent.pop(k, None)
+    today = dt.datetime.now(TZ).strftime("%Y-%m-%d")
+    try:
+        dw = json.loads(db.meta(f"diskwatch:{today}") or "{}")
+    except ValueError:
+        dw = {}
+    if dw.get("runmax", 0) >= 3 and db.meta("srvmon:diskwarn") != today:      # хвилина+ підряд диск не встигав
+        db.set_meta("srvmon:diskwarn", today)
+        await post(discord.Embed(title="🐢 Диск не встигає під час перегляду", color=0xF5A524,
+                                 description=chr(10).join(disk_watch_lines(today))))
     db.set_meta("srvmon:seen", json.dumps(seen))
     db.set_meta("srvmon:sent", json.dumps(sent))
     if h:                                    # базові значення SMART: перший раз — запам'ятати, нові помилки — у звіт
@@ -231,7 +240,24 @@ async def kino_part() -> list[str]:
     st, jp = db.meta(f"diag:{y}:stall"), db.meta(f"diag:{y}:jump")
     if st or jp:
         lines.append(f"🐢 Плеєри вчора: підвисань (чекали завантаження) {st or 0}, стрибків синхронізації {jp or 0}")
+    lines += disk_watch_lines(y)
     return lines
+
+
+def disk_watch_lines(day: str) -> list[str]:
+    """Як почувався диск кінозалу, поки хтось дивився (заміри сайту кожні 20 с)."""
+    try:
+        a = json.loads(_ctx["db"].meta(f"diskwatch:{day}") or "{}")
+    except ValueError:
+        return []
+    if not a.get("n"):
+        return []
+    avg = a["util"] / a["n"]
+    ok = a.get("runmax", 0) < 3 and avg < 60
+    mins = a["n"] * 20 // 60
+    return [f"{'✅' if ok else '⚠️'} Диск під час перегляду (~{mins} хв): зайнятий у середньому {avg:.0f}%, пік {a['umax']}%, "
+            f"найдовше чекав читання {a['wmax']} мс, важких замірів {a['bad']} з {a['n']}"
+            + ("" if ok else " — не встигає: варто на час перегляду зупиняти торенти")]
 
 
 def voice_part() -> list[str]:

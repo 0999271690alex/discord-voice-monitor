@@ -17,7 +17,7 @@ import os
 import re
 import secrets
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 from fastapi import Request, WebSocket, WebSocketDisconnect
@@ -699,6 +699,12 @@ async def kino_seed_page(request: Request, h: str):
                 '<button class="k-btn k-big" type="submit">🎬 Хочу глянути — в кінозал</button></form>'
                 '<p class="muted small">Уже скачане — кінозал лише підготує його до перегляду (кілька хвилин), і воно '
                 f'лишиться назавжди. Не забереш — роздавач прибере {"її пізніше: поки добре віддається, тримає" if good else f"саме приблизно {gone}"}.</p>')
+    if pct >= 100:
+        vurl = seed_vlc_url(user["id"], h)
+        take = (f'<a class="k-btn k-big k-vlcbig" href="{esc(vurl)}" download="rozdacha.m3u">▶ Дивитись у VLC — одразу</a>'
+                f'<p class="muted small">Оригінал як є (4K, H.265, DTS — VLC грає все), без підготовки. На телефоні: '
+                f'<a href="vlc://{esc(vurl)}">відкрити у VLC</a>. Посилання особисте, діє 12 год; синхронної паузи у VLC нема.</p>'
+                ) + take
     if not kino_limited(user["id"]):
         take += (f'<form method="post" action="/kino/seed/{esc(h)}/drop" class="k-del k-seeddrop" data-confirm="'
                  + ("Прибрати з роздачі? У кінозалі фільм лишиться." if x.get("iid") else "Прибрати з роздачі? Файли зітруться.")
@@ -756,6 +762,74 @@ async def seed_quality(x: dict) -> str:
         a["conv"] = ("skip" if ok_ukr else True) if a.get("codec") not in ("aac", "mp3") else False
     note = "" if pr else "Поки качається — це лише з назви релізу; коли скачається, тут будуть точні дані з файлу."
     return quality_card(pr, x["name"], x["size"], 0, note, approx=not pr)
+
+
+# ─── Роздача — одразу у VLC: оригінальний файл як є (MKV, 4K, HEVC, DTS), без підготовки кінозалу ──────
+
+SEED_ROOT = os.path.realpath(os.getenv("KINO_DOWNLOADS", "/srv/kino/downloads"))
+_seed_files: dict = {}
+
+
+async def seed_videos(h: str) -> list[dict]:
+    """Скачані повністю відео роздачі: [{i, name, path, size}] (кеш 5 хв — VLC робить багато запитів шматками)."""
+    hit = _seed_files.get(h)
+    if hit and time.monotonic() - hit[0] < 300:
+        return hit[1]
+    t = next((x for x in await kino_engine.qbit().all() if x.get("hash") == h
+              and kino_engine.SEED_TAG in (x.get("tags") or "").split(", ")), None)
+    out = []
+    if t:
+        files = await kino_engine.qbit().files(h)
+        for i, f in enumerate(files):
+            if not kino.is_video(f["name"]) or (f.get("progress") or 0) < 1:
+                continue
+            path = os.path.realpath(os.path.join(t.get("save_path") or "", f["name"]))
+            if path.startswith(SEED_ROOT + os.sep) and os.path.isfile(path):
+                out.append({"i": f.get("index", i), "name": f["name"], "path": path, "size": f["size"]})
+        out.sort(key=lambda v: (kino.episode_of(v["name"]), v["name"]))
+    _seed_files[h] = (time.monotonic(), out)
+    return out
+
+
+def seed_vlc_url(uid: int, h: str) -> str:
+    return f"{W.WEB_URL}/kino/sv/{media_token(uid, 's' + h)}/{h}/list.m3u"
+
+
+@app.get("/kino/sv/{tok}/{h}/list.m3u")
+async def kino_seed_m3u(tok: str, h: str):
+    uid = media_uid(tok, "s" + h) if re.fullmatch(r"[0-9a-f]{40}", h) else None
+    if uid is None:
+        return Response("Forbidden", status_code=403)
+    await W.dirs.refresh(W.guild_id())
+    if not kino_ok(uid):
+        return Response("Forbidden", status_code=403)
+    vids = await seed_videos(h)
+    if not vids:
+        return Response("Not found", status_code=404)
+    lines = ["#EXTM3U"]
+    for v in vids:
+        s_, e_ = kino.episode_of(v["name"])
+        title = (f"S{s_ or 1:02d}E{e_:02d} · " if e_ else "") + os.path.basename(v["name"])
+        lines += [f"#EXTINF:-1,{title}", f"{W.WEB_URL}/kino/sv/{tok}/{h}/{v['i']}/{quote(os.path.basename(v['name']))}"]
+    return Response(chr(10).join(lines) + chr(10), media_type="audio/x-mpegurl",
+                    headers={"Content-Disposition": 'attachment; filename="rozdacha.m3u"', "Cache-Control": "no-store"})
+
+
+@app.api_route("/kino/sv/{tok}/{h}/{i:int}/{name}", methods=["GET", "HEAD"])
+async def kino_seed_file(tok: str, h: str, i: int, name: str):
+    uid = media_uid(tok, "s" + h) if re.fullmatch(r"[0-9a-f]{40}", h) else None
+    if uid is None:
+        return Response("Forbidden", status_code=403)
+    await W.dirs.refresh(W.guild_id())
+    if not kino_ok(uid):
+        return Response("Forbidden", status_code=403)
+    v = next((x for x in await seed_videos(h) if x["i"] == i), None)
+    if not v:
+        return Response("Not found", status_code=404)
+    watching_ping()                                   # дивляться — роздачі пригальмовуємо, як і в кінозалі
+    ext = os.path.splitext(v["path"])[1].lower()
+    mt = {".mkv": "video/x-matroska", ".mp4": "video/mp4", ".avi": "video/x-msvideo", ".ts": "video/mp2t"}.get(ext, "video/octet-stream")
+    return FileResponse(v["path"], media_type=mt, headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.post("/kino/seed/{h}/drop")
@@ -1292,6 +1366,49 @@ def safe_name(s: str) -> str:
 # Інакше роздавання (50+ Мбіт/с) забиває домашній вихідний канал, і в друзів поза домом відео підвисає.
 WATCH_UP_KB = int(os.getenv("KINO_WATCH_UP_KB", "2560"))
 _thr: dict = {"task": None, "last": 0.0}
+DISK = os.getenv("KINO_DISK", "sdb")                 # диск кінозалу (той самий, що роздає)
+
+
+def _diskstat() -> tuple | None:
+    try:
+        with open("/proc/diskstats") as f:
+            for line in f:
+                x = line.split()
+                if len(x) > 13 and x[2] == DISK:
+                    # читань, мс на читання, записів, мс на запис, мс зайнятості
+                    return (time.monotonic(), int(x[3]), int(x[6]), int(x[7]), int(x[10]), int(x[12]))
+    except OSError:
+        pass
+    return None
+
+
+def disk_watch(prev: tuple | None) -> tuple | None:
+    """Під час перегляду: наскільки зайнятий диск і як довго чекає читання. Підсумок за день — у meta diskwatch:ДАТА
+    (щоденний звіт), «важкі» хвилини підряд — тривога в канал сервера."""
+    cur = _diskstat()
+    if not (prev and cur) or cur[0] - prev[0] < 5:
+        return cur
+    dt_ms = (cur[0] - prev[0]) * 1000
+    util = min(100.0, 100 * (cur[5] - prev[5]) / dt_ms)
+    reads = cur[1] - prev[1]
+    wait = (cur[2] - prev[2]) / reads if reads else 0.0
+    writes = cur[3] - prev[3]
+    bad = util > 85 or wait > 150
+    key = f"diskwatch:{dt.datetime.now(core.TZ):%Y-%m-%d}"
+    try:
+        agg = json.loads(core.db.meta(key) or "{}")
+    except ValueError:
+        agg = {}
+    agg["n"] = agg.get("n", 0) + 1
+    agg["util"] = agg.get("util", 0) + util
+    agg["umax"] = max(agg.get("umax", 0), round(util))
+    agg["wmax"] = max(agg.get("wmax", 0), round(wait))
+    agg["bad"] = agg.get("bad", 0) + bad
+    agg["run"] = agg.get("run", 0) + 1 if bad else 0
+    agg["runmax"] = max(agg.get("runmax", 0), agg["run"])
+    agg["wr"] = agg.get("wr", 0) + (writes > 0)
+    core.db.set_meta(key, json.dumps(agg))
+    return cur
 
 
 def watching_ping() -> None:
@@ -1302,8 +1419,11 @@ def watching_ping() -> None:
 
 async def _throttle_loop() -> None:
     q = kino_engine.qbit()
+    ds = None
     while True:
         busy = time.monotonic() - _thr["last"] < 90 or any(r.peers for r in rooms.values())
+        if busy:
+            ds = disk_watch(ds)
         ours = core.db.meta("qbit_throttle") == "1"      # ліміт увімкнули саме ми (не людина вручну)
         try:
             on = (await q.call("GET", "/transfer/speedLimitsMode")).text.strip() == "1"
