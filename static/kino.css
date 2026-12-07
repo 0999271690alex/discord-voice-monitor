@@ -441,4 +441,9 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
 .k-hist summary { cursor: pointer; font-weight: 700; color: var(--k-t2); }
 .k-hist ol { margin: 8px 0 4px; padding-left: 20px; max-height: 220px; overflow: auto; }
 .k-hist li { padding: 2px 0; }
-.k-dl .k-4k { display: block; margin: 6px 0; padding: 6px 10px; font-size: 14px; }
+.k-dl .k-4k { grid-column: 1 / -1; display: block; margin: 2px 0; padding: 6px 10px; font-size: 14px; }
+.k-why { margin: 8px 0 12px; padding: 10px 14px; background: var(--k-s2); border: 1px solid var(--k-line2); border-radius: 12px; }
+.k-why summary { cursor: pointer; font-weight: 700; color: var(--k-t2); }
+.k-why p, .k-why ul { margin: 8px 0; line-height: 1.5; }
+.k-why li { margin: 4px 0; }
+@media (max-width: 700px) { .k-dl form { grid-column: 1 / -1; } }

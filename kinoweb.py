@@ -396,8 +396,6 @@ async def seed_shelf(request: Request) -> str:
             pass
         _seed_cache["ts"] = time.monotonic()
     lst = _seed_cache["list"]
-    if not lst:
-        return ""
     tok = csrf_token(request)
     rows = []
     for s in lst:
@@ -406,16 +404,35 @@ async def seed_shelf(request: Request) -> str:
         link = f' · <a href="https://toloka.to/t{s["tid"]}" target="_blank" rel="noopener">Толока</a>' if s["tid"] else ""
         warn4k = ('<span class="k-note k-4k">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати '
                   'або не піти зовсім. Найкраще — VLC на компі.</span>') if kino_engine.is_4k(s["name"]) else ""
-        rows.append(f'<div class="k-dl"><b>{esc(s["name"])}</b><span class="k-pct">{kino.gb(s["size"])}</span>{warn4k}'
+        rows.append(f'<div class="k-dl"><b>{esc(s["name"])}</b><span class="k-pct">{kino.gb(s["size"])}</span>'
                     f'<span class="muted small">{state} · сідів {s["seeds"]}, лічерів {s["leech"]} · '
-                    f'роздали {kino.gb(s["uploaded"])}{link}</span>'
+                    f'роздали {kino.gb(s["uploaded"])}{link}</span>{warn4k}'
                     f'<form method="post" action="/kino/seed/{esc(s["hash"])}"><input type="hidden" name="csrf" value="{tok}">'
                     f'<button class="k-btn" type="submit">🎬 Хочу глянути — в кінозал</button></form></div>')
+    body = (f'<div class="k-dls">{"".join(rows)}</div>' if rows else
+            '<p class="muted small">Зараз на полиці порожньо — роздавач візьме щось нове протягом кількох годин.</p>')
     return ('<section class="card"><h2>🌱 Роздаємо — можна глянути</h2>'
-            '<p class="muted small">Це бот сам узяв з Толоки популярне, щоб роздавати для рейтингу. Через 10 днів '
-            'або коли перестануть качати — прибере. Якщо щось цікаве — тисни кнопку: фільм піде в кінозал '
-            '(вже скачаний, заново качати не треба) і лишиться.</p>'
-            f'<div class="k-dls">{"".join(rows)}</div></section>')
+            '<p class="muted small">Це наш роздавач сам узяв з Толоки популярне. Якщо щось цікаве — тисни кнопку: '
+            'фільм піде в кінозал (уже скачаний, заново качати не треба) і лишиться.</p>'
+            + seed_why() + body + '</section>')
+
+
+def seed_why(open_: bool = False) -> str:
+    """Пояснення для всіх: навіщо кінозалу роздавач."""
+    return (f'<details class="k-why"{" open" if open_ else ""}><summary>ℹ️ Навіщо нам роздавач і що він роздає</summary>'
+            '<p>Фільми й серіали в кінозал ми качаємо з <b>Толоки</b> — українського торент-трекера. Толока пускає качати '
+            'лише тих, хто й сам роздає: у кожного акаунта є <b>рейтинг</b> — скільки роздав, поділене на скільки скачав. '
+            'Якщо він падає надто низько, акаунт обмежують, і нового в кінозал уже не накачаєш.</p>'
+            '<p>Тому на сервері постійно працює <b>роздавач</b>:</p><ul>'
+            '<li><b>усе, що є в кінозалі, роздається далі.</b> Оригінал з торента лежить поруч із копією для перегляду '
+            '(її кінозал робить окремо — нарізає на шматки й переводить звук, щоб грало в браузері й на телевізорі);</li>'
+            f'<li><b>раз на 3 години</b> він сам бере з Толоки до {kino_engine.SEED_COUNT} популярних роздач '
+            f'(до {kino_engine.SEED_MAX_GB:g} ГБ кожна) — там, де качають багато, а роздають мало, — і роздає їх. '
+            f'Через {kino_engine.SEED_DAYS} днів або коли їх перестають качати — прибирає сам;</li>'
+            f'<li><b>місце кінозалу не забирає:</b> завжди лишає щонайменше {kino_engine.SEED_KEEP_FREE_GB} ГБ вільними.</li></ul>'
+            '<p>Вам нічого робити не треба. Те, що роздавач зараз роздає, видно тут, на полиці «🌱 Роздаємо», — і з неї '
+            'можна забрати щось у кінозал. Скільки скачали й роздали — на сторінці <a href="/kino/torrents">📊 Торенти</a>.</p>'
+            '</details>')
 
 
 @app.post("/kino/seed/{h}")
@@ -1681,11 +1698,8 @@ async def kino_torrents(request: Request):
                              f"⬆ {speed(s.get('up_info_speed') or 0)} · {s.get('total_peer_connections') or 0} з'єднань")
                      + "</section>")
         if kino_engine.SEED_ON:
-            parts.append(f'<p class="muted small">🌱 Автороздача увімкнена: раз на 3 години бот бере з Толоки до '
-                         f'{kino_engine.SEED_COUNT} популярних роздач (до {kino_engine.SEED_MAX_GB:g} ГБ, де лічерів більше, '
-                         f'ніж сідів) і просто роздає їх, щоб тримати рейтинг. Через {kino_engine.SEED_DAYS} днів або коли '
-                         'їх більше ніхто не качає — прибирає сам. Місце кінозалу не забирає: лишає щонайменше '
-                         f'{kino_engine.SEED_KEEP_FREE_GB} ГБ вільними.</p>')
+            parts.append('<section class="card">' + seed_why(open_=True).replace(
+                "видно тут, на полиці", 'видно на головній кінозалу, на полиці') + '</section>')
         if ratio < 0.5 and dl > 5 * 2**30:
             parts.append('<div class="k-note">⚠️ Роздаємо набагато менше, ніж качаємо. Толока стежить за рейтингом: '
                          'якщо він впаде надто низько, акаунт можуть обмежити. Допомагає тримати скачане на роздачі '
