@@ -680,8 +680,9 @@ async def kino_seed_page(request: Request, h: str):
         hero = await toloka_hero(x, it, name, sub)
     pct = int(100 * x["progress"])
     good = kino_engine.seed_good(core.db, h)
-    gone = dt.datetime.fromtimestamp(x["added"] + (kino_engine.SEED_MAX_DAYS if good else kino_engine.SEED_DAYS) * 86400
-                                     ).strftime("%d.%m")
+    gone = dt.datetime.fromtimestamp(x["added"] + kino_engine.SEED_DAYS * 86400).strftime("%d.%m")
+    keep = (f"до ~{dt.datetime.fromtimestamp(x['added'] + kino_engine.SEED_MAX_DAYS * 86400):%d.%m}"
+            if kino_engine.SEED_MAX_DAYS else "поки добре віддається")
     voices = list(dict.fromkeys(v.strip() for v in (x.get("meta") or {}).get("voices") or [] if (v or "").strip()))
     tok = csrf_token(request)
     warn4k = ('<p class="k-note">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати або не піти зовсім. '
@@ -691,13 +692,13 @@ async def kino_seed_page(request: Request, h: str):
     if x.get("iid"):
         take = (f'<p class="k-moved">✅ <b>Уже перенесено в кінозал</b> — вдруге забрати не можна.</p>'
                 f'<a class="k-btn k-big" href="/kino/{x["iid"]}">▶ Дивитись у кінозалі</a>'
-                f'<p class="muted small">Це дві окремі речі: роздача живе тут до ~{gone} (або поки її качають), а фільм у '
+                f'<p class="muted small">Це дві окремі речі: роздача живе тут {"довше — поки добре віддається" if good else f"до ~{gone} (або поки її качають)"}, а фільм у '
                 'кінозалі лишається, поки його не видалять. Видалиш одне — друге не зачепить.</p>')
     else:
         take = (f'<form method="post" action="/kino/seed/{esc(h)}"><input type="hidden" name="csrf" value="{tok}">'
                 '<button class="k-btn k-big" type="submit">🎬 Хочу глянути — в кінозал</button></form>'
                 '<p class="muted small">Уже скачане — кінозал лише підготує його до перегляду (кілька хвилин), і воно '
-                f'лишиться назавжди. Не забереш — роздавач прибере саме приблизно {gone}.</p>')
+                f'лишиться назавжди. Не забереш — роздавач прибере {"її пізніше: поки добре віддається, тримає" if good else f"саме приблизно {gone}"}.</p>')
     if not kino_limited(user["id"]):
         take += (f'<form method="post" action="/kino/seed/{esc(h)}/drop" class="k-del k-seeddrop" data-confirm="'
                  + ("Прибрати з роздачі? У кінозалі фільм лишиться." if x.get("iid") else "Прибрати з роздачі? Файли зітруться.")
@@ -709,7 +710,7 @@ async def kino_seed_page(request: Request, h: str):
 {"" if hero else poster_html(it, "side") + f'<h1 class="k-h1">{esc(name)}</h1>'}
 <p><b>{state}</b></p><span class="bar"><i class="w{pct}"></i></span>
 <p class="muted small">На Толоці: сідів {x["seeds"]}, лічерів {x["leech"]}. Ми вже роздали {kino.gb(x["uploaded"])}{up}.</p>
-{f'<p class="small">🔥 Добре роздається — тримаємо довше, ніж {kino_engine.SEED_DAYS} днів (до ~{gone}).</p>' if good else ""}
+{f'<p class="small">🔥 Добре роздається — тримаємо довше, ніж {kino_engine.SEED_DAYS} днів ({keep}).</p>' if good else ""}
 {f'<p class="small">🎙 Озвучки: {esc(", ".join(voices[:6]))}</p>' if voices else ""}
 <p class="small k-rel">📦 {esc(x["name"])}</p>
 {warn4k}
@@ -792,7 +793,8 @@ def seed_why(open_: bool = False) -> str:
             f'<li><b>раз на 3 години</b> він сам бере з Толоки до {kino_engine.SEED_COUNT} популярних роздач '
             f'(до {kino_engine.SEED_MAX_GB:g} ГБ кожна, разом не більше {kino_engine.SEED_TOTAL_GB:g} ГБ) — там, де качають багато, а роздають мало, — і роздає їх. '
             f'Через {kino_engine.SEED_DAYS} днів або коли їх перестають качати — прибирає сам. Те, що й далі добре '
-            f'віддається (від {kino_engine.SEED_GOOD_GB_DAY:g} ГБ на добу), тримає довше — до {kino_engine.SEED_MAX_DAYS} днів, бо це найкраще для рейтингу;</li>'
+            f'віддається (від {kino_engine.SEED_GOOD_GB_DAY:g} ГБ на добу), тримає довше — '
+            f'{f"до {kino_engine.SEED_MAX_DAYS} днів" if kino_engine.SEED_MAX_DAYS else "скільки завгодно, поки так віддає"}, бо це найкраще для рейтингу;</li>'
             f'<li><b>місце кінозалу не забирає:</b> завжди лишає щонайменше {kino_engine.SEED_KEEP_FREE_GB} ГБ вільними.</li></ul>'
             '<p>Вам нічого робити не треба. Те, що роздавач зараз роздає, видно тут, на полиці «🌱 Роздаємо», — і з неї '
             'можна забрати щось у кінозал. Скільки скачали й роздали — на сторінці <a href="/kino/torrents">📊 Торенти</a>.</p>'

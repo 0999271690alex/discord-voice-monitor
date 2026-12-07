@@ -472,7 +472,7 @@ SEED_TOTAL_GB = float(os.getenv("AUTOSEED_TOTAL_GB", "100")) # усі автор
 SEED_COUNT = int(os.getenv("AUTOSEED_COUNT", "6"))           # одночасно
 SEED_KEEP_FREE_GB = 40                                       # кінозалу лишаємо щонайменше стільки
 SEED_DAYS = 10                                               # звичайний строк
-SEED_MAX_DAYS = int(os.getenv("AUTOSEED_MAX_DAYS", "30"))    # якщо добре роздається — тримаємо до стільки
+SEED_MAX_DAYS = int(os.getenv("AUTOSEED_MAX_DAYS", "0"))     # добре роздається — тримаємо до стільки (0 — поки віддає)
 SEED_GOOD_GB_DAY = float(os.getenv("AUTOSEED_GOOD_GB", "2")) # «добре» = за останню добу віддали стільки ГБ
 
 
@@ -553,7 +553,8 @@ async def autoseed(db, gid: int) -> list[str]:
         stuck = not done and age > 2 * DAY
         rate = seed_rate(db, t)
         # 10 днів минуло, але досі добре віддає (рейтинг!) — тримаємо далі, до SEED_MAX_DAYS
-        expired = age > SEED_MAX_DAYS * DAY or (age > SEED_DAYS * DAY and rate < SEED_GOOD_GB_DAY)
+        expired = ((SEED_MAX_DAYS and age > SEED_MAX_DAYS * DAY)
+                   or (age > SEED_DAYS * DAY and rate < SEED_GOOD_GB_DAY))
         if expired or quiet or stuck:
             kept = await _unseed(db, t)
             db.x("DELETE FROM meta WHERE key=?", (f"seedup:{t['hash']}",))
