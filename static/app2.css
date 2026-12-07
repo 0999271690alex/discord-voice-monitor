@@ -369,3 +369,31 @@ figure > figcaption h2 { margin: 0 0 12px; }
   .nav .more summary { min-height: 44px; }
   .nav .more-menu { right: auto; left: 0; }
 }
+
+/* Ігрові акаунти (/games/accounts) */
+.gl-card h2 { margin-top: 0; }
+.gl-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.gl-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border-radius: 10px;
+  background: rgba(255,255,255,.04); }
+.gl-list li > a { font-weight: 600; overflow-wrap: anywhere; }
+.gl-del { margin-left: auto; }
+.gl-del button { min-height: 32px; width: 32px; padding: 0; border-radius: 8px; background: transparent; color: inherit;
+  border: 1px solid rgba(255,255,255,.18); font-size: 14px; }
+.gl-del button:hover { background: rgba(255,80,80,.18); }
+.gl-add, .gl-pick { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.gl-add input, .gl-pick select { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 10px; font-size: 16px;
+  background: rgba(255,255,255,.06); color: inherit; border: 1px solid rgba(255,255,255,.16); }
+.gl-add .btn, .gl-pick .btn { min-height: 44px; padding: 0 16px; }
+.gl-pick { margin: 0 0 16px; }
+.gl-pick label { font-weight: 600; }
+.gl-flash { padding: 12px 16px; border-radius: 12px; margin: 0 0 16px; }
+.gl-flash.ok { background: rgba(120,220,120,.12); border: 1px solid rgba(120,220,120,.35); }
+.gl-flash.err { background: rgba(255,170,60,.12); border: 1px solid rgba(255,170,60,.4); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* дні народження: форма */
+.bd-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 8px; }
+.bd-form label { display: flex; flex-direction: column; gap: 4px; font-size: .88rem; }
+.bd-form input { width: 9em; }
+.bd-cur { font-size: 1.1rem; margin: 4px 0; display: inline-block; margin-right: 12px; }
+.bd-del { display: inline-block; }

@@ -4,6 +4,7 @@
 - 4K/2K (ширше за 1920) — відмовляє;
 - перепаковує у HLS для браузера: відео КОПІЮЄТЬСЯ без перестискання, звук → AAC стерео
   (кожна доріжка окремо, щоб у плеєрі можна було вибрати мову), текстові субтитри → WebVTT;
+- шукає заставку серіалу (однаковий звук на початку серій), щоб її можна було пропустити;
 - видаляє готові фільми, рахує місце.
 
 Лише стандартна бібліотека + ffmpeg. Слухає локальну мережу, кожен запит — з токеном (KINO_WORKER_TOKEN).
@@ -186,15 +187,139 @@ def convert(item_id: str, rels: list[str]) -> None:
                       "audio": [{"i": i, "lang": a["lang"], "label": label(a, i + 1)} for i, a in enumerate(audio)],
                       "skipped_audio": skipped,
                       "subs": subs})
-    meta = {"id": item_id, "files": files, "ts": int(time.time())}
+    try:
+        find_intros(out_root, files, st)
+    except Exception:  # noqa: BLE001 — без заставки теж можна дивитись
+        pass
+    meta = {"id": item_id, "files": files, "ts": int(time.time()), "intro_done": 1}
     with open(os.path.join(out_root, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False)
     st.update(state="done", pct=100, meta=meta)
 
 
+# ─── Заставка серіалу ───────────────────────────────────────────────────────
+# Як в Intro Skipper для Jellyfin: аудіовідбиток (chromaprint) початку кожної серії, вирівнюємо сусідні серії
+# й шукаємо найдовший однаковий шматок звуку — це заставка. Беремо оригінальну доріжку: на дубляжі поверх
+# музики заставки часто начитують назву, і збіг розмивається.
+FP_STEP = 0.1238            # секунд на одне значення chromaprint
+INTRO_MIN = 5.0             # коротше — не заставка (у «Менталіста» ~8 с)
+INTRO_MAX = 150.0
+FP_BITS = 6                 # скільки з 32 біт можуть відрізнятись, щоб «звучало однаково»
+FP_GAP = int(3.5 / FP_STEP)
+
+
+def fingerprint(path: str, secs: float) -> list[int]:
+    r = subprocess.run(["nice", "-n", "15", "ffmpeg", "-loglevel", "error", "-t", str(int(secs)), "-i", path,
+                        "-ac", "1", "-f", "chromaprint", "-fp_format", "raw", "-"], capture_output=True, timeout=900)
+    b = r.stdout
+    return [int.from_bytes(b[i:i + 4], "little") for i in range(0, len(b) - 3, 4)]
+
+
+def _longest(a: list[int], b: list[int], off: int):
+    best = None
+    start = last = None
+    for i in range(max(0, off), min(len(a), len(b) + off)):
+        if bin(a[i] ^ b[i - off]).count("1") <= FP_BITS:
+            if start is None or i - last > FP_GAP:
+                if start is not None and (best is None or last - start > best[1] - best[0]):
+                    best = (start, last)
+                start = i
+            last = i
+    if start is not None and (best is None or last - start > best[1] - best[0]):
+        best = (start, last)
+    return best
+
+
+def fp_match(a: list[int], b: list[int]):
+    """Найдовший спільний шматок двох відбитків: ((a_from, a_to), (b_from, b_to)) у секундах або None."""
+    idx: dict[int, list[int]] = {}
+    for j, v in enumerate(b):
+        idx.setdefault(v, []).append(j)
+    cnt: dict[int, int] = {}
+    for i, v in enumerate(a):
+        for j in idx.get(v, ()):
+            cnt[i - j] = cnt.get(i - j, 0) + 1
+    best = None
+    for off in sorted(cnt, key=cnt.get, reverse=True)[:10]:
+        r = _longest(a, b, off)
+        if r and (best is None or r[1] - r[0] > best[0][1] - best[0][0]):
+            best = ((r[0], r[1]), (r[0] - off, r[1] - off))
+    if not best:
+        return None
+    (a0, a1), (b0, b1) = best
+    if not INTRO_MIN <= (a1 - a0) * FP_STEP <= INTRO_MAX:
+        return None
+    return (round(a0 * FP_STEP, 1), round(a1 * FP_STEP, 1)), (round(b0 * FP_STEP, 1), round(b1 * FP_STEP, 1))
+
+
+def find_intros(out_root: str, files: list[dict], st: dict | None = None) -> None:
+    """Дописує files[k]["intro"] = [від, до] (секунди) там, де знайшлась заставка."""
+    if len(files) < 2:
+        return
+    fps = []
+    for k, f in enumerate(files):
+        if st is not None:
+            st.update(state="intro", file=k + 1, files=len(files))
+        audio = f.get("audio") or []
+        a = next((x["i"] for x in audio if x["lang"] not in ("ukr", "uk")), audio[0]["i"] if audio else None)
+        pl = os.path.join(out_root, str(f["n"]), f"pa{a}.m3u8" if a is not None else "p0.m3u8")
+        secs = min(600, max(60, (f.get("duration") or 0) * 0.35))
+        try:
+            fps.append(fingerprint(pl, secs) if os.path.exists(pl) else [])
+        except (OSError, subprocess.TimeoutExpired):
+            fps.append([])
+    found: dict[int, tuple] = {}
+    for k in range(len(files)):
+        for j in (k + 1, k + 2):                     # сусідні серії: заставка може змінитись між сезонами
+            if j >= len(files) or not fps[k] or not fps[j]:
+                continue
+            m = fp_match(fps[k], fps[j])
+            if not m:
+                continue
+            for idx, seg in ((k, m[0]), (j, m[1])):
+                if idx not in found or seg[1] - seg[0] > found[idx][1] - found[idx][0]:
+                    found[idx] = seg
+    for k, seg in found.items():
+        files[k]["intro"] = list(seg)
+
+
+def intro_job(item_id: str) -> None:
+    """Для вже готових серіалів (перетворених до появи пошуку заставки)."""
+    st = jobs.setdefault(item_id, {})
+    out_root = os.path.join(LIBRARY, item_id)
+    path = os.path.join(out_root, "meta.json")
+    with open(path, encoding="utf-8") as f:
+        meta = json.load(f)
+    if not meta.get("intro_done"):
+        find_intros(out_root, meta.get("files") or [], st)
+        meta["intro_done"] = 1
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    st.update(state="done", pct=100, meta=meta)
+
+
+def intro_scan() -> None:
+    for d in sorted(os.listdir(LIBRARY)):
+        try:
+            with open(os.path.join(LIBRARY, d, "meta.json"), encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not meta.get("intro_done") and len(meta.get("files") or []) > 1:
+            work.put((d, None))
+
+
 def worker() -> None:
     while True:
         item_id, rels = work.get()
+        if rels is None:                              # пошук заставки у вже готовому серіалі
+            try:
+                intro_job(item_id)
+            except Exception as e:  # noqa: BLE001
+                jobs.setdefault(item_id, {}).update(state="done", intro_error=str(e)[:200])
+            continue
         try:
             convert(item_id, rels)
         except Exception as e:  # noqa: BLE001 — помилку віддаємо боту текстом
@@ -238,6 +363,25 @@ def toloka_fetch(t: int) -> dict:
     return {"title": title, "torrent": base64.b64encode(data).decode()}
 
 
+RE_RATING = re.compile(r'Рейтинг:</b>&nbsp;\(<span class="seedsmall">([^<]*)</span>\s*\+\s*<span class="seedsmall">([^<]*)</span>\)'
+                       r'\s*/\s*<span class="leechsmall">([^<]*)</span>&nbsp;\[<b>([^<]*)</b>\]')
+
+
+def toloka_me() -> dict:
+    """Рейтинг акаунта кіноклубу на Толоці (з шапки сайту): роздано, бонус, скачано, співвідношення."""
+    cfg = {x["id"]: x for x in json.load(open(JACKETT_TOLOKA, encoding="utf-8"))}
+    head = {"Cookie": cfg["cookieheader"]["value"], "User-Agent": "Mozilla/5.0 (kino)"}
+    page = urllib.request.urlopen(urllib.request.Request("https://toloka.to/", headers=head),
+                                  timeout=25).read(2_000_000).decode("utf-8", "replace")
+    if "logout" not in page:
+        raise RuntimeError("login")
+    m = RE_RATING.search(page)
+    if not m:
+        raise RuntimeError("не знайшов рейтинг на сторінці")
+    up, bonus, down, ratio = (html.unescape(x).strip() for x in m.groups())
+    return {"up": up, "bonus": bonus, "down": down, "ratio": ratio}
+
+
 class H(BaseHTTPRequestHandler):
     def reply(self, code: int, data) -> None:
         body = json.dumps(data, ensure_ascii=False).encode()
@@ -270,10 +414,15 @@ class H(BaseHTTPRequestHandler):
                                  "free": shutil.disk_usage(ROOT).free})
             elif path == "/health":
                 self.reply(200, {"ok": True, "queue": work.qsize()})
+            elif path == "/meta":
+                with open(os.path.join(LIBRARY, safe_id(args.get("id", "")), "meta.json"), encoding="utf-8") as f:
+                    self.reply(200, json.load(f))
+            elif path == "/toloka_me":
+                self.reply(200, toloka_me())
             else:
                 self.reply(404, {"error": "not found"})
-        except ValueError as e:
-            self.reply(400, {"error": str(e)})
+        except (ValueError, OSError) as e:
+            self.reply(400, {"error": str(e)[:300]})
 
     def do_POST(self):  # noqa: N802
         if not self.authed():
@@ -315,5 +464,6 @@ if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("KINO_WORKER_TOKEN не задано")
     os.makedirs(LIBRARY, exist_ok=True)
+    intro_scan()
     threading.Thread(target=worker, daemon=True).start()
     ThreadingHTTPServer((BIND, PORT), H).serve_forever()

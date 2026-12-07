@@ -164,6 +164,33 @@ def meta_of(it) -> dict:
         return {}
 
 
+INTRO_CHECKED: dict[int, float] = {}
+
+
+async def sync_intro(it):
+    """Серіали, готові до появи пошуку заставки: воркер шукає її у фоні, тут забираємо результат у базу."""
+    meta = meta_of(it)
+    if meta.get("intro_done") or len(meta.get("files") or []) < 2:
+        return it
+    if time.monotonic() - INTRO_CHECKED.get(it["id"], -1e9) < 120:
+        return it
+    INTRO_CHECKED[it["id"]] = time.monotonic()
+    try:
+        async with httpx.AsyncClient() as c:
+            fresh = await kino.worker("GET", f"/meta?id=k{it['id']}", c)
+    except (httpx.HTTPError, kino.KinoError, ValueError):
+        return it
+    if not fresh.get("intro_done"):
+        return it
+    by_n = {f.get("n"): f.get("intro") for f in fresh.get("files") or []}
+    for f in meta.get("files") or []:
+        if by_n.get(f.get("n")):
+            f["intro"] = by_n[f.get("n")]
+    meta["intro_done"] = 1
+    core.db.x("UPDATE kino_items SET meta=? WHERE id=?", (json.dumps(meta, ensure_ascii=False), it["id"]))
+    return item(it["id"]) or it
+
+
 def ep_label(f: dict, i: int) -> str:
     s, e = kino.episode_of(f.get("src", ""))
     if e:
@@ -222,6 +249,8 @@ async def kino_catalog(request: Request):
     parts = [take_flash(request), W.head("🎬 Кінозал", "Фільми й серіали кіноклубу. Додати — кнопкою праворуч або посиланням у каналі кінозалу.",
                     '<div class="k-headr"><input id="kq" class="k-search" type="search" placeholder="Пошук у кінозалі…" '
                     'aria-label="Пошук у кінозалі"><a class="btn" href="/kino/manage">➕ Додати / керувати</a>'
+                    '<a class="k-btn" href="/kino/random">🎲 Що подивитись?</a>'
+                    '<a class="k-btn" href="/kino/wish">⭐ Бажане</a>'
                     '<a class="k-btn" href="/kino/history">📜 Історія</a>'
                     '<a class="k-btn k-appl" href="/kino/app">📺 Програма</a></div>')]
     if not via_tailnet(request):
@@ -416,10 +445,13 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
                 f'<span class="bar"><i class="w{pct}"></i></span><p><a class="btn" href="/kino">До кінозалу</a></p></div>')
         return kpage(name, body, user)
 
+    it = await sync_intro(it)
     files = meta_of(it).get("files", [])
     if not files:
         return kpage(name, W.empty("Файли фільму не знайдено. Спробуй додати його ще раз.", "🛠️"), user)
     _, f, resume = pick_episode(uid, iid, files, n)
+    intro = f.get("intro") or []
+    intro_attr = f' data-intro="{intro[0]:.1f},{intro[1]:.1f}"' if len(intro) == 2 else ""
     n = f["n"]
     base = media_base(uid, iid, n)
     absolute = W.WEB_URL + base + "master.m3u8"
@@ -437,10 +469,13 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 
     player = f"""<div class="k-player" id="kp" data-src="{esc(base)}master.m3u8" data-iid="{iid}" data-n="{n}"
  data-resume="{int(resume)}" data-dur="{int(f.get('duration') or 0)}" data-hevc="{1 if f.get('vcodec') == 'hevc' else 0}"
- data-next="{next_n}" data-next-href="{esc(next_href)}" data-me="{uid}">
+ data-next="{next_n}" data-next-href="{esc(next_href)}" data-me="{uid}"{intro_attr}>
 <video id="kv" controls playsinline preload="metadata">{tracks}</video>
 <div class="k-over" id="kover" hidden><div><p id="kovertext"></p><button type="button" id="kgo">▶ Приєднатись</button></div></div>
 <div class="k-toast" id="ktoast" hidden></div>
+<button type="button" class="k-skipintro" id="kskip" hidden>⏭ Пропустити заставку</button>
+<div class="k-flies" id="kflies" aria-hidden="true"></div>
+{kinofun.react_bar()}
 </div>
 <div class="k-ctl">
  <button type="button" class="k-room" id="kroom" aria-pressed="true" title="Пауза, перемотка й старт — у всіх однаково">👥 Разом</button>
@@ -459,17 +494,43 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 
     eps = ""
     every = all_episodes(it)
+    tm = await kinotmdb.info(it)
+    tm_eps: dict[tuple, dict] = {}
+    ep_html = ""
+    if it["kind"] == "series" and tm:
+        seasons = sorted({e["key"][0] or 1 for e in every} | {kino.episode_of(f.get("src", ""))[0] or 1})
+        got = await asyncio.gather(*(kinotmdb.season(it, x) for x in seasons[:12]))
+        for x, eps_s in zip(seasons, got):
+            for k, v in eps_s.items():
+                tm_eps[(x, int(k))] = v
+    seen_all = {(r["item_id"], r["n"]): r for r in core.db.q(
+        "SELECT * FROM kino_watch WHERE uid=? AND item_id IN (%s)" % ",".join("?" * len({e["iid"] for e in every} or {iid})),
+        (uid, *({e["iid"] for e in every} or {iid})))}
+
+    def done(i, k):
+        w = seen_all.get((i, k))
+        return bool(w and w["dur"] and w["pos"] > w["dur"] * 0.93)
+
+    if it["kind"] == "series":
+        cs, ce = kino.episode_of(f.get("src", ""))
+        ep_html = kinotmdb.episode_block(tm_eps.get((cs or 1, ce or 0)), ep_label(f, n), done(iid, n))
     if len(every) > 1:
-        seen_all = {(r["item_id"], r["n"]): r for r in core.db.q(
-            "SELECT * FROM kino_watch WHERE uid=? AND item_id IN (%s)" % ",".join("?" * len({e["iid"] for e in every})),
-            (uid, *{e["iid"] for e in every}))}
         links = []
         for e in every:
-            w = seen_all.get((e["iid"], e["n"]))
-            mark = " ✓" if w and w["dur"] and w["pos"] > w["dur"] * 0.93 else ""
+            mark = " ✓" if done(e["iid"], e["n"]) else ""
             cur = ' aria-current="page"' if e["iid"] == iid and e["n"] == n else ""
-            links.append(f'<a href="/kino/{e["iid"]}?n={e["n"]}"{cur}>{esc(ep_label(e["f"], e["n"]))}{mark}</a>')
-        eps = f'<section class="card k-epcard"><h2>Серії · {len(every)}</h2><nav class="k-eps" aria-label="Серії">{"".join(links)}</nav></section>'
+            te = tm_eps.get((e["key"][0] or 1, e["key"][1]))
+            if te:
+                img = (f'<img src="{esc(te["still"])}" alt="" loading="lazy" decoding="async">' if te.get("still")
+                       else '<span class="k-nostill" aria-hidden="true"></span>')
+                links.append(f'<a class="k-ep2" href="/kino/{e["iid"]}?n={e["n"]}"{cur}>{img}'
+                             f'<b>{esc(ep_label(e["f"], e["n"]))}{mark}</b><span>{esc(te.get("name") or "")}</span></a>')
+            else:
+                links.append(f'<a href="/kino/{e["iid"]}?n={e["n"]}"{cur}>{esc(ep_label(e["f"], e["n"]))}{mark}</a>')
+        cls = "k-eps k-eps2" if tm_eps else "k-eps"
+        eps = f'<section class="card k-epcard"><h2>Серії · {len(every)}</h2><nav class="{cls}" aria-label="Серії">{"".join(links)}</nav></section>'
+    ours = {r["tmdb_id"]: r["id"] for r in core.db.q(
+        "SELECT id, tmdb_id FROM kino_items WHERE guild_id=? AND state='ready' AND tmdb_id IS NOT NULL", (W.guild_id(),))}
 
     who_rows = []
     for w in watchers(iid, n if it["kind"] == "series" else None):
@@ -486,14 +547,19 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     side = f"""<aside class="k-side">
 <div class="card">{poster_html(it, "side")}
 <h1 class="k-h1">{esc(name)}</h1>
+{kinotmdb.facts(tm)}
 <p class="muted small">{" · ".join(sub)}</p>
+{kinotmdb.next_air(tm)}
 {f'<p class="small">{esc(it["overview"])}</p>' if it["overview"] else ""}
 <p class="muted small">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>
 {del_form(it, csrf_token(request), "/kino", "k-x", "🗑️ Видалити з кінозалу")}</div>
 <section class="card"><h2>{"Хто дивився цю серію" if it["kind"] == "series" else "Хто дивився"}</h2>{who}</section>
 </aside>"""
     note = "" if via_tailnet(request) else tailnet_note()
-    body = f'{note}<div class="k-watch"><div class="k-main">{player}{eps}</div>{side}</div>'
+    heat = kinofun.heatmap(iid, n, f.get("duration") or 0)
+    extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
+    body = (f'{kinotmdb.hero(tm)}{take_flash(request)}{note}<div class="k-watch"><div class="k-main">{player}{ep_html}'
+            f'{heat}{eps}{extra}</div>{side}</div>')
     return kpage(name, body, user, player=True)
 
 
@@ -734,11 +800,13 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
             room.playing, room.pos, room.at, room.by = False, clamp(hello.get("pos")), time.monotonic(), 0
         room.peers[ws] = uid
         await room.broadcast("join")
+        kinofun.live_update(iid, n, room, force=True)
         while True:
             d = await ws.receive_json()
             t = d.get("t")
             if t == "ping":
                 await ws.send_json({"t": "pong", "c": d.get("c")})
+                kinofun.live_update(iid, n, room)             # «ще дивимось» для бота
                 continue
             now = time.monotonic()
             stamps = [s for s in stamps if now - s < 5] + [now]
@@ -752,6 +820,17 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
                     room.playing = False
                 room.pos, room.at, room.by = pos, now, uid
                 await room.broadcast(t)
+                if t != "seek":
+                    kinofun.live_update(iid, n, room, force=True)
+            elif t == "react" and d.get("e") in kinofun.REACTS:
+                pos = room.now_pos()
+                kinofun.save_react(iid, n, uid, pos, d["e"])
+                msg = {"t": "react", "e": d["e"], "by": str(uid), "name": W.dirs.name(uid), "pos": round(pos, 1)}
+                for peer in list(room.peers):
+                    try:
+                        await peer.send_json(msg)
+                    except Exception:  # noqa: BLE001
+                        pass
     except (WebSocketDisconnect, asyncio.TimeoutError, ValueError, KeyError, TypeError, RuntimeError):
         pass
     finally:
@@ -760,6 +839,7 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
             await room.broadcast("leave")
         elif rooms.get(key) is room:
             rooms.pop(key, None)
+        kinofun.live_update(iid, n, room, force=True)
 
 
 def clamp(v) -> float:
@@ -966,7 +1046,9 @@ async def kino_manage(request: Request, q: str = ""):
         return deny
     tok = csrf_token(request)
     gid = W.guild_id()
-    parts = [W.head("➕ Додати й керувати", '<a href="/kino">← до кінозалу</a>'), take_flash(request)]
+    parts = [W.head("➕ Додати й керувати", '<a href="/kino">← до кінозалу</a>',
+                    '<a class="k-btn" href="/kino/wish">⭐ Бажане</a><a class="k-btn" href="/kino/torrents">📊 Торенти</a>'),
+             take_flash(request)]
     parts.append(f"""<section class="card"><h2>Посилання</h2>
 <form method="post" action="/kino/manage/add" class="k-form">
 <input type="hidden" name="csrf" value="{esc(tok)}">
@@ -991,22 +1073,35 @@ async def kino_manage(request: Request, q: str = ""):
         for k in [k for k, v in _found.items() if now - v[0] > 3600]:
             _found.pop(k, None)
         rows = []
-        for r in rels[:25]:
+        for i, r in enumerate(rels[:25]):
             k = secrets.token_urlsafe(9)
             _found[k] = (now, user["id"], r)
-            tags = "".join(f'<span class="k-q">{esc(t)}</span>' for t in kino.tags_for(r))
+            tags = ("".join(f'<span class="k-q">{esc(t)}</span>' for t in kino.tags_for(r))
+                    + ('<span class="k-q k-best">⭐ найкраще</span>' if i == 0 else ""))
+            seeds = ("k-seed dead" if r.seeders == 0 else "k-seed low" if r.seeders < 5 else "k-seed")
+            seed_t = "мертва роздача — не скачається" if r.seeders == 0 else f"{r.seeders} сідів"
+            tl = ""
+            if r.details.startswith(("https://toloka.to/", "http://toloka.to/")):
+                tl = (f'<a class="k-tl" href="{esc(r.details)}" target="_blank" rel="noopener noreferrer" '
+                      f'title="Відкриється, лише якщо ти залогінений на toloka.to">🔗 На Толоці</a>')
             rows.append(f'<li class="k-rel"><div><b>{esc(r.title)}</b><span class="k-tags">{tags}</span>'
-                        f'<span class="muted small">{kino.gb(r.size)} · {r.seeders} сідів</span></div>'
-                        f'<form method="post" action="/kino/manage/add"><input type="hidden" name="csrf" value="{esc(tok)}">'
-                        f'<input type="hidden" name="pick" value="{k}"><button type="submit">Качати</button></form></li>')
+                        f'<span class="muted small">{kino.gb(r.size)} · <span class="{seeds}">{seed_t}</span></span></div>'
+                        f'<div class="k-acts">{tl}<form method="post" action="/kino/wish/add">'
+                        f'<input type="hidden" name="csrf" value="{esc(tok)}"><input type="hidden" name="pick" value="{k}">'
+                        f'<input type="hidden" name="q" value="{esc(q)}"><button type="submit" class="k-wishb" '
+                        f'title="Не качати зараз — додати в список бажаного (звідти й рулетка)">⭐ У бажане</button></form>'
+                        f'<form method="post" action="/kino/manage/add" class="k-get">'
+                        f'<input type="hidden" name="csrf" value="{esc(tok)}">'
+                        f'<input type="hidden" name="pick" value="{k}"><button type="submit">Качати</button></form></div></li>')
         if rows:
             res_html = f'<ul class="k-rels">{"".join(rows)}</ul>'
         elif not res_html:
             res_html = '<p class="muted">На Толоці нічого підходящого. Спробуй англійську назву.</p>'
     parts.append(f"""<section class="card"><h2>Пошук на Толоці</h2>
-<form method="get" action="/kino/manage" class="k-form"><input class="k-in" name="q" value="{esc(q)}" placeholder="Назва фільму чи серіалу (або посилання)" aria-label="Назва">
+<form method="get" action="/kino/manage" class="k-form k-find"><input class="k-in" name="q" value="{esc(q)}" placeholder="Назва фільму чи серіалу (або посилання)" aria-label="Назва">
 <button type="submit">Шукати</button></form>
-{('<p class="muted small">⭐ — найкраще для браузера: 1080p, H.264, з українською.</p>' if q else "")}{res_html}</section>""")
+{('<p class="muted small">⭐ — найкраще для браузера: 1080p, з українською, багато сідів. '
+   '🔗 «На Толоці» — опис роздачі, скріншоти й коментарі (треба бути залогіненим на toloka.to).</p>' if q else "")}{res_html}</section>""")
 
     items = core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND state!='removed' ORDER BY id DESC LIMIT 60", (gid,))
     try:
@@ -1019,24 +1114,126 @@ async def kino_manage(request: Request, q: str = ""):
         disk = ""
     rows = []
     for it in items:
-        pct = int(100 * (it["pct"] or 0))
-        st = STATE_UA.get(it["state"], it["state"])
-        if it["state"] in ("downloading", "processing"):
-            st += f" {pct}%"
-        if it["state"] == "error" and it["error"]:
-            st += f": {it['error']}"
+        st, pct, show = item_status(it)
         act = f'<a class="k-btn" href="/kino/manage/{it["id"]}">Відкрити</a>'
         if it["state"] == "ready":
             act = f'<a class="k-btn" href="/kino/{it["id"]}">▶ Дивитись</a>'
-        rows.append(f'<li class="k-item"><div><b>{esc(it["title"])}</b>'
-                    f'<span class="muted small">{esc(st)} · {kino.gb(it["size"] or 0)} · {esc(W.dirs.name(it["added_by"]))}</span></div>'
+        bar = f'<span class="bar k-pbar"{"" if show else " hidden"}><i class="w{pct}"></i></span>'
+        rows.append(f'<li class="k-item" data-id="{it["id"]}" data-state="{esc(it["state"])}"><div><b>{esc(it["title"])}</b>'
+                    f'<span class="muted small"><span class="k-st">{esc(st)}</span> · {kino.gb(it["size"] or 0)} · '
+                    f'{esc(W.dirs.name(it["added_by"]))}</span>{bar}</div>'
                     f'<div class="k-acts">{act}<form method="post" action="/kino/manage/{it["id"]}/delete" class="k-del">'
                     f'<input type="hidden" name="csrf" value="{esc(tok)}"><button type="submit" class="k-x" '
                     f'aria-label="Видалити {esc(it["title"])}">🗑️</button></form></div></li>')
     parts.append(f'<section class="card"><h2>Усе в кінозалі</h2>{disk}'
-                 f'<ul class="k-items">{"".join(rows) or "<li class=muted>Поки порожньо.</li>"}</ul></section>')
-    busy = any(it["state"] in ("meta", "downloading", "processing") for it in items)
-    return kpage("Керування кінозалом", "".join(parts), user, refresh=0 if q or not busy else 20)
+                 f'<ul class="k-items" id="kitems">{"".join(rows) or "<li class=muted>Поки порожньо.</li>"}</ul></section>')
+    return kpage("Керування кінозалом", "".join(parts), user)   # стан оновлює kino.js кожні 5 с
+
+
+ACTIVE_UA = ("meta", "downloading", "processing")
+
+
+def item_status(it) -> tuple[str, int, bool]:
+    """→ (текст статусу, відсоток, чи показувати смужку) — однаково для сторінки і живого оновлення."""
+    pct = int(100 * (it["pct"] or 0))
+    st = STATE_UA.get(it["state"], it["state"])
+    bar = it["state"] in ("downloading", "processing")
+    if bar:
+        st += f" {pct}%"
+    if it["state"] == "downloading":
+        if it["speed"]:
+            st += f" · {it['speed'] / 2**20:.1f} МБ/с".replace(".", ",")
+        if 0 < (it["eta"] or 0) < 8640000:
+            st += f" · ще ~{fmt_time(it['eta'])}"
+        elif not it["speed"]:
+            st += " · чекаю сідів…"
+    if it["state"] == "error" and it["error"]:
+        st += f": {it['error']}"
+    return st, pct, bar
+
+
+@app.get("/kino/api/progress")
+async def kino_progress(request: Request):
+    """Стан записів для живого оновлення сторінки керування (без перезавантаження)."""
+    if not request.session.get("uid") or not kino_ok(int(request.session["uid"])):
+        return JSONResponse({"items": []}, status_code=401)
+    out = []
+    for it in core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND state!='removed' ORDER BY id DESC LIMIT 60",
+                        (W.guild_id(),)):
+        text, pct, bar = item_status(it)
+        out.append({"id": it["id"], "state": it["state"], "text": text, "pct": pct, "bar": bar})
+    return JSONResponse({"items": out}, headers={"Cache-Control": "no-store"})
+
+
+QB_STATE = {"downloading": "⬇️ качається", "stalledDL": "⏳ чекає сідів", "metaDL": "⏳ метадані", "forcedDL": "⬇️ качається",
+            "pausedDL": "⏸ на паузі", "stoppedDL": "⏸ на паузі", "uploading": "⬆️ роздається", "stalledUP": "🌱 на роздачі",
+            "forcedUP": "⬆️ роздається", "pausedUP": "✅ скачано", "stoppedUP": "✅ скачано", "queuedDL": "🕒 у черзі",
+            "queuedUP": "🕒 у черзі", "checkingDL": "🔍 перевірка", "checkingUP": "🔍 перевірка", "error": "❌ помилка",
+            "missingFiles": "❌ немає файлів", "moving": "📦 переносить"}
+
+
+def speed(b: float) -> str:
+    return f"{b / 2**20:.1f} МБ/с".replace(".", ",") if b >= 2**20 else f"{b / 1024:.0f} КБ/с"
+
+
+@app.get("/kino/torrents", response_class=HTMLResponse)
+async def kino_torrents(request: Request):
+    """Статистика торентів кіноклубу: qBittorrent (скачано / роздано) і рейтинг акаунта на Толоці."""
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    parts = [W.head("📊 Торенти", "Скільки скачали й роздали — наш qBittorrent і акаунт кіноклубу на Толоці.",
+                    '<a class="k-btn" href="/kino/manage">← до керування</a>')]
+    async with httpx.AsyncClient() as c:
+        try:
+            q = kino_engine.qbit()
+            s = (await q.call("GET", "/sync/maindata")).json().get("server_state", {})
+            ts = await q.all()
+        except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+            s, ts = None, []
+            parts.append(f'<section class="card"><p class="k-err">qBittorrent не відповів: {esc(str(e))}</p></section>')
+        try:
+            tl = await kino.worker("GET", "/toloka_me", c)
+        except (kino.KinoError, httpx.HTTPError) as e:
+            tl = {"error": str(e)}
+    if s is not None:
+        dl, ul = s.get("alltime_dl") or 0, s.get("alltime_ul") or 0
+        ratio = ul / dl if dl else 0
+        cls = "bad" if ratio < 0.3 else "warn" if ratio < 1 else "good"
+        parts.append('<section class="grid kpis" aria-label="qBittorrent">'
+                     + W.kpi("Скачано за весь час", kino.gb(dl), f"цього запуску {kino.gb(s.get('dl_info_data') or 0)}")
+                     + W.kpi("Роздано за весь час", kino.gb(ul), f"цього запуску {kino.gb(s.get('up_info_data') or 0)}")
+                     + W.kpi("Співвідношення", f'<span class="k-ratio {cls}">{ratio:.2f}</span>', "роздано / скачано")
+                     + W.kpi("Зараз", f"⬇ {speed(s.get('dl_info_speed') or 0)}",
+                             f"⬆ {speed(s.get('up_info_speed') or 0)} · {s.get('total_peer_connections') or 0} з'єднань")
+                     + "</section>")
+        if ratio < 0.5 and dl > 5 * 2**30:
+            parts.append('<div class="k-note">⚠️ Роздаємо набагато менше, ніж качаємо. Толока стежить за рейтингом: '
+                         'якщо він впаде надто низько, акаунт можуть обмежити. Допомагає тримати скачане на роздачі '
+                         'і відкрити порт для qBittorrent (зараз до нас майже ніхто не може підключитись).</div>')
+    if "error" in tl:
+        why = "сесія на Толоці злетіла — перезайди в Jackett" if tl["error"] == "login" else tl["error"]
+        parts.append(f'<section class="card"><h2>Акаунт на Толоці</h2><p class="muted">Не вдалося взяти рейтинг: {esc(why)}</p></section>')
+    else:
+        parts.append('<section class="card"><h2>Акаунт кіноклубу на Толоці</h2><div class="grid kpis">'
+                     + W.kpi("Роздано", esc(tl["up"]), "так рахує трекер")
+                     + W.kpi("Бонус", esc(tl["bonus"]), "за сидування")
+                     + W.kpi("Скачано", esc(tl["down"]), "")
+                     + W.kpi("Рейтинг", esc(tl["ratio"]), "(роздано + бонус) / скачано")
+                     + '</div><p class="muted small">Толока оновлює ці цифри із запізненням — після анонсів клієнта на трекер.</p></section>')
+    if ts:
+        peak = max((t.get("uploaded") or 0) for t in ts) or 1
+        trs = []
+        for t in sorted(ts, key=lambda t: -(t.get("added_on") or 0)):
+            trs.append(f'<tr><td>{esc(t.get("name", "?"))}</td><td>{esc(QB_STATE.get(t.get("state", ""), t.get("state", "")))}</td>'
+                       f'<td{W.NUM}>{kino.gb(t.get("downloaded") or 0)}</td><td{W.NUM}>{kino.gb(t.get("uploaded") or 0)}</td>'
+                       f'<td>{W.bar(t.get("uploaded") or 0, peak)}</td><td{W.NUM}>{(t.get("ratio") or 0):.2f}</td>'
+                       f'<td{W.NUM}>{t.get("num_seeds", 0)} / {t.get("num_leechs", 0)}</td>'
+                       f'<td{W.NUM}>{speed(t.get("upspeed") or 0) if t.get("upspeed") else "—"}</td></tr>')
+        parts.append('<section class="card"><h2>Роздачі в qBittorrent</h2>'
+                     + W.table("Роздачі", ["Назва", "Стан", "#Скачано", "#Роздано", "", "#Рейтинг", "#Сіди / лічери",
+                                           "#Віддаємо"], trs) + "</section>")
+    return kpage("Торенти", "".join(parts), user)
 
 
 async def search_releases(q: str) -> list:
@@ -1201,3 +1398,7 @@ def del_form(it, tok: str, back: str, cls: str, label: str) -> str:
     return (f'<form method="post" action="/kino/manage/{it["id"]}/delete" class="k-del">'
             f'<input type="hidden" name="csrf" value="{esc(tok)}"><input type="hidden" name="back" value="{esc(back)}">'
             f'<button type="submit" class="{cls}"{aria}>{label}</button></form>')
+
+
+import kinofun  # noqa: E402
+import kinotmdb  # noqa: E402 — реакції, бажане, рулетка, «хто дивиться» (маршрути реєструються при імпорті)

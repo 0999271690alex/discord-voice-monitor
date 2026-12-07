@@ -1,0 +1,258 @@
+"""TMDB для сторінки фільму: фон, рейтинг, жанри, актори, трейлер, «схоже», назви й кадри серій, наступна серія.
+
+Усе береться сервером і кешується в базі (kino_tmdb), браузер тягне лише картинки з image.tmdb.org
+і, якщо натиснути «▶ Трейлер», плеєр youtube-nocookie.com.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import time
+
+import httpx
+
+import kino
+from web import core, esc
+
+core.db.c.executescript("""
+CREATE TABLE IF NOT EXISTS kino_tmdb(key TEXT PRIMARY KEY, data TEXT, ts INTEGER);
+""")
+
+API = "https://api.themoviedb.org/3"
+IMG = "https://image.tmdb.org/t/p/"
+TTL_INFO = 2 * 86400          # дата наступної серії змінюється — оновлюємо раз на дві доби
+TTL_SEASON = 7 * 86400
+MONTHS = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня",
+          "листопада", "грудня"]
+_locks: dict[str, asyncio.Lock] = {}
+
+
+async def _get(c: httpx.AsyncClient, path: str, **params) -> dict | None:
+    r = await c.get(API + path, params=params, headers={"Authorization": f"Bearer {kino.TMDB_TOKEN}"}, timeout=10)
+    return r.json() if r.status_code == 200 else None
+
+
+async def _cached(key: str, ttl: int, fetch) -> dict | None:
+    row = core.db.q("SELECT data, ts FROM kino_tmdb WHERE key=?", (key,))
+    if row and time.time() - row[0]["ts"] < ttl:
+        return json.loads(row[0]["data"])
+    lock = _locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        row = core.db.q("SELECT data, ts FROM kino_tmdb WHERE key=?", (key,))
+        if row and time.time() - row[0]["ts"] < ttl:
+            return json.loads(row[0]["data"])
+        try:
+            async with httpx.AsyncClient() as c:
+                data = await asyncio.wait_for(fetch(c), 12)
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
+            data = None
+        if data is None:                       # TMDB недоступний — краще старе, ніж нічого
+            return json.loads(row[0]["data"]) if row else None
+        core.db.x("INSERT OR REPLACE INTO kino_tmdb(key, data, ts) VALUES(?,?,?)",
+                  (key, json.dumps(data, ensure_ascii=False), int(time.time())))
+        return data
+
+
+def _year(d: str | None) -> int | None:
+    return int(d[:4]) if d and d[:4].isdigit() else None
+
+
+def _cert_movie(x: dict) -> str:
+    res = {r["iso_3166_1"]: r for r in (x.get("release_dates") or {}).get("results", [])}
+    for cc in ("UA", "US", "GB", "DE"):
+        for d in (res.get(cc) or {}).get("release_dates", []):
+            if d.get("certification"):
+                return d["certification"]
+    return ""
+
+
+def _cert_tv(x: dict) -> str:
+    res = {r["iso_3166_1"]: r.get("rating") for r in (x.get("content_ratings") or {}).get("results", [])}
+    return next((res[cc] for cc in ("UA", "US", "GB", "DE") if res.get(cc)), "")
+
+
+async def _fetch_info(c: httpx.AsyncClient, kind: str, tid: int) -> dict | None:
+    path = f"/{'tv' if kind == 'series' else 'movie'}/{tid}"
+    extra = "credits,videos,recommendations,external_ids," + ("content_ratings" if kind == "series" else "release_dates")
+    x = await _get(c, path, language="uk-UA", append_to_response=extra, include_video_language="uk,en,null")
+    if not x:
+        return None
+    vids = (x.get("videos") or {}).get("results", [])
+    if not any(v.get("type") == "Trailer" for v in vids):          # українського трейлера нема — беремо англійський
+        en = await _get(c, path + "/videos", language="en-US")
+        vids += (en or {}).get("results", [])
+    yt = [v for v in vids if v.get("site") == "YouTube" and v.get("type") in ("Trailer", "Teaser")]
+    yt.sort(key=lambda v: (v.get("iso_639_1") != "uk", v.get("type") != "Trailer", not v.get("official")))
+    runtime = x.get("runtime") or (x.get("episode_run_time") or [None])[0]
+    nxt = x.get("next_episode_to_air") or None
+    return {
+        "kind": kind, "id": tid,
+        "backdrop": IMG + "w1280" + x["backdrop_path"] if x.get("backdrop_path") else None,
+        "rating": round(x.get("vote_average") or 0, 1), "votes": x.get("vote_count") or 0,
+        "genres": [g["name"] for g in x.get("genres") or []],
+        "runtime": runtime, "cert": _cert_tv(x) if kind == "series" else _cert_movie(x),
+        "tagline": x.get("tagline") or "",
+        "imdb": (x.get("external_ids") or {}).get("imdb_id") or x.get("imdb_id"),
+        "status": x.get("status") or "",
+        "seasons": x.get("number_of_seasons"),
+        "next": {"date": nxt.get("air_date"), "s": nxt.get("season_number"), "e": nxt.get("episode_number"),
+                 "name": nxt.get("name") or ""} if nxt else None,
+        "trailer": yt[0]["key"] if yt else None,
+        "cast": [{"name": p.get("name"), "role": p.get("character") or "",
+                  "photo": IMG + "w185" + p["profile_path"] if p.get("profile_path") else None}
+                 for p in ((x.get("credits") or {}).get("cast") or [])[:12]],
+        "similar": [{"id": r["id"], "kind": "series" if r.get("media_type") == "tv" else "movie",
+                     "title": r.get("title") or r.get("name") or "", "year": _year(r.get("release_date") or r.get("first_air_date")),
+                     "poster": IMG + "w185" + r["poster_path"] if r.get("poster_path") else None,
+                     "rating": round(r.get("vote_average") or 0, 1)}
+                    for r in ((x.get("recommendations") or {}).get("results") or [])[:12] if r.get("poster_path")],
+    }
+
+
+async def info(it) -> dict | None:
+    if not kino.TMDB_TOKEN or not it["tmdb_id"]:
+        return None
+    kind = it["kind"] or "movie"
+    return await _cached(f"{kind}:{it['tmdb_id']}", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
+
+
+def _generic(name: str, n: int) -> bool:
+    return not name or name.strip().lower() in (f"епізод {n}", f"серія {n}", f"episode {n}")
+
+
+async def _fetch_season(c: httpx.AsyncClient, tid: int, s: int) -> dict | None:
+    uk = await _get(c, f"/tv/{tid}/season/{s}", language="uk-UA")
+    if not uk:
+        return None
+    en = None
+    eps = {}
+    for e in uk.get("episodes") or []:
+        n = e.get("episode_number")
+        name, ov = e.get("name") or "", e.get("overview") or ""
+        if _generic(name, n) or not ov:              # не перекладено — беремо англійською
+            if en is None:
+                en = {x.get("episode_number"): x for x in ((await _get(c, f"/tv/{tid}/season/{s}", language="en-US"))
+                                                           or {}).get("episodes") or []}
+            ex = en.get(n) or {}
+            name = name if not _generic(name, n) else (ex.get("name") or name)
+            ov = ov or ex.get("overview") or ""
+        eps[str(n)] = {"name": name, "overview": ov[:700], "date": e.get("air_date"),
+                       "still": IMG + "w300" + e["still_path"] if e.get("still_path") else None,
+                       "rating": round(e.get("vote_average") or 0, 1)}
+    return {"eps": eps}
+
+
+async def season(it, s: int) -> dict:
+    if not kino.TMDB_TOKEN or not it["tmdb_id"] or it["kind"] != "series":
+        return {}
+    d = await _cached(f"tv:{it['tmdb_id']}:s{s}", TTL_SEASON, lambda c: _fetch_season(c, it["tmdb_id"], s))
+    return (d or {}).get("eps") or {}
+
+
+# ─── HTML ───────────────────────────────────────────────────────────────────
+
+def date_ua(d: str | None) -> str:
+    try:
+        x = dt.date.fromisoformat(d or "")
+    except ValueError:
+        return ""
+    return f"{x.day} {MONTHS[x.month - 1]}" + ("" if x.year == dt.date.today().year else f" {x.year}")
+
+
+def hero(tm: dict | None) -> str:
+    if not tm or not tm.get("backdrop"):
+        return ""
+    return (f'<div class="k-hero" aria-hidden="true"><img src="{esc(tm["backdrop"])}" alt="" decoding="async"></div>')
+
+
+def facts(tm: dict | None) -> str:
+    """Рядок під назвою: ★ рейтинг · жанри · тривалість · вік + посилання на IMDb і TMDB."""
+    if not tm:
+        return ""
+    bits = []
+    if tm.get("rating") and tm.get("votes", 0) >= 20:
+        r = f'{tm["rating"]:.1f}'.replace(".", ",")
+        bits.append(f'<span class="k-rate" title="Оцінка на TMDB, {tm["votes"]} голосів">★ {r}</span>')
+    if tm.get("cert"):
+        bits.append(f'<span class="k-cert" title="Вікове обмеження">{esc(tm["cert"])}</span>')
+    if tm.get("genres"):
+        bits.append(esc(", ".join(tm["genres"][:3]).lower()))
+    if tm.get("runtime"):
+        h, m = divmod(int(tm["runtime"]), 60)
+        bits.append((f"{h} год {m} хв" if h else f"{m} хв") + (" серія" if tm["kind"] == "series" else ""))
+    links = []
+    if tm.get("imdb"):
+        links.append(f'<a href="https://www.imdb.com/title/{esc(tm["imdb"])}/" target="_blank" rel="noopener noreferrer">IMDb ↗</a>')
+    links.append(f'<a href="https://www.themoviedb.org/{"tv" if tm["kind"] == "series" else "movie"}/{tm["id"]}" '
+                 'target="_blank" rel="noopener noreferrer">TMDB ↗</a>')
+    tag = f'<p class="k-tagline">«{esc(tm["tagline"])}»</p>' if tm.get("tagline") else ""
+    return (f'{tag}<p class="k-facts">{" · ".join(bits)}</p>'
+            f'<p class="k-ext small">{" · ".join(links)}</p>')
+
+
+def next_air(tm: dict | None) -> str:
+    if not tm or tm.get("kind") != "series":
+        return ""
+    nx = tm.get("next")
+    if nx and nx.get("date"):
+        when = date_ua(nx["date"])
+        ep = f"S{nx['s']:02d}E{nx['e']:02d}" if nx.get("s") and nx.get("e") else "Нова серія"
+        nm = f" «{esc(nx['name'])}»" if nx.get("name") and not _generic(nx["name"], nx.get("e") or 0) else ""
+        return f'<p class="k-next">📅 <b>{ep}</b>{nm} виходить <b>{when}</b></p>'
+    if tm.get("status") in ("Ended", "Canceled"):
+        return f'<p class="k-next muted">🏁 Серіал {"завершено" if tm["status"] == "Ended" else "закрили"}' + (
+            f' · {tm["seasons"]} сезонів' if tm.get("seasons") else "") + "</p>"
+    return ""
+
+
+def episode_block(ep: dict | None, label: str, watched: bool) -> str:
+    """Поточна серія: кадр, назва, опис (схований під спойлер, поки не подивився)."""
+    if not ep:
+        return ""
+    still = f'<img class="k-still" src="{esc(ep["still"])}" alt="" loading="lazy" decoding="async">' if ep.get("still") else ""
+    when = f' · вийшла {date_ua(ep["date"])}' if ep.get("date") else ""
+    ov = ""
+    if ep.get("overview"):
+        ov = (f'<details class="k-spoil"{" open" if watched else ""}><summary>Про що серія'
+              f'{"" if watched else " — спойлер, натисни"}</summary><p class="small">{esc(ep["overview"])}</p></details>')
+    return (f'<section class="card k-ep">{still}<div><h2>{esc(label)} · {esc(ep.get("name") or "")}</h2>'
+            f'<p class="muted small">{"★ " + str(ep["rating"]).replace(".", ",") if ep.get("rating") else ""}{when}</p>'
+            f'{ov}</div></section>')
+
+
+def trailer(tm: dict | None) -> str:
+    if not tm or not tm.get("trailer"):
+        return ""
+    return (f'<section class="card k-trailer"><h2>Трейлер</h2>'
+            f'<button type="button" class="k-tr" id="ktrailer" data-yt="{esc(tm["trailer"])}">'
+            f'<span>▶ Дивитись трейлер</span></button>'
+            f'<p class="muted small">Відкриється тут же, з YouTube.</p></section>')
+
+
+def cast(tm: dict | None) -> str:
+    if not tm or not tm.get("cast"):
+        return ""
+    li = []
+    for p in tm["cast"]:
+        ph = (f'<img src="{esc(p["photo"])}" alt="" loading="lazy" decoding="async">' if p.get("photo")
+              else '<span class="k-noface" aria-hidden="true">👤</span>')
+        li.append(f'<li>{ph}<b>{esc(p["name"] or "")}</b><span class="muted small">{esc(p["role"])}</span></li>')
+    return f'<section class="card"><h2>Актори</h2><ul class="k-cast">{"".join(li)}</ul></section>'
+
+
+def similar(tm: dict | None, ours: dict[int, int]) -> str:
+    """«Схоже на це»: якщо вже є в кінозалі — дивимось у нас, інакше — сторінка на TMDB."""
+    if not tm or not tm.get("similar"):
+        return ""
+    li = []
+    for r in tm["similar"]:
+        name = esc(r["title"]) + (f" ({r['year']})" if r.get("year") else "")
+        if r["id"] in ours:
+            href, attrs, badge = f"/kino/{ours[r['id']]}", "", '<span class="k-have">▶ є в кінозалі</span>'
+        else:
+            href = f"https://www.themoviedb.org/{'tv' if r['kind'] == 'series' else 'movie'}/{r['id']}"
+            attrs, badge = ' target="_blank" rel="noopener noreferrer"', ""
+        li.append(f'<li><a href="{esc(href)}"{attrs}><img src="{esc(r["poster"])}" alt="" loading="lazy" decoding="async">'
+                  f'<span>{name}</span>{badge}</a></li>')
+    return f'<section class="card"><h2>Схоже на це</h2><ul class="k-sim">{"".join(li)}</ul></section>'

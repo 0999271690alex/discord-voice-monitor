@@ -187,7 +187,7 @@ public class PlayerActivity extends Activity {
 
         @Override
         public void onPlaybackStateChanged(int state) {
-            if (state == Player.STATE_READY) apply();
+            if (state == Player.STATE_READY) apply(false);
             if (state == Player.STATE_ENDED) {
                 savePos(true);
                 if (nextN != null) {
@@ -223,6 +223,28 @@ public class PlayerActivity extends Activity {
         ignoreUntil = SystemClock.elapsedRealtime() + ms;
     }
 
+    // Стрибок, щоб наздогнати інших: поки нове місце вантажиться, спільна позиція тікає вперед,
+    // тому стрибаємо з запасом і не женемося знову, доки попередній стрибок не доїхав.
+    private long lastJump;
+    private double lead = 1;
+
+    private void jump(double t, boolean ahead) {
+        long now = SystemClock.elapsedRealtime();
+        if (ahead) {
+            lead = now - lastJump < 15_000 ? Math.min(lead * 2, 8) : 1;
+            t += lead;
+        }
+        long dur = player.getDuration();
+        if (dur != C.TIME_UNSET && dur > 1000) t = Math.min(t, dur / 1000.0 - 1);
+        lastJump = now;
+        ignore(1500);
+        player.seekTo((long) (Math.max(0, t) * 1000));
+    }
+
+    private boolean jumpedRecently() {
+        return SystemClock.elapsedRealtime() - lastJump < 4000;
+    }
+
     private void local(String type) {
         if (st == null) return;
         boolean playing = "play".equals(type) || (!"pause".equals(type) && st.playing);
@@ -231,11 +253,11 @@ public class PlayerActivity extends Activity {
     }
 
     /** Підігнати програвач під стан кімнати. */
-    private void apply() {
+    private void apply(boolean fromRoom) {        // fromRoom — свіжа команда кімнати (чиясь перемотка)
         if (st == null || player.getPlaybackState() == Player.STATE_IDLE) return;
         ignore(600);
         double exp = expected();
-        if (Math.abs(pos() - exp) > 1.0) player.seekTo((long) (exp * 1000));
+        if (Math.abs(pos() - exp) > 1.0 && (fromRoom || !jumpedRecently())) jump(exp + (st.playing ? 1 : 0), false);   // +1 с на довантаження
         if (player.getPlayWhenReady() != st.playing) player.setPlayWhenReady(st.playing);
         if (!st.playing) player.setPlaybackSpeed(1f);
     }
@@ -251,12 +273,16 @@ public class PlayerActivity extends Activity {
             double d = pos() - expected();
             if (st.playing) {
                 if (!player.getPlayWhenReady()) { ignore(600); player.setPlayWhenReady(true); return; }
-                if (Math.abs(d) > 1.5) { ignore(600); player.seekTo((long) (expected() * 1000)); player.setPlaybackSpeed(1f); }
+                if (Math.abs(d) > 1.5) {
+                    if (jumpedRecently()) return;               // попередній стрибок ще вантажиться
+                    player.setPlaybackSpeed(1f);
+                    jump(expected(), d < 0);
+                }
                 else if (Math.abs(d) > 0.3) player.setPlaybackSpeed(d > 0 ? 0.95f : 1.05f);
                 else player.setPlaybackSpeed(1f);
             } else {
                 if (player.getPlayWhenReady()) { ignore(600); player.setPlayWhenReady(false); }
-                if (Math.abs(d) > 0.5) { ignore(600); player.seekTo((long) (expected() * 1000)); }
+                if (Math.abs(d) > 0.5 && !jumpedRecently()) jump(expected(), false);
             }
         }
     };
@@ -403,7 +429,7 @@ public class PlayerActivity extends Activity {
                 toast("👥 Дивишся разом з іншими: " + (now.size() - 1));
             }
         }
-        apply();
+        apply(true);
     }
 
     // ── Пульт ───────────────────────────────────────────────────────────────

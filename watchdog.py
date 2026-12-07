@@ -9,7 +9,9 @@
   (meta gateway_alive / /opt/music-bot/data/alive) → restart;
 - сайт не відповідає на /healthz локально двічі поспіль → restart voicemon-web;
 - сайт працює локально, але не відкривається ззовні (Tailscale Funnel) → restart tailscaled;
-- на диску менше ніж DISK_MIN_PCT % вільного місця → лише сповіщення.
+- на диску менше ніж DISK_MIN_PCT % вільного місця → лише сповіщення;
+- кінозал (CT 102: воркер, qBittorrent, Jackett) не відповідає KINO_FAILS хв → лише сповіщення
+  (лікує його свій сторож у контейнері, kino_watchdog.py).
 Перезапусків одного сервісу — не більше MAX_RESTARTS за годину, далі тільки сповіщення «не можу підняти».
 Сповіщення: особисте повідомлення від бота (через REST з його токеном, тож працює й коли сам бот лежить)
 власнику сервера або WATCHDOG_USER з .env. Пише, коли щось зламалось, і коли знову все гаразд.
@@ -66,6 +68,27 @@ def http_ok(url: str, timeout: int = 10) -> bool:
             return r.status == 200
     except (urllib.error.URLError, OSError, ValueError):
         return False
+
+
+def http_alive(url: str, headers: dict | None = None, timeout: int = 15) -> bool:
+    """Будь-яка HTTP-відповідь (навіть 401/403) — сервіс живий."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})}),
+                                    timeout=timeout):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+# Кінозал у контейнері kino (CT 102): там свій сторож (kino_watchdog.py) перезапускає впале,
+# а звідси лише бачимо ззовні й пишемо в ПП, якщо довго не відповідає.
+KINO = {"worker": ("кіно-воркер", ENV.get("KINO_WORKER_URL", "").rstrip("/") + "/health",
+                   {"Authorization": f"Bearer {ENV.get('KINO_WORKER_TOKEN', '')}"}),
+        "qbit": ("qBittorrent", ENV.get("QBIT_URL", "").rstrip("/") + "/api/v2/app/version", {}),
+        "jackett": ("Jackett (пошук на Толоці)", ENV.get("JACKETT_URL", "").rstrip("/") + "/UI/Login", {})}
+KINO_FAILS = 4               # хвилин поспіль: сторож у контейнері мав би вже підняти
 
 
 def discord(method: str, path: str, body: dict | None = None):
@@ -186,6 +209,18 @@ def check(st: dict) -> dict[str, str]:
             else:
                 problems["web-hang"] = st.get("open", {}).get("web-hang", "")
 
+    kf = st.setdefault("kino_fail", {})
+    for key, (name, url, headers) in KINO.items():
+        if url.startswith("/"):                      # не налаштовано в .env
+            continue
+        if http_alive(url, headers):
+            kf[key] = 0
+            continue
+        kf[key] = kf.get(key, 0) + 1
+        if kf[key] >= KINO_FAILS:
+            problems[f"kino-{key}"] = (f"🎬 Кінозал: **{name}** не відповідає вже {kf[key]} хв. Сторож у контейнері kino "
+                                       "мав би його підняти — якщо не минеться, глянь контейнер 102.")
+
     du = shutil.disk_usage("/")
     free = du.free * 100 / du.total
     if free < DISK_MIN_PCT:
@@ -210,7 +245,8 @@ def main() -> None:
     if fixed:
         notify(st, "🐕 Сторож: ✅ знову все працює (" + ", ".join(
             SERVICES.get(k, {"voicemon-hang": "бот статистики", "musicbot-hang": "музичний бот", "web-hang": "сайт", "funnel": "доступ ззовні",
-                             "disk": "місце на диску"}.get(k, k)) for k in fixed) + ").")
+                             "disk": "місце на диску", "kino-worker": "кіно-воркер", "kino-qbit": "qBittorrent",
+                             "kino-jackett": "Jackett"}.get(k, k)) for k in fixed) + ").")
     st["open"] = {k: (v or was.get(k, "")) for k, v in now.items()}
     st["last_run"] = int(time.time())
     tmp = STATE + ".tmp"

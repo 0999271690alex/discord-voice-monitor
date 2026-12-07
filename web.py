@@ -113,7 +113,7 @@ def asset(name: str) -> str:
 
 _WSS = " wss://" + WEB_URL.split("://", 1)[-1] if WEB_URL.startswith("https://") else ""
 CSP = ("default-src 'self'; media-src 'self' blob:; img-src 'self' https://image.tmdb.org https://cdn.discordapp.com https://*.steamstatic.com https://*.wgcdn.co https://api.worldoftanks.eu https://api.worldoftanks.com https://api.worldoftanks.asia data:; script-src 'self'; "
-       f"style-src 'self'; connect-src 'self'{_WSS}; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+       f"style-src 'self'; connect-src 'self'{_WSS}; font-src 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'; object-src 'none'")
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -268,7 +268,8 @@ NUM = ' class="num"'
 
 # Пункт меню: (посилання, назва) або (назва групи, [пункти]) — група розкривається списком.
 NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/kino", "🎬 Кіно"),
-       ("🎮 Ігри", [("/games", "Усі ігри"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2")]),
+       ("🎮 Ігри", [("/games", "Усі ігри"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2"),
+              ("/games/accounts", "🔗 Мої акаунти")]),
        ("/music", "Музика"), ("/records", "Рекорди"),
        ("Ще", [("/graph", "Хто з ким"), ("/history", "Історія"), ("/moderation", "Модерація"), ("/birthdays", "🎂 ДН")])]
 
@@ -891,8 +892,7 @@ def games_html(gid: int, p: int) -> str:
         how = ("Адмін має вписати <code>STEAM_API_KEY</code> у <code>.env</code> бота (ключ безкоштовний: "
                '<a href="https://steamcommunity.com/dev/apikey" rel="noopener noreferrer">steamcommunity.com/dev/apikey</a>), '
                "а потім прив'язати акаунти: <code>/steam link посилання @людина</code>." if not steam.KEY else
-               "Прив'яжи акаунти в Discord: <code>/steam link посилання</code> (свій) або "
-               "<code>/steam link посилання @людина</code> (адмін — за інших).")
+               "Прив'яжи Steam прямо тут — сторінка <a href='/games/accounts'>🔗 Ігрові акаунти</a> — або в Discord: <code>/steam link посилання</code>.")
         return "".join(out) + f'<section class="card center-card"><span class="big" aria-hidden="true">🎮</span><p>{how}</p></section>'
 
     live = now_playing(gid, now)
@@ -955,7 +955,7 @@ def games_html(gid: int, p: int) -> str:
                      for u, accs in by_user.items())
     out.append(f'<div class="stack"></div><section class="card" aria-labelledby="gk-h"><h2 id="gk-h">🔗 Прив\'язані акаунти'
                f'<span class="hint">{len(links)}</span></h2><ul class="chips" role="list">{linked}</ul>'
-               f'<p class="muted small">Прив\'язати: <code>/steam link посилання</code>; адмін — <code>/steam link посилання @людина</code>. '
+               f'<p class="muted small">Прив\'язати: <a href="/games/accounts">🔗 Ігрові акаунти</a> на сайті або <code>/steam link посилання</code> у Discord. '
                f'У профілі Steam «Інформація про ігри» має бути відкрита.</p></section>')
     return "".join(out)
 
@@ -983,8 +983,8 @@ def wot_how() -> str:
         return ("Адмін має вписати <code>WG_APP_ID</code> у <code>.env</code> бота (безкоштовно: "
                 '<a href="https://developers.wargaming.net/applications/" rel="noopener noreferrer">developers.wargaming.net</a> '
                 "→ My Applications → Add application), а потім прив'язати акаунти: <code>/wot link нік @людина</code>.")
-    return ("Прив'яжи акаунт у Discord: <code>/wot link нік</code> (свій) або <code>/wot link нік @людина</code> "
-            "(адмін — за інших). Можна кілька акаунтів на людину.")
+    return ("Прив'яжи акаунт прямо тут — сторінка <a href='/games/accounts'>🔗 Ігрові акаунти</a> — або в Discord: <code>/wot link нік</code>. "
+            "Можна кілька акаунтів на людину.")
 
 
 def wot_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
@@ -1163,8 +1163,8 @@ def pubg_html(gid: int, p: int) -> str:
     how = ("Адмін має вписати <code>PUBG_API_KEY</code> у <code>.env</code> бота (безкоштовно: "
            '<a href="https://developer.pubg.com" rel="noopener noreferrer">developer.pubg.com</a>), а потім '
            "прив'язати акаунти: <code>/pubg link нік @людина</code>." if not pubg.KEY else
-           "Прив'яжи акаунт у Discord: <code>/pubg link нік</code> (нік точно як у грі) або "
-           "<code>/pubg link нік @людина</code> (адмін — за інших).")
+           "Прив'яжи акаунт прямо тут — сторінка <a href='/games/accounts'>🔗 Ігрові акаунти</a> — або в Discord: <code>/pubg link нік</code> "
+           "(нік точно як у грі).")
     if not pubg.KEY or not links:
         return "".join(out) + f'<section class="card center-card"><span class="big" aria-hidden="true">🍗</span><p>{how}</p></section>'
 
@@ -1268,7 +1268,7 @@ def cs_html(gid: int, p: int) -> str:
     data = {u: s for u in users if (s := core.cs_period(gid, u, since, now))}
     if not data:
         return "".join(out) + ('<section class="card center-card"><span class="big" aria-hidden="true">💣</span><p>'
-                               "CS2 бот бере з прив’язаного Steam (<code>/steam link</code>). У профілі Steam має бути відкрита "
+                               "CS2 бот бере з прив’язаного Steam (<a href='/games/accounts'>🔗 Ігрові акаунти</a> або <code>/steam link</code>). У профілі Steam має бути відкрита "
                                "«Інформація про ігри». Перша статистика з’явиться за кілька хвилин після запуску.</p></section>")
     elo = sorted(((u, s["faceit"]) for u, s in data.items() if s.get("faceit")), key=lambda x: -x[1]["elo"])
     if elo:
@@ -1588,14 +1588,17 @@ async def birthdays_page(request: Request):
     user, deny = await gate(request)
     if deny:
         return deny
-    return page("Дні народження", await birthdays_html(guild_id()), user, "/birthdays")
+    import bdayweb
+    return page("Дні народження", await birthdays_html(guild_id(), bdayweb.form_html(request, user["id"])), user,
+                "/birthdays")
 
 
-async def birthdays_html(gid: int) -> str:
+async def birthdays_html(gid: int, form: str = "") -> str:
     import datetime as _dt
     today = _dt.datetime.now(core.TZ).date()
     items = core.upcoming_birthdays(gid, today)
-    out = [head("🎂 Дні народження", "Хто й коли святкує. Свою дату додай командою <code>/birthday set</code> у Discord")]
+    out = [head("🎂 Дні народження", "Хто й коли святкує. Свою дату додай тут або командою <code>/birthday set</code> у Discord"),
+           form]
     if items:
         trs = []
         for uid, d, left, age in items:
@@ -1657,3 +1660,5 @@ def records_html(gid: int) -> str:
 
 
 import kinoweb  # noqa: E402,F401 — кінозал (/kino): маршрути реєструються при імпорті
+import gamelinks  # noqa: E402,F401 — ігрові акаунти (/games/accounts)
+import bdayweb  # noqa: E402,F401

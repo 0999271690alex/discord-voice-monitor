@@ -384,7 +384,7 @@ class MonitorBot(commands.Bot):
             command_prefix=commands.when_mentioned,
             intents=intents,
             allowed_mentions=discord.AllowedMentions.none(),
-            activity=discord.Activity(type=discord.ActivityType.watching, name="голосові канали · /monhelp"),
+            activity=discord.Activity(type=discord.ActivityType.watching, name="голосові канали · /monhelp"),  # = DEFAULT_ACTIVITY
         )
         self.booted = False
         self.pending: dict[int, list[tuple[int, int, str]]] = {}  # guild → (час, порядок, рядок) для лог-каналу
@@ -436,6 +436,7 @@ class MonitorBot(commands.Bot):
         steam_cats_poll.start()
         birthday_loop.start()
         kino_loop.start()
+        kino_live_loop.start()
 
 
     async def close(self) -> None:
@@ -837,6 +838,18 @@ async def progress_loop():
                 check_achievements(guild, uid)
             except Exception:  # noqa: BLE001
                 log.exception("achievement check failed")
+    # кінозал: перегляди пише сайт — перевіряємо ачівки тих, хто дивився з минулої перевірки
+    try:
+        last = int(db.meta("kino_ach_ts") or 0)
+        cut = now_ts()
+        for r in db.q("SELECT DISTINCT w.uid, k.guild_id FROM kino_watch w JOIN kino_items k ON k.id=w.item_id "
+                      "WHERE w.ts>=?", (last - 60,)):
+            guild = bot.get_guild(r["guild_id"])
+            if guild and guild.get_member(r["uid"]):
+                check_achievements(guild, r["uid"])
+        db.set_meta("kino_ach_ts", str(cut))
+    except Exception:  # noqa: BLE001
+        log.exception("kino achievements check failed")
     today = dt.datetime.now(TZ).date().isoformat()
     for g in bot.guilds:
         if db.meta(f"daily:{g.id}") != today:
@@ -1790,6 +1803,7 @@ class Week:
     silent: float = 0.0     # с у муті, поки в каналі був ще хтось
     tank: int = 0           # бали «Танкіста тижня» (0 — менше 10 боїв або грав сам)
     tank_text: str = ""
+    kino: float = 0.0       # с у кінозалі за тиждень
     streak: int = 0         # днів поспіль у войсі зараз
 
 
@@ -1879,6 +1893,8 @@ def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[i
             out[a["user_id"]].silent += a["muted"] * covered / max(a["end"] - a["start"], 1)
     for uid, x in out.items():
         x.streak = user_streak(guild.id, uid)[0]
+    for uid, secs in kino_week(guild.id, since).items():
+        w(uid, now).kino = secs
     best = tank_of_week(guild.id, since, now)
     if len(best) >= 2:
         for uid, st, score in best:
@@ -1936,6 +1952,9 @@ ROLE_DEFS = [
             "найкращий у танках за тиждень: вінрейт + шкода + фраги (від 10 боїв, якщо грали хоча б двоє)",
             "Бачить кущ — бачить позицію. Бачить ворога — бачить фраг.",
             lambda w: w.tank, 1, lambda v, w: w.tank_text),
+    RoleDef("kinoman", "🍿 Кіноман", 0xB71C1C, "найбільше годин у кінозалі за тиждень (від 1 год)",
+            "Попкорн закінчився ще в середу. Серіал — ні.",
+            lambda w: w.kino, 3600, lambda v, w: f"{fmt_dur(int(v))} у кінозалі"),
     RoleDef("squirrel", "🐿️ Білка на енергетиках", 0xD35400, "найчастіше переходить між каналами (від 10 разів)",
             "Канал 1 → Канал 2 → Канал 1 → AFK → Канал 3. Шукає себе.",
             lambda w: w.switches, 10, lambda v, w: plural(v, "перехід", "переходи", "переходів")),
@@ -2272,6 +2291,7 @@ class Ach:
     secret: bool = False    # умову не видно, поки не отримаєш
     tier: str = "bronze"    # bronze / silver / gold / platinum
     steam: bool = False     # за ігри в Steam — у платину не входить (не в усіх є Steam)
+    kino: bool = False      # за кінозал — у платину не входить (не всі в кіноклубі)
 
 
 # рівень → (медаль, назва, колір). Платина — за всі інші досягнення.
@@ -2342,6 +2362,30 @@ _SHAME = [
 for _a in _SHAME:
     _a.tier = "shame"
 ACHIEVEMENTS += _SHAME
+# 🍿 Кінозал: рахується з переглядів на сайті й у програмі. У платину не входить.
+_KINO = [
+    Ach("kino1", "🍿 Перший сеанс", "досмотрити в кінозалі перший фільм або серію", lambda p: p["k_done"] >= 1),
+    Ach("kino10h", "🎟️ Абонемент", "10 годин у кінозалі", lambda p: p["k_secs"] >= 10 * HOUR),
+    Ach("kino50h", "📼 Відеотека", "50 годин у кінозалі", lambda p: p["k_secs"] >= 50 * HOUR, tier="silver"),
+    Ach("kino200h", "🏛️ Почесний глядач", "200 годин у кінозалі", lambda p: p["k_secs"] >= 200 * HOUR, tier="gold"),
+    Ach("binge5", "📺 Ще одну серію", "досмотрити 5 серій за одну добу", lambda p: p["k_binge"] >= 5, tier="silver"),
+    Ach("binge10", "🛋️ Серіальний запій", "досмотрити 10 серій за одну добу", lambda p: p["k_binge"] >= 10, tier="gold"),
+    Ach("together", "👥 Спільний перегляд", "досмотрити серію чи фільм разом з кимось (в один час)",
+        lambda p: p["k_together"] >= 1),
+    Ach("together10", "🛋️ Кінотеатр на дивані", "10 серій чи фільмів, досмотрених разом з кимось",
+        lambda p: p["k_together"] >= 10, tier="silver"),
+    Ach("omnivore", "🗂️ Всеїдний", "досмотрити щось із 5 різних фільмів чи серіалів", lambda p: p["k_titles"] >= 5,
+        tier="silver"),
+    Ach("nightshow", "🌙 Нічний сеанс", "досмотрити серію чи фільм між 2:00 і 5:00 ночі", lambda p: p["k_night"],
+        secret=True, tier="silver"),
+    Ach("redjohn", "🔴 Red John", "подивитись «Менталіста» — 6 сезон, 8 серію", lambda p: p["k_redjohn"],
+        secret=True, tier="gold"),
+    Ach("asleep", "😴 Заснув на фільмі", "кинути 3 серії чи фільми на півдорозі й так і не додивитись",
+        lambda p: p["k_abandon"] >= 3, tier="shame"),
+]
+for _a in _KINO:
+    _a.kino = True
+ACHIEVEMENTS += _KINO
 PLATINUM = Ach("plat", "💎 Легенда сервера", "зібрати всі інші досягнення (крім ігрових) — платина",
                lambda p: False, tier="platinum")
 ACHIEVEMENTS.append(PLATINUM)
@@ -2391,6 +2435,62 @@ def crowd_best(gid: int, uid: int, now: int, need: int) -> int:
     return best
 
 
+KINO_DONE = 0.93           # частка тривалості, після якої серія вважається досмотреною
+RE_MENTALIST = re.compile(r"менталіст|mentalist", re.I)
+
+
+def kino_profile(gid: int, uid: int, now: int) -> dict:
+    """Перегляди в кінозалі для досягнень: години, досмотрене, запої, разом, нічні, Red John."""
+    out = {"k_secs": 0.0, "k_done": 0, "k_titles": 0, "k_binge": 0, "k_together": 0, "k_night": False,
+           "k_redjohn": False, "k_abandon": 0}
+    try:
+        rows = db.q("SELECT w.item_id, w.n, w.pos, w.dur, w.ts, k.title, k.meta FROM kino_watch w "
+                    "JOIN kino_items k ON k.id=w.item_id WHERE k.guild_id=? AND w.uid=?", (gid, uid))
+    except sqlite3.Error:
+        return out
+    done = []
+    for r in rows:
+        pos, dur = r["pos"] or 0, r["dur"] or 0
+        out["k_secs"] += max(0.0, min(pos, dur))
+        if dur and pos >= dur * KINO_DONE:
+            done.append(r)
+        elif dur and 0.1 <= pos / dur <= 0.6 and now - r["ts"] > 3 * DAY:
+            out["k_abandon"] += 1
+    out["k_done"] = len(done)
+    out["k_titles"] = len({(r["title"] or "").strip().casefold() for r in done})
+    ts = sorted(r["ts"] for r in done)
+    j = 0
+    for k, t in enumerate(ts):                     # найбільше досмотреного в будь-які 24 години
+        while t - ts[j] > DAY:
+            j += 1
+        out["k_binge"] = max(out["k_binge"], k - j + 1)
+    for r in done:
+        if 2 <= dt.datetime.fromtimestamp(r["ts"], TZ).hour < 5:
+            out["k_night"] = True
+        if not out["k_redjohn"] and RE_MENTALIST.search(r["title"] or ""):
+            try:
+                files = json.loads(r["meta"] or "{}").get("files", [])
+            except ValueError:
+                files = []
+            f = next((f for f in files if f.get("n") == r["n"]), None)
+            if f and kino.episode_of(f.get("src", "")) == (6, 8):
+                out["k_redjohn"] = True
+        others = db.q("SELECT 1 FROM kino_watch WHERE item_id=? AND n=? AND uid!=? AND dur>0 AND pos>=dur*? "
+                      "AND ABS(ts-?)<3*3600 LIMIT 1", (r["item_id"], r["n"], uid, KINO_DONE, r["ts"]))
+        out["k_together"] += bool(others)
+    return out
+
+
+def kino_week(gid: int, since: int) -> dict[int, float]:
+    """Скільки секунд кожен переглянув у кінозалі за вікно (за серіями, які дивився в цей час)."""
+    try:
+        rows = db.q("SELECT w.uid, SUM(MIN(MAX(w.pos, 0), w.dur)) s FROM kino_watch w JOIN kino_items k ON k.id=w.item_id "
+                    "WHERE k.guild_id=? AND w.ts>=? AND w.dur>0 GROUP BY w.uid", (gid, since))
+    except sqlite3.Error:
+        return {}
+    return {r["uid"]: r["s"] or 0 for r in rows}
+
+
 def user_profile(gid: int, uid: int, now: int) -> dict:
     """Усе, що потрібно для перевірки досягнень, за весь час."""
     rows = session_rows(gid, 0, now, uid)
@@ -2409,7 +2509,7 @@ def user_profile(gid: int, uid: int, now: int) -> dict:
         return db.q(sql, (gid, uid, *params))[0][0]
 
     mod = ",".join("?" * len(MOD_KINDS))
-    return {
+    p = {
         "now": now,
         "sessions": len(rows),
         "total": sum(r["end"] - r["start"] for r in rows),
@@ -2427,6 +2527,8 @@ def user_profile(gid: int, uid: int, now: int) -> dict:
         "perfect": len(perfect_games(gid, uid)),
         **shame_profile(gid, uid, now, rows, daily, seg, live),
     }
+    p.update(kino_profile(gid, uid, now))
+    return p
 
 
 def shame_profile(gid: int, uid: int, now: int, rows, daily: dict, seg, live: dict) -> dict:
@@ -2519,7 +2621,7 @@ def check_achievements(guild: discord.Guild, uid: int, **flags) -> list[Ach]:
     p = user_profile(guild.id, uid, now)
     p.update(flags)
     new = [a for a in todo if a is not PLATINUM and a.test(p)]
-    others = {a.key for a in ACHIEVEMENTS if a is not PLATINUM and not a.steam and a.tier != "shame"}
+    others = {a.key for a in ACHIEVEMENTS if a is not PLATINUM and not a.steam and not a.kino and a.tier != "shame"}
     if PLATINUM.key not in have and others <= set(have) | {a.key for a in new}:
         new.append(PLATINUM)
     for a in new:
@@ -5571,6 +5673,141 @@ class LinkPick(discord.ui.View):
             return await inter.edit_original_response(content=f"❌ {e}")
         await inter.edit_original_response(content=f"✅ Качаю всі серії: **{it['title']}** · {kino.gb(size)}")
         await kino_post(inter.guild, self.iid)
+
+
+# ─── Хто зараз дивиться: статус бота і «приєднатись» у каналі кінозалу ─────
+
+DEFAULT_ACTIVITY = discord.Activity(type=discord.ActivityType.watching, name="голосові канали · /monhelp")
+LIVE_MIN_AGE = 60                  # с: повідомляємо, коли перегляд триває хоча б хвилину (не просто відкрили сторінку)
+LIVE_STALE = 90                    # с: сайт оновлює запис кожні ~20 с; старіше — кімнати вже нема
+KINO_LIVE: dict[tuple[int, int], dict] = {}   # (item, серія) → {msg, uids, started}
+_presence = [""]
+
+
+def kino_ep_label(it: sqlite3.Row, n: int) -> str:
+    if it["kind"] != "series":
+        return ""
+    try:
+        f = next((f for f in json.loads(it["meta"] or "{}").get("files", []) if f.get("n") == n), None)
+    except ValueError:
+        f = None
+    s_, e_ = kino.episode_of(f.get("src", "")) if f else (None, None)
+    return f"S{s_ or 1:02d}E{e_:02d}" if e_ and s_ else (f"серія {e_}" if e_ else "")
+
+
+def live_view(iid: int, n: int) -> discord.ui.View | None:
+    if not WEB_URL:
+        return None
+    v = discord.ui.View(timeout=None)
+    v.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="👀 Приєднатись", url=f"{WEB_URL}/kino/{iid}?n={n}"))
+    return v
+
+
+def names_of(g: discord.Guild, uids: list[int]) -> str:
+    return ", ".join(discord.utils.escape_markdown(m.display_name if (m := g.get_member(u)) else "хтось") for u in uids)
+
+
+@tasks.loop(seconds=30)
+async def kino_live_loop():
+    now = now_ts()
+    try:
+        rows = db.q("SELECT l.*, k.title, k.kind, k.meta, k.guild_id FROM kino_live l JOIN kino_items k ON k.id=l.item_id "
+                    "WHERE l.ts>?", (now - LIVE_STALE,))
+    except sqlite3.Error:
+        rows = []
+    alive = set()
+    for r in rows:
+        key = (r["item_id"], r["n"])
+        alive.add(key)
+        uids = json.loads(r["uids"] or "[]")
+        g = bot.get_guild(r["guild_id"])
+        if not g:
+            continue
+        ep = kino_ep_label(r, r["n"])
+        what = f"**{discord.utils.escape_markdown(r['title'])}**" + (f" · {ep}" if ep else "")
+        st = KINO_LIVE.get(key)
+        text = f"🍿 Зараз дивляться {what}: {names_of(g, uids)}"
+        if st is None:
+            if now - (r["started"] or now) < LIVE_MIN_AGE or not r["playing"]:
+                continue
+            s_ = db.settings(g.id)
+            ch = bot.get_channel(s_["kino_channel"]) if s_ and s_["kino_channel"] else None
+            if not ch:
+                continue
+            try:
+                msg = await ch.send(text, view=live_view(r["item_id"], r["n"]))
+            except discord.HTTPException:
+                continue
+            KINO_LIVE[key] = {"msg": msg, "uids": set(uids), "all": set(uids), "started": r["started"] or now,
+                              "what": what, "g": g}
+        elif set(uids) != st["uids"]:
+            st["uids"] = set(uids)
+            st["all"] |= set(uids)
+            try:
+                await st["msg"].edit(content=text)
+            except discord.HTTPException:
+                pass
+    for key in [k for k in KINO_LIVE if k not in alive]:          # кімната закрилась
+        st = KINO_LIVE.pop(key)
+        mins = max(1, (now - st["started"]) // 60)
+        try:
+            await st["msg"].edit(content=f"✅ Подивились {st['what']} ({fmt_dur(mins * 60)}): "
+                                         f"{names_of(st['g'], sorted(st['all']))}", view=None)
+        except discord.HTTPException:
+            pass
+    # статус бота: найбільша кімната
+    best = max(rows, key=lambda r: len(json.loads(r["uids"] or "[]")), default=None)
+    if best:
+        k = len(json.loads(best["uids"] or "[]"))
+        ep = kino_ep_label(best, best["n"])
+        name = f"🍿 {best['title']}{' ' + ep if ep else ''} · {plural(k, 'глядач', 'глядачі', 'глядачів')}"[:120]
+    else:
+        name = ""
+    if name != _presence[0]:
+        _presence[0] = name
+        try:
+            await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.watching, name=name)
+                                      if name else DEFAULT_ACTIVITY)
+        except Exception:  # noqa: BLE001
+            log.exception("presence update failed")
+
+
+@kino_live_loop.before_loop
+async def _kino_live_wait():
+    await bot.wait_until_ready()
+
+
+# ─── «Хочу подивитись X» у каналі кінозалу (потрібен Message Content Intent: KINO_READ_CHAT=1) ─
+
+RE_WANT = re.compile(r"^\s*(?:хочу|хочеться|давайте?|го|може)\s+(?:по)?(?:див\w*|глян\w*)\s+(.{2,80}?)\s*[?!.]*$",
+                     re.I)
+
+
+class WantView(discord.ui.View):
+    def __init__(self, query: str):
+        super().__init__(timeout=6 * 3600)
+        self.query = query
+
+    @discord.ui.button(label="🔎 Знайти на Толоці", style=discord.ButtonStyle.primary)
+    async def find(self, inter: discord.Interaction, _b: discord.ui.Button):
+        await kino_find.callback(inter, self.query)
+
+
+@bot.listen("on_message")
+async def kino_want(msg: discord.Message):
+    if msg.author.bot or not msg.guild or not kino.configured() or not bot.intents.message_content:
+        return
+    s_ = db.settings(msg.guild.id)
+    if not (s_ and s_["kino_channel"] == msg.channel.id) or kino_engine.find_link(msg.content):
+        return
+    m = RE_WANT.match(msg.content or "")
+    if not m:
+        return
+    q = m.group(1).strip(" «»\"'")
+    if len(q) < 2:
+        return
+    await msg.reply(f"🍿 Знайти **{discord.utils.escape_markdown(q)}** на Толоці? Можна одразу качати "
+                    f"або додати в ⭐ список бажаного на сайті.", view=WantView(q), mention_author=False)
 
 
 @bot.listen("on_message")

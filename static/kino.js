@@ -63,6 +63,106 @@
     setTimeout(tick, 2000);
   }
 
+  // ── Керування: живий прогрес, Толока з попередженням, «зачекай» на кнопках ─
+  var kitems = document.getElementById('kitems');
+  if (kitems && kitems.querySelector('[data-state="meta"],[data-state="downloading"],[data-state="processing"]')) {
+    var poll = function () {
+      fetch('/kino/api/progress', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
+        var busy = false, changed = false;
+        (d.items || []).forEach(function (it) {
+          var li = kitems.querySelector('[data-id="' + it.id + '"]');
+          if (!li) return;
+          if (li.dataset.state !== it.state) { changed = true; return; }
+          var st = li.querySelector('.k-st'), bar = li.querySelector('.k-pbar'), i = bar && bar.querySelector('i');
+          if (st) st.textContent = it.text;
+          if (bar) { bar.hidden = !it.bar; i.className = 'w' + Math.max(0, Math.min(100, it.pct)); }
+          if (['meta', 'downloading', 'processing'].indexOf(it.state) >= 0) busy = true;
+        });
+        if (changed) { location.reload(); return; }           // готово / помилка — оновити кнопки
+        if (busy) setTimeout(poll, 5000);
+      }).catch(function () { setTimeout(poll, 15000); });
+    };
+    setTimeout(poll, 5000);
+  }
+  document.querySelectorAll('a.k-tl').forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      if (localStorage.getItem('kino-tl-ok') === '1') return;
+      e.preventDefault();
+      var li = a.closest('li'), old = li.querySelector('.k-tlwarn');
+      if (old) { old.remove(); return; }
+      var box = document.createElement('div');
+      box.className = 'k-tlwarn';
+      box.setAttribute('role', 'alert');
+      var p = document.createElement('p');
+      p.textContent = '🔒 Толока показує роздачі лише залогіненим. Якщо ти не увійшов на toloka.to — побачиш сторінку входу.';
+      var go = document.createElement('a');
+      go.href = a.href; go.target = '_blank'; go.rel = 'noopener noreferrer'; go.className = 'k-btn'; go.textContent = 'Відкрити Толоку';
+      var no = document.createElement('button');
+      no.type = 'button'; no.className = 'k-x'; no.textContent = 'Скасувати';
+      var lab = document.createElement('label');
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      lab.appendChild(cb); lab.appendChild(document.createTextNode(' більше не питати'));
+      go.addEventListener('click', function () { if (cb.checked) localStorage.setItem('kino-tl-ok', '1'); box.remove(); });
+      no.addEventListener('click', function () { box.remove(); });
+      var row = document.createElement('div');
+      row.className = 'k-tlrow';
+      row.appendChild(go); row.appendChild(no); row.appendChild(lab);
+      box.appendChild(p); box.appendChild(row);
+      li.appendChild(box);
+      go.focus();
+    });
+  });
+  document.querySelectorAll('form.k-get, form.k-find').forEach(function (f) {
+    f.addEventListener('submit', function () {
+      var b = f.querySelector('button[type=submit]');
+      if (!b) return;
+      setTimeout(function () {                      // після відправки — щоб форма встигла піти
+        b.disabled = true;
+        b.textContent = f.classList.contains('k-find') ? '⏳ Шукаю…' : '⏳ Беру торент…';
+        if (!f.classList.contains('k-find')) {
+          document.querySelectorAll('form.k-get button').forEach(function (x) { x.disabled = true; });
+          var li = f.closest('li');
+          if (li) li.classList.add('k-picked');
+        }
+      }, 0);
+    });
+  });
+
+  // ── Рулетка бажаного: барабан крутиться і зупиняється на тому, що випало ──
+  var reel = document.getElementById('kreel'), won = document.getElementById('kwon');
+  if (reel) {
+    var names = [];
+    try { names = JSON.parse(reel.dataset.names || '[]'); } catch (x) { names = []; }
+    var slot = reel.querySelector('span') || reel.appendChild(document.createElement('span'));
+    var spin = function (target, done) {
+      if (!names.length) { if (done) done(); return; }
+      reel.hidden = false;
+      reel.classList.add('on');
+      var steps = 26 + Math.floor(Math.random() * 8), k = 0;
+      var tick = function () {
+        k++;
+        slot.textContent = (k >= steps && target) ? target : names[Math.floor(Math.random() * names.length)];
+        if (k >= steps) { reel.classList.remove('on'); reel.classList.add('stop'); if (done) done(); return; }
+        setTimeout(tick, 40 + Math.pow(k / steps, 3) * 380);   // сповільнюється під кінець
+      };
+      tick();
+    };
+    if (won) {                                   // щойно прокрутили — показати, як випало
+      won.hidden = true;
+      spin(won.dataset.title, function () { won.hidden = false; won.classList.add('k-pop'); });
+    }
+    var rf = document.getElementById('krollf');
+    if (rf) rf.addEventListener('submit', function (e) {
+      if (rf.dataset.go) return;
+      e.preventDefault();
+      rf.querySelector('button').disabled = true;
+      rf.querySelector('button').textContent = '🎰 Крутиться…';
+      rf.dataset.go = '1';
+      spin(null, function () { rf.submit(); });
+    });
+  }
+
   // ── Плеєр ─────────────────────────────────────────────────────────────────
   var kp = document.getElementById('kp');
   if (!kp) return;
@@ -107,6 +207,79 @@
     var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
     return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
   }
+
+  // ── Реакції: вилітають у всіх, хто дивиться разом; пишуться в теплову карту ──
+  var flies = document.getElementById('kflies'), reactBar = document.getElementById('kreacts');
+  var heat = document.getElementById('kheat');
+  function fly(e, name) {
+    if (!flies) return;
+    var el = document.createElement('span');
+    el.className = 'k-fly';
+    el.textContent = e;
+    if (name) { var nm = document.createElement('small'); nm.textContent = name; el.appendChild(nm); }
+    el.style.left = (6 + Math.random() * 82) + '%';
+    el.style.setProperty('--dx', (Math.random() * 80 - 40).toFixed(0) + 'px');
+    el.style.setProperty('--rot', (Math.random() * 50 - 25).toFixed(0) + 'deg');
+    flies.appendChild(el);
+    setTimeout(function () { el.remove(); }, 3200);
+  }
+  function bump(pos) {                     // жива теплова карта: стовпчик росте одразу
+    if (!heat) return;
+    var d = +heat.dataset.dur, nb = +heat.dataset.buckets;
+    if (!d) return;
+    var cells = heat.querySelectorAll('.k-hb'), i = Math.min(nb - 1, Math.max(0, Math.floor(pos / (d / nb))));
+    var c = cells[i];
+    if (!c) return;
+    c.dataset.c = String(+c.dataset.c + 1);
+    var peak = 1;
+    cells.forEach(function (x) { peak = Math.max(peak, +x.dataset.c); });
+    cells.forEach(function (x) {
+      var k = +x.dataset.c, lvl = k ? Math.max(1, Math.round(8 * k / peak)) : 0;
+      x.className = 'k-hb h' + lvl;
+    });
+  }
+  var lastReact = 0;
+  function react(e) {
+    var now = performance.now();
+    if (now - lastReact < 350) return;     // не частіше ~3 на секунду
+    lastReact = now;
+    if (room && ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ t: 'react', e: e }));       // сервер розішле всім, і нам теж
+    } else {
+      fly(e, '');
+      bump(v.currentTime);
+      fetch('/kino/api/react', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ iid: iid, n: n, pos: v.currentTime, e: e }) }).catch(function () {});
+    }
+  }
+  if (reactBar) {
+    var emojis = [];
+    reactBar.querySelectorAll('button[data-e]').forEach(function (b) {
+      emojis.push(b.dataset.e);
+      b.addEventListener('click', function () { react(b.dataset.e); });
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      var k = ev.key >= '1' && ev.key <= '9' ? +ev.key - 1 : -1;
+      if (k >= 0 && emojis[k]) { ev.preventDefault(); react(emojis[k]); }
+    });
+    var fsBtn = document.getElementById('kfs');
+    if (fsBtn) {
+      if (!kp.requestFullscreen) fsBtn.hidden = true;
+      fsBtn.addEventListener('click', function () {
+        if (document.fullscreenElement) document.exitFullscreen();
+        else kp.requestFullscreen().catch(function () {});
+      });
+    }
+  }
+  if (heat) heat.parentNode.addEventListener('click', function (ev) {   // клік по карті — туди
+    var b = ev.target.closest('[data-t]');
+    if (!b) return;
+    v.currentTime = +b.dataset.t;
+    if (v.paused) v.play().catch(function () {});
+    kp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
 
   // джерело відео
   if (window.Hls && window.Hls.isSupported()) {
@@ -171,6 +344,35 @@
   window.addEventListener('pagehide', function () { save(true); });
   document.addEventListener('visibilitychange', function () { if (document.hidden) save(true); });
 
+  // заставка серіалу: сервер знайшов однаковий звук на початку серій — пропонуємо перескочити
+  // (у кімнаті це звичайна перемотка, тож перескакують усі разом)
+  var skipBtn = document.getElementById('kskip');
+  var intro = (kp.dataset.intro || '').split(',').map(Number);
+  if (skipBtn && intro.length === 2 && intro[1] > intro[0]) {
+    v.addEventListener('timeupdate', function () {
+      var t = v.currentTime;
+      skipBtn.hidden = !(t >= intro[0] - 1 && t < intro[1] - 1);
+    });
+    skipBtn.addEventListener('click', function () {
+      v.currentTime = intro[1];
+      skipBtn.hidden = true;
+      if (v.paused) v.play();
+    });
+  }
+
+  // трейлер: YouTube вантажимо лише після кліку (і в режимі без кук)
+  var tr = document.getElementById('ktrailer');
+  if (tr) tr.addEventListener('click', function () {
+    var f = document.createElement('iframe');
+    f.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(tr.dataset.yt) + '?autoplay=1&rel=0';
+    f.title = 'Трейлер';
+    f.className = 'k-trframe';
+    f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    f.allowFullscreen = true;
+    if (!v.paused) v.pause();
+    tr.replaceWith(f);
+  });
+
   // наступна серія
   v.addEventListener('ended', function () {
     save(true);
@@ -184,6 +386,20 @@
   // Сервер — джерело правди: {playing, pos}. Свої дії шлемо туди, чужі — застосовуємо.
   var room = localStorage.getItem('kino-solo') !== '1';
   var ws = null, st = null, rtt = 0, blocked = false, retry = 0, pingTimer = 0, who = [];
+  // Стрибок, який зробив сам плеєр (щоб наздогнати інших), — не дія людини: його не розсилаємо.
+  // Поки нове місце довантажується, спільна позиція тікає вперед — тому стрибаємо з запасом
+  // і не женемося за нею знову, доки попередній стрибок не доїхав (інакше картинка висне по колу).
+  var jumping = false, lastJump = 0, lead = 1;
+  function jump(t, ahead) {
+    if (ahead) {
+      lead = performance.now() - lastJump < 15000 ? Math.min(lead * 2, 8) : 1;
+      t += lead;
+    }
+    var d = isFinite(v.duration) && v.duration > 0 ? v.duration - 1 : t;
+    jumping = true;
+    lastJump = performance.now();
+    v.currentTime = Math.max(0, Math.min(t, d));
+  }
 
   function expected() {
     if (!st) return 0;
@@ -206,7 +422,7 @@
   function apply() {
     if (!st || v.readyState < 1) return;
     var exp = expected();
-    if (Math.abs(v.currentTime - exp) > 1.0) v.currentTime = exp;
+    if (Math.abs(v.currentTime - exp) > 1.0) jump(exp + (st.playing ? 1 : 0), false);   // +1 с на довантаження
     if (st.playing && v.paused && !blocked) tryPlay();
     else if (!st.playing && !v.paused) v.pause();
     if (!st.playing) v.playbackRate = 1;
@@ -215,25 +431,32 @@
   goBtn.addEventListener('click', function () {
     over.hidden = true;
     blocked = false;
-    if (st) v.currentTime = expected();
+    if (st) jump(expected() + (st.playing ? 1 : 0), false);
     v.play();
   });
 
   v.addEventListener('play', function () { if (room && st && !st.playing) local('play'); over.hidden = true; blocked = false; });
   v.addEventListener('pause', function () { save(true); if (room && st && st.playing && !v.ended) local('pause'); });
-  v.addEventListener('seeked', function () { if (room && st && Math.abs(v.currentTime - expected()) > 1.5) local('seek'); });
+  v.addEventListener('seeked', function () {
+    if (jumping) { jumping = false; return; }          // це плеєр сам наздоганяв — не людина
+    if (room && st && Math.abs(v.currentTime - expected()) > 1.5) local('seek');
+  });
 
   setInterval(function () {             // підгонка: якщо розійшлись — плавно або стрибком
     if (!room || !st || v.seeking || v.readyState < 2) return;
     var d = v.currentTime - expected();
     if (st.playing) {
       if (v.paused) { if (!blocked) tryPlay(); return; }
-      if (Math.abs(d) > 1.5) { v.currentTime = expected(); v.playbackRate = 1; }
+      if (Math.abs(d) > 1.5) {
+        if (performance.now() - lastJump < 4000) return;   // попередній стрибок ще вантажиться
+        v.playbackRate = 1;
+        jump(expected(), d < 0);
+      }
       else if (Math.abs(d) > 0.3) v.playbackRate = d > 0 ? 0.95 : 1.05;
       else v.playbackRate = 1;
     } else {
       if (!v.paused) v.pause();
-      if (Math.abs(d) > 0.5) v.currentTime = expected();
+      if (Math.abs(d) > 0.5) jump(expected(), false);
     }
   }, 1000);
 
@@ -257,6 +480,7 @@
     var d;
     try { d = JSON.parse(e.data); } catch (x) { return; }
     if (d.t === 'pong') { rtt = performance.now() - d.c; return; }
+    if (d.t === 'react') { fly(d.e, d.by === me ? '' : d.name); bump(d.pos); return; }
     if (d.t !== 'state') return;
     var pos = d.pos + (d.playing ? rtt / 2000 : 0);
     st = { playing: d.playing, pos: pos, recv: performance.now() };
