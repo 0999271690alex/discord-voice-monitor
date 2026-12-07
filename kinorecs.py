@@ -16,6 +16,7 @@ import kino
 API = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p/"
 TTL_TMDB = 24 * 3600
+MIN_YEAR = {"series": 1990, "movie": 1980}  # старіше не радимо
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS kino_recs(guild_id INTEGER, kind TEXT, tmdb_id INTEGER, title TEXT, original TEXT,
@@ -95,7 +96,7 @@ async def candidates(db, gid: int, uid: int | None = None, limit: int = 24) -> l
         for s in seeds(db, gid, uid):
             for i, r in enumerate(await tmdb_recs(s["kind"], s["tmdb_id"], c)):
                 key = (r["kind"], r["tmdb_id"])
-                if key in have:
+                if key in have or not r["year"] or r["year"] < MIN_YEAR[r["kind"]]:
                     continue
                 p = pool.setdefault(key, {**r, "score": 0.0, "because": []})
                 p["score"] += s["w"] * (1 - i / 25)
