@@ -431,5 +431,26 @@ async def tmdb_search(q: str, client: httpx.AsyncClient) -> list[dict]:
     return sorted(found.values(), key=lambda x: -x["pop"])[:8]
 
 
+async def tmdb_by_imdb(imdb: str, client: httpx.AsyncClient) -> dict | None:
+    """Точний пошук за кодом IMDb (зі сторінки Толоки) — у тому ж вигляді, що й tmdb_search."""
+    if not TMDB_TOKEN or not re.fullmatch(r"tt\d{6,10}", imdb or ""):
+        return None
+    r = await client.get(f"https://api.themoviedb.org/3/find/{imdb}",
+                         params={"external_source": "imdb_id", "language": "uk-UA"},
+                         headers={"Authorization": f"Bearer {TMDB_TOKEN}"}, timeout=15)
+    if r.status_code != 200:
+        return None
+    j = r.json()
+    for kind, key in (("movie", "movie_results"), ("series", "tv_results")):
+        for x in j.get(key) or []:
+            date = x.get("release_date") or x.get("first_air_date") or ""
+            return {"id": x["id"], "kind": kind, "title": x.get("title") or x.get("name") or "",
+                    "original": x.get("original_title") or x.get("original_name") or "",
+                    "year": int(date[:4]) if date[:4].isdigit() else None,
+                    "poster": TMDB_IMG + x["poster_path"] if x.get("poster_path") else None,
+                    "overview": (x.get("overview") or "")[:600], "pop": x.get("popularity") or 0}
+    return None
+
+
 def gb(n: float) -> str:
     return f"{n / 2**30:.1f} ГБ".replace(".", ",")

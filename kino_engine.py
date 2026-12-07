@@ -471,9 +471,15 @@ SEED_KEEP_FREE_GB = 40                                       # кінозалу 
 SEED_DAYS = 10                                               # довше не тримаємо
 
 
+def _film_key(name: str) -> str:
+    return re.sub(r"[^\w]+", " ", (guess_title(name)[0] or "").lower()).strip()
+
+
 def seed_pick(rels: list, have_names: set[str], have_ids: set[str], room: float) -> list:
-    """Кандидати: відео, 0,3–20 ГБ, є з кого качати, і лічерів помітно більше, ніж сідів."""
+    """Кандидати: відео, 0,3–20 ГБ, є з кого качати, і лічерів помітно більше, ніж сідів.
+    Один фільм — одна роздача (не беремо той самий фільм у 1080p і 4K разом)."""
     out = []
+    films = {_film_key(n) for n in have_names if n}
     for r in rels:
         leech = max(0, (r.peers or 0) - (r.seeders or 0))
         tid = kino.toloka_id(r.details)
@@ -487,7 +493,14 @@ def seed_pick(rels: list, have_names: set[str], have_ids: set[str], room: float)
             continue
         out.append((leech / (r.seeders + 1), leech, r))
     out.sort(key=lambda x: (-x[0], -x[1]))
-    return [r for _, _, r in out]
+    picked = []
+    for _, _, r in out:
+        k = _film_key(r.title)
+        if k and k in films:
+            continue
+        films.add(k)
+        picked.append(r)
+    return picked
 
 
 async def autoseed(db, gid: int) -> list[str]:
@@ -507,6 +520,11 @@ async def autoseed(db, gid: int) -> list[str]:
         stuck = not done and age > 2 * DAY
         if age > SEED_DAYS * DAY or quiet or stuck:
             await q.delete(t["hash"], files=True)
+            for ext in (".img", ".type"):
+                try:
+                    os.remove(os.path.join(SEED_POSTERS, f"{seed_tid(t)}{ext}"))
+                except OSError:
+                    pass
             why = "10 днів минуло" if age > SEED_DAYS * DAY else "більше ніхто не качає" if quiet else "не докачалось"
             log.append(f"🌱 прибрав {t.get('name', '?')[:60]} ({why}, роздали {kino.gb(t.get('uploaded') or 0)})")
         else:
@@ -556,11 +574,35 @@ def seed_tid(t: dict) -> str | None:
     return next((x[2:] for x in (t.get("tags") or "").split(", ") if x.startswith("tl") and x[2:].isdigit()), None)
 
 
+SEED_POSTERS = os.path.join(os.path.dirname(os.path.abspath(
+    os.getenv("DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "voice.db"))), "seedposters")
+POSTER_HOSTS = ("toloka.to", "img.hurtom.com", "hurtom.com", "thumb.hurtom.com")
+
+
+async def _save_poster(c: httpx.AsyncClient, url: str | None, tid: str) -> str | None:
+    """Постер зі сторінки Толоки — до себе (сайт пускає картинки лише з TMDB і власні)."""
+    if not url or (urlsplit(url).hostname or "") not in POSTER_HOSTS or urlsplit(url).scheme != "https":
+        return None
+    try:
+        r = await c.get(url, timeout=20, follow_redirects=False)
+        if r.status_code != 200 or not r.headers.get("content-type", "").startswith("image/") or len(r.content) > 6_000_000:
+            return None
+        os.makedirs(SEED_POSTERS, exist_ok=True)
+        with open(os.path.join(SEED_POSTERS, f"{tid}.img"), "wb") as f:
+            f.write(r.content)
+        with open(os.path.join(SEED_POSTERS, f"{tid}.type"), "w") as f:
+            f.write(r.headers["content-type"].split(";")[0])
+        return f"/kino/seed/poster/{tid}"
+    except (httpx.HTTPError, OSError):
+        return None
+
+
 async def seed_meta(db, tid: str | None, title: str) -> dict:
-    """Що це за фільм: TMDB (постер, опис, id для трейлера) + озвучки зі сторінки Толоки. Кеш назавжди."""
+    """Що це за фільм. По черзі: TMDB за кодом IMDb зі сторінки Толоки (точно) → TMDB за назвою →
+    постер, сюжет і трейлер прямо зі сторінки Толоки. Плюс озвучки. Кеш назавжди."""
     if not tid:
         return {}
-    key = f"autoseed_tmdb:{tid}"
+    key = f"autoseed_tmdb2:{tid}"
     raw = db.meta(key)
     if raw:
         try:
@@ -568,13 +610,26 @@ async def seed_meta(db, tid: str | None, title: str) -> dict:
         except ValueError:
             pass
     voices: list = []
+    card: dict = {}
+    tm = None
     async with httpx.AsyncClient() as c:
-        tm = await find_tmdb(title, c)
         try:
-            voices = (await kino.worker("POST", "/toloka_info", c, json={"t": int(tid)})).get("voices") or []
+            info = await kino.worker("POST", "/toloka_info", c, json={"t": int(tid)})
+            voices, card = info.get("voices") or [], info.get("card") or {}
         except (kino.KinoError, httpx.HTTPError, ValueError):
             pass
-    d = {"tmdb": tm, "voices": voices}
+        try:
+            if card.get("imdb"):
+                tm = await kino.tmdb_by_imdb(card["imdb"], c)
+        except httpx.HTTPError:
+            tm = None
+        if not tm:
+            tm = await find_tmdb(title, c)
+        toloka = {"title": card.get("title") or "", "overview": card.get("plot") or "",
+                  "trailer": card.get("youtube"), "imdb": card.get("imdb"), "poster": None}
+        if not tm or not tm.get("poster"):
+            toloka["poster"] = await _save_poster(c, card.get("poster"), tid)
+    d = {"tmdb": tm, "voices": voices, "toloka": toloka}
     db.set_meta(key, json.dumps(d, ensure_ascii=False))
     return d
 

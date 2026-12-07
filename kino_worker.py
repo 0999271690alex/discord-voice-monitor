@@ -513,9 +513,35 @@ def toloka_info(t: int) -> dict:
         return hit[1]
     page, _ = toloka_page(t)
     m = re.search(r'class="maintitle"[^>]*>([^<]+)<', page)
-    d = {"title": html.unescape(m.group(1)).strip() if m else "", "voices": parse_voices(page)}
+    d = {"title": html.unescape(m.group(1)).strip() if m else "", "voices": parse_voices(page), "card": toloka_card(page)}
     INFO_CACHE[t] = (time.time(), d)
     return d
+
+
+def toloka_card(page: str) -> dict:
+    """Перший пост роздачі: код IMDb, постер, сюжет, трейлер з YouTube — коли TMDB за назвою не знаходить."""
+    a = page.find('class="postbody"')
+    if a < 0:
+        return {}
+    b = page.find('class="postbody"', a + 20)
+    post = page[a:b if b > 0 else a + 60000]
+    m = (re.search(r"(?:hurtom\.com/imdb|dingsbums\.click)/(tt\d{6,10})", post)
+         or re.search(r"imdb\.com/title/(tt\d{6,10})", post))
+    imdb = m.group(1) if m and m.group(1) != "tt0000000" else None
+    img = re.search(r'<var class="postImg[^"]*" title="([^"]+)"', post) or re.search(r'<img[^>]+src="([^"]+)"', post)
+    poster = html.unescape(img.group(1)) if img else None
+    if poster and poster.startswith("//"):
+        poster = "https:" + poster
+    yt = re.search(r"(?:youtube\.com/(?:watch\?v=|embed/)|youtu\.be/)([\w-]{11})", post)
+    text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<br\s*/?>", " ", re.sub(r"<[^>]+>", " ", post))))
+    plot = ""
+    pm = re.search(r"(?:Сюжет|Опис)\s*:\s*(.+?)(?=\s(?:Тривалість|Якість|Відео|Аудіо|Субтитри|Формат|Скріншоти|"
+                   r"Рейтинг|Мова|Реліз|Розмір|Примітк)\b|$)", text)
+    if pm:
+        plot = pm.group(1).strip()[:900]
+    first = text.split(" / ")[0].replace('class="postbody">', "").strip()
+    return {"imdb": imdb, "poster": poster, "plot": plot, "youtube": yt.group(1) if yt else None,
+            "title": first[:120] if 0 < len(first) < 120 else ""}
 
 
 def toloka_fetch(t: int) -> dict:

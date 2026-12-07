@@ -281,7 +281,7 @@ def watchers(iid: int, n: int | None = None) -> list:
 def poster_html(it, cls: str = "") -> str:
     grad = f"g{it['id'] % 8 + 1}"
     img = (f'<img src="{esc(it["poster"])}" alt="" loading="lazy" decoding="async">'
-           if (it["poster"] or "").startswith("https://image.tmdb.org/") else "")
+           if (it["poster"] or "").startswith(("https://image.tmdb.org/", "/kino/seed/poster/")) else "")
     return f'<div class="k-poster {grad} {cls}">{img}<span class="k-ttl">{esc(it["title"])}</span></div>'
 
 
@@ -418,13 +418,34 @@ async def seed_shelf(request: Request) -> str:
 def seed_item(x: dict) -> tuple[dict, str]:
     """Автороздача → «запис» у тому ж вигляді, що й фільми кінозалу (для постера й смуги з TMDB)."""
     tm = (x.get("meta") or {}).get("tmdb") or {}
+    tl = (x.get("meta") or {}).get("toloka") or {}
     p = kino.parse_release(x["name"])
-    title = tm.get("title") or kino_engine.guess_title(x["name"])[0] or x["name"]
+    title = tm.get("title") or tl.get("title") or kino_engine.guess_title(x["name"])[0] or x["name"]
     year = tm.get("year") or p.get("year")
-    it = {"id": int(x["hash"][:6], 16), "title": title, "year": year, "poster": tm.get("poster"),
-          "overview": tm.get("overview") or "", "tmdb_id": tm.get("id"),
+    it = {"id": int(x["hash"][:6], 16), "title": title, "year": year, "poster": tm.get("poster") or tl.get("poster"),
+          "overview": tm.get("overview") or tl.get("overview") or "", "tmdb_id": tm.get("id"),
           "kind": tm.get("kind") or ("series" if p["series"] else "movie")}
     return it, title + (f" ({year})" if year else "")
+
+
+@app.get("/kino/seed/poster/{tid}")
+async def kino_seed_poster(request: Request, tid: str):
+    """Постер зі сторінки Толоки, збережений у нас (для роздач, яких немає на TMDB)."""
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    if not re.fullmatch(r"\d{1,9}", tid):
+        return Response(status_code=404)
+    path = os.path.join(kino_engine.SEED_POSTERS, f"{tid}.img")
+    try:
+        with open(os.path.join(kino_engine.SEED_POSTERS, f"{tid}.type")) as f:
+            ctype = f.read().strip()
+    except OSError:
+        return Response(status_code=404)
+    if not ctype.startswith("image/") or "svg" in ctype or not os.path.exists(path):
+        return Response(status_code=404)
+    return FileResponse(path, media_type=ctype, headers={"Cache-Control": "private, max-age=86400",
+                                                         "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/kino/seed/{h}", response_class=HTMLResponse)
@@ -460,7 +481,7 @@ async def kino_seed_page(request: Request, h: str):
     up = f' · зараз віддаємо {speed(x["upspeed"])}' if x["upspeed"] else ""
     side = f"""<aside class="k-side">
 <section class="card k-seedcard"><h2>🌱 Це на роздачі</h2>
-{"" if hero else poster_html(it, "side") + f'<h1 class="k-h1">{esc(name)}</h1>' + (f'<p class="small">{esc(it["overview"])}</p>' if it["overview"] else "")}
+{"" if hero else poster_html(it, "side") + f'<h1 class="k-h1">{esc(name)}</h1>'}
 <p><b>{state}</b></p><span class="bar"><i class="w{pct}"></i></span>
 <p class="muted small">На Толоці: сідів {x["seeds"]}, лічерів {x["leech"]}. Ми вже роздали {kino.gb(x["uploaded"])}{up}.</p>
 {f'<p class="small">🎙 Озвучки: {esc(", ".join(voices[:6]))}</p>' if voices else ""}
@@ -476,7 +497,12 @@ async def kino_seed_page(request: Request, h: str):
 </aside>"""
     ours = {r["tmdb_id"]: r["id"] for r in core.db.q(
         "SELECT tmdb_id, id FROM kino_items WHERE state='ready' AND tmdb_id IS NOT NULL")}
-    extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
+    yt = (tm or {}).get("trailer") or ((x.get("meta") or {}).get("toloka") or {}).get("trailer")
+    extra = kinotmdb.trailer({"trailer": yt} if yt else None) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
+    if not hero and it["overview"]:
+        extra = (f'<section class="card"><h2>Про що це</h2><p>{esc(it["overview"])}</p>'
+                 '<p class="muted small">Опис і постер — зі сторінки роздачі на Толоці (на TMDB цього релізу не знайшлося).</p>'
+                 '</section>' + extra)
     if not extra:
         extra = '<section class="card"><p class="muted">Про цей реліз TMDB нічого не знає — глянь опис на Толоці.</p></section>'
     body = (f'{hero}{take_flash(request)}<p><a class="k-btn" href="/kino">← до кінозалу</a></p>'
