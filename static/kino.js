@@ -626,32 +626,57 @@
     apply();
   }
 
+  // Телефон через мобільний інтернет часом не помічає, що з'єднання вже мертве (сайт перезапустився, змінилась
+  // мережа) — і висить поза кімнатою до тайм-ауту. Тому: тиша 25 с — перепідключаємось самі; повернулись у вкладку
+  // чи з'явилась мережа — одразу; між спробами — не довше 3 с.
+  var lastMsg = 0, retryTimer = 0;
+  function drop() {                    // покинути з'єднання, не чекаючи, поки браузер його закриє
+    clearInterval(pingTimer);
+    if (ws) { ws.onclose = ws.onmessage = ws.onopen = null; try { ws.close(); } catch (x) {} }
+    ws = null;
+  }
+  function again(ms) {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(connect, ms);
+  }
   function connect() {
     if (!room || !window.WebSocket) return;
-    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/kino/ws/' + iid + '/' + n);
-    ws.onopen = function () {
+    if (ws && ws.readyState <= 1) return;
+    drop();
+    var s = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/kino/ws/' + iid + '/' + n);
+    s.onopen = function () {
       retry = 0;
+      lastMsg = performance.now();
       send({ t: 'hello', pos: v.currentTime > 1 ? v.currentTime : resume, playing: !!(st && st.playing) });
       send({ t: 'ping', c: performance.now() });
       clearInterval(pingTimer);
-      pingTimer = setInterval(function () { send({ t: 'ping', c: performance.now() }); }, 10000);
+      pingTimer = setInterval(function () {
+        if (performance.now() - lastMsg > 25000) { drop(); again(0); return; }
+        send({ t: 'ping', c: performance.now() });
+      }, 10000);
     };
-    ws.onmessage = onMsg;
-    ws.onclose = function (e) {
+    s.onmessage = function (e) { lastMsg = performance.now(); onMsg(e); };
+    s.onclose = function (e) {
+      if (ws !== s) return;
       clearInterval(pingTimer);
       ws = null;
       if (!room || e.code === 4403) return;
-      retry = Math.min(retry + 1, 6);
-      setTimeout(connect, 1000 * retry);
+      retry = Math.min(retry + 1, 3);
+      again(1000 * retry);
     };
   }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible' || !room) return;
+    if (!ws || ws.readyState > 1 || performance.now() - lastMsg > 15000) { drop(); again(0); }
+  });
+  window.addEventListener('online', function () { if (room) { drop(); again(0); } });
   function setRoom(on) {
     room = on;
     localStorage.setItem('kino-solo', on ? '0' : '1');
     roomBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     roomBtn.textContent = on ? '👥 Разом' : '👤 Сам(-а)';
     if (on) connect();
-    else { st = null; if (ws) ws.close(); v.playbackRate = 1; over.hidden = true; showPeers([]); showHist([]); }
+    else { st = null; clearTimeout(retryTimer); drop(); v.playbackRate = 1; over.hidden = true; showPeers([]); showHist([]); }
   }
   roomBtn.addEventListener('click', function () { setRoom(!room); });
   setRoom(room);
