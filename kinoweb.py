@@ -510,9 +510,23 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         w = seen_all.get((i, k))
         return bool(w and w["dur"] and w["pos"] > w["dur"] * 0.93)
 
+    if tm_eps:                    # чого нема українською — автопереклад: назви з кешу (решта у фоні), поточна серія зараз
+        names = [v.get("name") or "" for v in tm_eps.values()]
+        kinotmdb.tr_later(names)
+        uk = kinotmdb.tr_cached(names)
+        tm_eps = {k: ({**v, "name": uk[v["name"]]} if v.get("name") in uk else v) for k, v in tm_eps.items()}
     if it["kind"] == "series":
         cs, ce = kino.episode_of(f.get("src", ""))
-        ep_html = kinotmdb.episode_block(tm_eps.get((cs or 1, ce or 0)), ep_label(f, n), done(iid, n))
+        cur = tm_eps.get((cs or 1, ce or 0))
+        auto = False
+        if cur and (kinotmdb.needs_tr(cur.get("overview")) or kinotmdb.needs_tr(cur.get("name"))):
+            got = await kinotmdb.tr_now([cur.get("name") or "", cur.get("overview") or ""])
+            auto = cur.get("overview") in got
+            cur = {**cur, "name": got.get(cur.get("name"), cur.get("name")),
+                   "overview": got.get(cur.get("overview"), cur.get("overview"))}
+        elif cur and cur.get("overview"):
+            auto = bool(kinotmdb.tr_cached([cur["overview"]]))
+        ep_html = kinotmdb.episode_block(cur, ep_label(f, n), done(iid, n), auto)
     if len(every) > 1:
         links = []
         for e in every:
@@ -668,8 +682,12 @@ async def kino_pos(request: Request):
     if not kino_ok(uid) or not it or not (0 <= pos <= dur <= 6 * 3600) or n < 0:
         return JSONResponse({"ok": False}, status_code=403)
     now = int(time.time())
+    # Уже додивився (≥93%) і переглядає знову — прогрес не опускаємо: серія лишається переглянутою.
+    kept = ("kino_watch.dur > 0 AND kino_watch.pos >= kino_watch.dur * 0.93 AND excluded.pos < kino_watch.pos")
     core.db.x("INSERT INTO kino_watch(uid, item_id, n, pos, dur, ts) VALUES(?,?,?,?,?,?) "
-              "ON CONFLICT(uid, item_id, n) DO UPDATE SET pos=excluded.pos, dur=excluded.dur, ts=excluded.ts",
+              "ON CONFLICT(uid, item_id, n) DO UPDATE SET "
+              f"pos=CASE WHEN {kept} THEN kino_watch.pos ELSE excluded.pos END, "
+              f"dur=CASE WHEN {kept} THEN kino_watch.dur ELSE excluded.dur END, ts=excluded.ts",
               (uid, iid, n, round(pos, 1), round(dur, 1), now))
     core.db.x("UPDATE kino_items SET last_watch=? WHERE id=?", (now, iid))
     return JSONResponse({"ok": True})

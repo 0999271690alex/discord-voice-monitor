@@ -150,6 +150,99 @@ async def season(it, s: int) -> dict:
     return (d or {}).get("eps") or {}
 
 
+# ─── Автопереклад того, чого нема українською (назви й описи старих серій) ─────────
+# MyMemory: безкоштовно й без ключа, але ~5000 символів на день з адреси. Тому опис перекладаємо, коли серію
+# відкрили, назви — у фоні, і все кешуємо назавжди (kino_tr): кожен текст перекладається один раз.
+core.db.c.executescript("""
+CREATE TABLE IF NOT EXISTS kino_tr(src TEXT PRIMARY KEY, uk TEXT, ts INTEGER);
+""")
+_tr_pause = [0.0]                 # до коли не смикати перекладач (вичерпали ліміт / він лежить)
+_tr_busy: set[str] = set()
+_tr_sem = asyncio.Semaphore(3)
+
+
+def needs_tr(text: str | None) -> bool:
+    """Текст англійською (латиниця без кирилиці)?"""
+    if not text:
+        return False
+    lat = sum(ch.isascii() and ch.isalpha() for ch in text)
+    cyr = sum("\u0400" <= ch <= "\u04ff" for ch in text)
+    return lat > 3 and cyr == 0
+
+
+def tr_cached(texts: list[str]) -> dict[str, str]:
+    texts = [t for t in set(texts) if t]
+    if not texts:
+        return {}
+    out = {}
+    for i in range(0, len(texts), 400):
+        part = texts[i:i + 400]
+        rows = core.db.q("SELECT src, uk FROM kino_tr WHERE src IN (%s)" % ",".join("?" * len(part)), tuple(part))
+        out.update({r["src"]: r["uk"] for r in rows})
+    return out
+
+
+async def _tr_one(c: httpx.AsyncClient, text: str) -> str | None:
+    if time.time() < _tr_pause[0] or text in _tr_busy:
+        return None
+    _tr_busy.add(text)
+    try:
+        async with _tr_sem:
+            r = await c.get("https://api.mymemory.translated.net/get",
+                            params={"q": text[:480], "langpair": "en|uk"}, timeout=10)
+            d = r.json()
+        if r.status_code == 429 or d.get("quotaFinished") or d.get("responseStatus") not in (200, "200"):
+            _tr_pause[0] = time.time() + 3600
+            return None
+        uk = ((d.get("responseData") or {}).get("translatedText") or "").strip()
+        if not uk or uk.upper() == uk and len(uk) > 20 or "MYMEMORY WARNING" in uk.upper():
+            _tr_pause[0] = time.time() + 3600
+            return None
+        core.db.x("INSERT OR REPLACE INTO kino_tr(src, uk, ts) VALUES(?,?,?)", (text, uk, int(time.time())))
+        return uk
+    except (httpx.HTTPError, ValueError):
+        _tr_pause[0] = time.time() + 600
+        return None
+    finally:
+        _tr_busy.discard(text)
+
+
+async def tr_now(texts: list[str], timeout: float = 6) -> dict[str, str]:
+    """Перекласти зараз (з кешу або запитом), чекаючи не довше timeout. → {оригінал: переклад}."""
+    have = tr_cached(texts)
+    missing = [t for t in set(texts) if t and t not in have and needs_tr(t)]
+    if missing and time.time() >= _tr_pause[0]:
+        async def run():
+            async with httpx.AsyncClient() as c:
+                return await asyncio.gather(*(_tr_one(c, t) for t in missing))
+        try:
+            got = await asyncio.wait_for(asyncio.shield(asyncio.ensure_future(run())), timeout)
+            have.update({t: u for t, u in zip(missing, got) if u})
+        except asyncio.TimeoutError:
+            pass                                 # доперекладеться у фоні й буде в кеші наступного разу
+    return have
+
+
+_bg: set = set()
+
+
+def tr_later(texts: list[str]) -> None:
+    """Перекласти у фоні (назви серій), не затримуючи сторінку."""
+    missing = [t for t in set(texts) if t and needs_tr(t)]
+    missing = [t for t in missing if t not in tr_cached(missing)]
+    if not missing or time.time() < _tr_pause[0]:
+        return
+
+    async def run():
+        async with httpx.AsyncClient() as c:
+            for t in missing[:40]:
+                if await _tr_one(c, t) is None and time.time() < _tr_pause[0]:
+                    break
+    task = asyncio.ensure_future(run())
+    _bg.add(task)
+    task.add_done_callback(_bg.discard)
+
+
 # ─── HTML ───────────────────────────────────────────────────────────────────
 
 def date_ua(d: str | None) -> str:
@@ -251,7 +344,10 @@ def next_air(tm: dict | None) -> str:
     return ""
 
 
-def episode_block(ep: dict | None, label: str, watched: bool) -> str:
+AUTO_NOTE = '<p class="muted small">🌐 автопереклад з англійської</p>'
+
+
+def episode_block(ep: dict | None, label: str, watched: bool, auto: bool = False) -> str:
     """Поточна серія: кадр, назва, опис (схований під спойлер, поки не подивився)."""
     if not ep:
         return ""
@@ -260,7 +356,8 @@ def episode_block(ep: dict | None, label: str, watched: bool) -> str:
     ov = ""
     if ep.get("overview"):
         ov = (f'<details class="k-spoil"{" open" if watched else ""}><summary>Про що серія'
-              f'{"" if watched else " — спойлер, натисни"}</summary><p class="small">{esc(ep["overview"])}</p></details>')
+              f'{"" if watched else " — спойлер, натисни"}</summary><p class="small">{esc(ep["overview"])}</p>'
+              f'{AUTO_NOTE if auto else ""}</details>')
     return (f'<section class="card k-ep">{still}<div><h2>{esc(label)} · {esc(ep.get("name") or "")}</h2>'
             f'<p class="muted small">{"★ " + str(ep["rating"]).replace(".", ",") if ep.get("rating") else ""}{when}</p>'
             f'{ov}</div></section>')
