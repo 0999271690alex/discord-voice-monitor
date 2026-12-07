@@ -63,6 +63,13 @@
       var none = document.getElementById('knone');
       if (none) none.hidden = any;
     });
+    // пульт: ↓ або OK у полі пошуку — одразу на перший знайдений постер (не треба виходити з поля «Назад»)
+    q.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowDown' && e.key !== 'Enter') return;
+      var first = Array.prototype.find.call(document.querySelectorAll('#kgrid .k-cell'), function (c) { return !c.hidden; });
+      var link = first && first.querySelector('.k-film');
+      if (link) { e.preventDefault(); q.blur(); link.focus(); }
+    });
   }
 
   // ── Керування: вибір серій, підтвердження видалення ───────────────────────
