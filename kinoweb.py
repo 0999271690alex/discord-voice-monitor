@@ -280,7 +280,7 @@ async def kino_catalog(request: Request):
                     'aria-label="Пошук у кінозалі"><a class="btn" href="/kino/manage">➕ Додати / керувати</a>'
                     '<a class="k-btn" href="/kino/wish#kroll">🎰 Рулетка: що качаємо далі</a>'
                     '<a class="k-btn" href="/kino/history">📜 Історія</a>'
-                    '<a class="k-btn k-appl" href="/kino/app">📺 Програма</a></div>')]
+                    '<a class="k-btn k-appl" href="/kino/app">📺 Програма</a>' + upd_link(request) + '</div>')]
     if not via_tailnet(request):
         parts.append(tailnet_note())
 
@@ -860,6 +860,48 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
     }, headers={"Cache-Control": "no-store"})
 
 
+# Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
+# і з APK, що лежить на сервері.
+APP_VERSIONS = [
+    (3, "1.2", ["Сторінка «Оновлення»: видно, чи версія актуальна, і що змінилось у нових",
+                "Оновлення прямо з програми — одна кнопка, без Downloader",
+                "Нова іконка й банер на телевізорі"]),
+    (2, "1.1", ["Кнопка «⏭ Пропустити заставку» поверх відео (OK на пульті)",
+                "Кнопка «Наступна серія ➜» на титрах",
+                "Кнопка ⏭ на пульті вмикає наступну серію"]),
+    (1, "1.0", ["Перша версія: каталог, перегляд разом, рідний програвач, продовження з того ж місця"]),
+]
+APP_LATEST = APP_VERSIONS[0][0]
+
+
+def app_version(request: Request) -> int | None:
+    """Версія програми з User-Agent: «KinoTV/1 v3». Старі збірки (1.0 і 1.1) номера не передають — вважаємо 1."""
+    ua = request.headers.get("user-agent", "")
+    if "KinoTV/" not in ua:
+        return None
+    m = re.search(r"KinoTV/\d+ v(\d+)", ua)
+    return int(m.group(1)) if m else 1
+
+
+def app_name(code: int) -> str:
+    return next((name for c, name, _ in APP_VERSIONS if c == code), str(code))
+
+
+def upd_link(request: Request) -> str:
+    """Кнопка «Оновлення» в шапці кінозалу — лише в програмі; червона крапка, якщо є новіша."""
+    v = app_version(request)
+    if v is None:
+        return ""
+    if v < APP_LATEST:
+        return '<a class="btn k-updl" href="/kino/app">🔴 Є оновлення програми</a>'
+    return '<a class="k-btn k-updl" href="/kino/app">📲 Версія програми</a>'
+
+
+def changes_html(rows) -> str:
+    return "".join(f'<div class="k-ver"><h3>Версія {esc(name)}</h3><ul>{"".join(f"<li>{esc(x)}</li>" for x in items)}</ul></div>'
+                   for _, name, items in rows)
+
+
 @app.get("/kino/app", response_class=HTMLResponse)
 async def kino_app_page(request: Request):
     user, deny = await kgate(request)
@@ -868,8 +910,37 @@ async def kino_app_page(request: Request):
     url = W.WEB_URL + "/tv.apk"
     have = os.path.isfile(APK)
     size = f" · {os.path.getsize(APK) / 2**20:.1f} МБ".replace(".", ",") if have else ""
+    latest = app_name(APP_LATEST)
+    v = app_version(request)
+    if v is not None:                                   # відкрито в самій програмі — сторінка оновлення
+        body = W.head("📲 Оновлення програми", f"Остання версія — {latest}.")
+        if v >= APP_LATEST:
+            body += (f'<section class="card k-upd ok"><h2>✅ У тебе актуальна версія {esc(app_name(v))}</h2>'
+                     '<p class="muted">Нічого робити не треба. Коли вийде нова — тут і в кінозалі з\'явиться кнопка.</p></section>')
+        else:
+            behind = [r for r in APP_VERSIONS if r[0] > v]
+            n = len(behind)
+            word = "версію" if n == 1 else ("версії" if n < 5 else "версій")
+            mine = app_name(v) if v > 1 else "1.0 або 1.1"
+            body += (f'<section class="card k-upd old"><h2>⬆️ Є новіша версія: {esc(latest)}</h2>'
+                     f'<p>У тебе {esc(mine)} — відстала на {n} {word}. Що з\'явиться після оновлення:</p>'
+                     f'{changes_html(behind)}')
+            if v >= 3:                                  # з 1.2 програма вміє оновлюватись сама
+                body += ('<p><button class="btn" id="kupd" type="button" autofocus>⬇️ Оновити до ' + esc(latest) + size + '</button></p>'
+                         '<p class="muted small" id="kupds" role="status">Програма скачає файл і попросить підтвердити встановлення. '
+                         'Прогрес і вхід збережуться.</p>')
+            else:
+                body += (f'<p>Цю версію треба поставити вручну (далі оновлення буде однією кнопкою):</p>'
+                         f'<ol class="k-steps"><li>Відкрий <b>Downloader</b> (на телефоні — браузер).</li>'
+                         f'<li>Введи адресу: <input class="k-url" readonly value="{esc(url)}" aria-label="Адреса APK"></li>'
+                         f'<li>«Встановити» → «Оновити». Прогрес і вхід збережуться.</li></ol>')
+            body += '</section>'
+        body += (f'<section class="card"><details><summary>📜 Історія всіх версій</summary>'
+                 f'{changes_html(APP_VERSIONS)}</details></section>')
+        return kpage("Оновлення програми", body, user)
+
     body = W.head("📺 Програма кінозалу", "Для Android TV і телефона на Android. Лише кінозал: каталог, перегляд разом, "
-                  "продовження з того ж місця. Відео грає рідний програвач — краще за браузер на телевізорі.")
+                  f"продовження з того ж місця. Відео грає рідний програвач — краще за браузер на телевізорі. Остання версія — {latest}.")
     body += f"""<section class="card"><h2>Телефон</h2>
 <p><a class="btn" href="/tv.apk">⬇️ Завантажити APK{size}</a></p>
 <p class="muted small">Відкрий файл, дозволь «встановлення з цього джерела», встанови. Tailscale на телефоні має бути увімкнений.</p></section>
@@ -882,6 +953,8 @@ async def kino_app_page(request: Request):
 <li>Відкрий «Кінозал» → вибери себе → підтверди вхід у ЛС від mon на телефоні.</li>
 </ol>
 <p class="muted small">Пульт: ◀ ▶ — перемотка на 10 с, центр — пауза, ще раз центр або ▼ — меню з озвучкою й субтитрами. «Назад» — до каталогу.</p></section>"""
+    body += (f'<section class="card"><details><summary>📜 Що нового у версіях</summary>'
+             f'{changes_html(APP_VERSIONS)}</details></section>')
     if not have:
         body += '<div class="k-note">⚠️ Файл програми ще не викладено на сервер.</div>'
     return kpage("Програма кінозалу", body, user)

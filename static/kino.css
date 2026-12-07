@@ -363,3 +363,10 @@ html:has(.k-hero) { overflow-x: clip; }
 .k-nextcard:hover, .k-nextcard:focus-visible { background: var(--k-soft); outline: 3px solid var(--k-accent); outline-offset: 2px; }
 .k-nc-t { font-weight: 700; font-size: 1.1rem; color: var(--k-accent); }
 .k-nc-s { opacity: .85; font-size: .9rem; }
+/* оновлення програми */
+.k-headr .k-updl { display: none; }
+.app .k-headr .k-updl { display: inline-flex; margin-left: 6px; }
+.k-upd.ok h2 { color: #8fd18f; }
+.k-upd.old h2 { color: #ffb454; }
+.k-ver h3 { margin: 14px 0 4px; font-size: 1rem; }
+.k-ver ul { margin: 0; padding-left: 22px; display: grid; gap: 4px; }

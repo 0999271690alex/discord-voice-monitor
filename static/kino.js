@@ -13,6 +13,18 @@
     });
   }
 
+  // ── Оновлення програми (сторінка /kino/app у самій програмі, з версії 1.2) ──
+  var upd = document.getElementById('kupd');
+  if (upd && window.KinoTV && window.KinoTV.update) {
+    var updS = document.getElementById('kupds');
+    window.kinoUpd = function (text, done) {      // програма повідомляє, як іде
+      if (updS) updS.textContent = text;
+      upd.disabled = !done;
+    };
+    upd.addEventListener('click', function () { upd.disabled = true; window.KinoTV.update(); });
+    upd.focus();
+  }
+
   // ── Пошук у каталозі ──────────────────────────────────────────────────────
   var q = document.getElementById('kq');
   if (q) {

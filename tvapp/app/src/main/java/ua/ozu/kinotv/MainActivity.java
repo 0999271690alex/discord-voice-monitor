@@ -62,7 +62,7 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        s.setUserAgentString(s.getUserAgentString() + " KinoTV/1" + (isTv(this) ? " TV" : ""));
+        s.setUserAgentString(s.getUserAgentString() + " KinoTV/1 v" + BuildConfig.VERSION_CODE + (isTv(this) ? " TV" : ""));
         s.setSupportZoom(false);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
@@ -112,6 +112,7 @@ public class MainActivity extends Activity {
             }
         });
 
+        Updater.register(this, this::updMsg);
         if (state == null) web.loadUrl(Net.BASE + BuildConfig.START_PATH);
         else web.restoreState(state);
     }
@@ -174,8 +175,15 @@ public class MainActivity extends Activity {
         return super.dispatchKeyEvent(e);
     }
 
+    /** Як іде оновлення — у рядок стану на сторінці /kino/app. */
+    void updMsg(String text, boolean done) {
+        runOnUiThread(() -> web.evaluateJavascript("window.kinoUpd&&kinoUpd("
+                + org.json.JSONObject.quote(text) + "," + done + ")", null));
+    }
+
     @Override
     protected void onDestroy() {
+        Updater.unregister(this);
         web.destroy();
         super.onDestroy();
     }
@@ -191,6 +199,20 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(MainActivity.this, PlayerActivity.class)
                         .putExtra(PlayerActivity.EXTRA_IID, iid).putExtra(PlayerActivity.EXTRA_N, n));
             });
+        }
+
+        @JavascriptInterface
+        public void update() {
+            runOnUiThread(() -> {
+                String cur = web.getUrl();
+                if (cur == null || !Net.HOST.equals(Uri.parse(cur).getHost())) return;
+                Updater.start(MainActivity.this, MainActivity.this::updMsg);
+            });
+        }
+
+        @JavascriptInterface
+        public int version() {
+            return BuildConfig.VERSION_CODE;
         }
 
         @JavascriptInterface
