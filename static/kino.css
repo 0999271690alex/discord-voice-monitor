@@ -385,3 +385,16 @@ html:has(.k-hero) { overflow-x: clip; }
 .k-auto { display: inline-flex; gap: 8px; align-items: center; }
 .k-autof { display: grid; gap: 6px; }
 .k-autof .k-btn { justify-content: flex-start; }
+/* «Що подивитись» і «Мій список» */
+.k-recs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px; }
+.k-rec { display: grid; grid-template-columns: 84px 1fr; gap: 12px; align-items: start; background: var(--k-s2); border: 1px solid var(--k-line2); border-radius: 12px; padding: 10px; }
+.k-rec > div { display: grid; gap: 4px; min-width: 0; }
+.k-rec .k-poster.mini { width: 84px; }
+.k-rec .k-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.k-rec .k-acts form { margin: 0; }
+.k-recrel { font-size: .85rem; color: var(--k-accent); }
+.k-later.on { border-color: var(--k-accent); color: var(--k-accent); }
+.k-latercard { display: grid; gap: 6px; }
+.k-latercard .k-later { width: 100%; justify-content: flex-start; }
+.k-inl { display: inline; margin: 0; }
+h2 .muted.small { font-weight: 400; margin-left: 8px; }

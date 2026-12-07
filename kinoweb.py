@@ -285,6 +285,8 @@ async def kino_catalog(request: Request):
                     '<div class="k-headr"><input id="kq" class="k-search" type="search" placeholder="Пошук у кінозалі…" '
                     'aria-label="Пошук у кінозалі"><a class="btn" href="/kino/manage">➕ Додати / керувати</a>'
                     '<a class="k-btn" href="/kino/wish#kroll">🎰 Рулетка: що качаємо далі</a>'
+                    '<a class="k-btn" href="/kino/recs">💡 Що подивитись</a>'
+                    '<a class="k-btn" href="/kino/later">🕓 Мій список</a>'
                     '<a class="k-btn" href="/kino/history">📜 Історія</a>'
                     '<a class="k-btn k-appl" href="/kino/app">📺 Програма</a>' + upd_link(request) + '</div>')]
     if not via_tailnet(request):
@@ -303,6 +305,7 @@ async def kino_catalog(request: Request):
                          f'<span><b>{esc(it["title"])}</b><span class="muted small">{sub}зупинка на {fmt_time(w["pos"])}</span>'
                          f'<span class="bar k-thin"><i class="w{pct}"></i></span></span></a>')
         parts.append(f'<section class="card"><h2>Продовжити</h2><div class="k-conts">{"".join(cards)}</div></section>')
+    parts.append(kinofun.later_row(uid))
 
     if busy:
         rows_html = []
@@ -604,6 +607,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         rate = card.replace("@ID@", ' id="knextcard"') + rate
         # на телефоні бокова колонка опиняється в самому низу — копія одразу під плеєром
         player += '<div class="k-nextm">' + card.replace("@ID@", "") + '</div>'
+    rate += kinofun.later_button(uid, it, csrf_token(request))
     if it["kind"] == "series":                      # автоскачування нових серій
         grp_items = kino_engine.group_items(core.db, it)
         on = any(x["auto_new"] for x in grp_items)

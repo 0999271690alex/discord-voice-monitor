@@ -32,6 +32,7 @@ import cs
 import freegames
 import kino
 import kino_engine
+import kinorecs
 import pubg
 import statham
 import steam
@@ -5029,6 +5030,7 @@ for _col in ("kino_channel INTEGER", "kino_role INTEGER"):
         db.c.execute(f"ALTER TABLE settings ADD COLUMN {_col}")
     except sqlite3.OperationalError:
         pass
+kinorecs.init(db)
 try:
     db.c.execute("ALTER TABLE kino_items ADD COLUMN pick TEXT")   # серіал із сайту/посилання: список серій на вибір
 except sqlite3.OperationalError:
@@ -5905,6 +5907,49 @@ async def kino_link_drop(msg: discord.Message):
 
 
 KINO_FRESH: set[int] = set()     # роздачі, чию картку вже оновили після старту бота
+KINO_RECS = {"busy": False}
+
+
+async def kino_recs_weekly() -> None:
+    """П'ятниця, вечір: свіжі поради «що подивитись» (є на Толоці з українською) — у канал кінозалу."""
+    KINO_RECS["busy"] = True
+    try:
+        for g in bot.guilds:
+            s = db.settings(g.id)
+            ch = bot.get_channel(s["kino_channel"]) if s and s["kino_channel"] else None
+            last = db.q("SELECT ts FROM kino_recs_post WHERE guild_id=?", (g.id,))
+            if not ch or (last and time.time() - last[0]["ts"] < 6 * 86400):
+                continue
+            db.x("INSERT OR REPLACE INTO kino_recs_post(guild_id, ts) VALUES(?,?)", (g.id, int(time.time())))
+            try:
+                await kinorecs.refresh(db, g.id)
+            except (httpx.HTTPError, kino.KinoError, ValueError) as e:
+                log.warning("kino recs: %s", e)
+                continue
+            rows = [r for r in kinorecs.club(db, g.id) if r["rel"]][:5]
+            if not rows:
+                continue
+            lines = []
+            for r in rows:
+                rel = json.loads(r["rel"])
+                why = json.loads(r["because"] or "[]")
+                vt = kino.voices_text(rel.get("voices"))
+                lines.append(f"{'📺' if r['kind'] == 'series' else '🎬'} **{r['title']}**"
+                             + (f" ({r['year']})" if r["year"] else "") + f" · ★ {r['rating']}".replace(".", ",")
+                             + (f"\n-# бо сподобалось: {', '.join(why[:2])}" if why else "")
+                             + f"\n-# {rel.get('tags') or ''} · {kino.gb(rel.get('size') or 0)}" + (f" · 🎙 {vt}" if vt else ""))
+            emb = discord.Embed(title="💡 Що подивитись цього тижня", url=f"{WEB_URL}/kino/recs" if WEB_URL else None,
+                                description="\n\n".join(lines)[:4000], color=KINO_COLOR)
+            emb.set_footer(text="Підібрано за вашими оцінками й переглядами · усе є на Толоці з українською. "
+                                "Додати в бажане чи «мій список» — на сайті.")
+            try:
+                await ch.send(embed=emb)
+            except discord.HTTPException as e:
+                log.warning("kino recs post: %s", e)
+    finally:
+        KINO_RECS["busy"] = False
+
+
 KINO_AUTO_EVERY = 2 * 3600       # як часто перевіряти сторінки серіалів з автоскачуванням
 KINO_AUTO = {"last": 0.0, "busy": False}
 KINO_AUTO_SEEN: dict[int, str] = {}         # запис → назва роздачі, яку вже перевірили (нових серій не було)
@@ -6013,6 +6058,11 @@ async def kino_loop():
     if not KINO_AUTO["busy"] and time.monotonic() - KINO_AUTO["last"] > KINO_AUTO_EVERY and bot.is_ready():
         KINO_AUTO["last"] = time.monotonic()
         asyncio.create_task(kino_auto_run())                # нові серії — у фоні, щоб не гальмувати прогрес
+    nowk = dt.datetime.now(TZ)
+    if nowk.weekday() == 4 and nowk.hour >= 18 and not KINO_RECS["busy"] and bot.is_ready() and kino.TMDB_TOKEN:
+        last = db.q("SELECT MIN(ts) AS t FROM kino_recs_post")
+        if not last or not last[0]["t"] or time.time() - last[0]["t"] > 6 * 86400:
+            asyncio.create_task(kino_recs_weekly())
     # вибір релізу/серій кинули на півдорозі (вікно вибору живе годину) — прибрати, щоб можна було почати знову
     for it in db.q("SELECT id FROM kino_items WHERE state IN ('meta','choosing') AND ts<?", (now_ts() - 75 * 60,)):
         await kino_remove(it["id"], announce=False)

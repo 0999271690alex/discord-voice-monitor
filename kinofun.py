@@ -402,3 +402,219 @@ async def wish_page(request: Request):
                       for w in taken)
         parts.append(f'<section class="card"><h2>Уже взяли</h2><ul class="k-taken">{lis}</ul></section>')
     return K.kpage("Список бажаного", "".join(parts), user)
+
+
+# ─── Що подивитись (рекомендації) і «Подивитись пізніше» ────────────────────
+
+import kinorecs  # noqa: E402
+
+kinorecs.init(core.db)
+RECS_BUSY = {"on": False}
+
+
+def _hidden(tok: str) -> str:
+    return f'<input type="hidden" name="csrf" value="{esc(tok)}">'
+
+
+def later_form(tok: str, key: str, on: bool, back: str, **row) -> str:
+    """Кнопка «🕓 Пізніше» / «✓ У моєму списку» (форма, без JS)."""
+    fields = "".join(f'<input type="hidden" name="{k}" value="{esc(str(v))}">' for k, v in row.items() if v is not None)
+    return (f'<form method="post" action="/kino/later" class="k-laterf">{_hidden(tok)}'
+            f'<input type="hidden" name="key" value="{esc(key)}"><input type="hidden" name="back" value="{esc(back)}">{fields}'
+            f'<button type="submit" class="k-btn k-later{" on" if on else ""}" aria-pressed="{"true" if on else "false"}">'
+            f'{"✓ У моєму списку" if on else "🕓 Подивитись пізніше"}</button></form>')
+
+
+def later_button(uid: int, it, tok: str) -> str:
+    """На сторінці фільму/серіалу."""
+    key = kinorecs.later_key(it["id"], None, None)
+    return ('<div class="card k-latercard">'
+            + later_form(tok, key, kinorecs.later_has(core.db, uid, key), f"/kino/{it['id']}", item_id=it["id"],
+                         kind=it["kind"], tmdb_id=it["tmdb_id"], title=it["title"], year=it["year"], poster=it["poster"])
+            + '<a class="muted small" href="/kino/later">Мій список →</a></div>')
+
+
+def _poster(url: str | None, title: str) -> str:
+    img = (f'<img src="{esc(url)}" alt="" loading="lazy" decoding="async">'
+           if (url or "").startswith("https://image.tmdb.org/") else "")
+    return f'<div class="k-poster g{len(title) % 8 + 1} mini">{img}<span class="k-ttl">{esc(title)}</span></div>'
+
+
+def later_row(uid: int) -> str:
+    """У каталозі під «Продовжити»: мій список (до 8)."""
+    rows = kinorecs.later_list(core.db, W.guild_id(), uid)[:8]
+    if not rows:
+        return ""
+    cards = []
+    for r in rows:
+        name = r["title"] + (f" ({r['year']})" if r["year"] else "")
+        href = f"/kino/{r['iid']}" if r["iid"] else "/kino/later"
+        note = "▶ можна дивитись" if r["iid"] else "ще нема в кінозалі"
+        cards.append(f'<a class="k-cont" href="{href}">{_poster(r["poster"], r["title"])}'
+                     f'<span><b>{esc(name)}</b><span class="muted small">{note}</span></span></a>')
+    return (f'<section class="card"><h2>🕓 Мій список <a class="muted small" href="/kino/later">усе →</a></h2>'
+            f'<div class="k-conts">{"".join(cards)}</div></section>')
+
+
+@app.post("/kino/later")
+async def later_post(request: Request):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    form = await K.post_form(request)
+    f = {k: (v or [""])[0] for k, v in (form or {}).items()}
+    back = f.get("back") or "/kino/later"
+    if not back.startswith("/kino"):
+        back = "/kino/later"
+    key = f.get("key", "")[:40]
+    if form is None or not key:
+        return RedirectResponse(back, status_code=303)
+
+    def num(k):
+        try:
+            return int(f.get(k) or 0) or None
+        except ValueError:
+            return None
+    on = kinorecs.later_toggle(core.db, user["id"], key, item_id=num("item_id"), kind=(f.get("kind") or "movie")[:10],
+                               tmdb_id=num("tmdb_id"), title=f.get("title", "")[:200], year=num("year"),
+                               poster=f.get("poster", "")[:300] or None)
+    K.flash(request, "🕓 Додано в «Мій список»." if on else "Прибрано з «Мого списку».")
+    return RedirectResponse(back, status_code=303)
+
+
+@app.get("/kino/later", response_class=HTMLResponse)
+async def later_page(request: Request):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    tok = K.csrf_token(request)
+    rows = kinorecs.later_list(core.db, W.guild_id(), user["id"])
+    items = []
+    for r in rows:
+        name = r["title"] + (f" ({r['year']})" if r["year"] else "")
+        if r["iid"]:
+            act = f'<a class="btn" href="/kino/{r["iid"]}">▶ Дивитись</a>'
+        else:
+            act = (f'<a class="k-btn" href="/kino/manage?{urlencode({"q": r["title"]})}">🔎 Знайти на Толоці</a>')
+        items.append(f'<li class="k-rec">{_poster(r["poster"], r["title"])}<div><b>{esc(name)}</b>'
+                     f'<span class="muted small">{"є в кінозалі" if r["iid"] else "ще нема в кінозалі"}</span>'
+                     f'<div class="k-acts">{act}{later_form(tok, r["key"], True, "/kino/later")}</div></div></li>')
+    body = (K.take_flash(request)
+            + W.head("🕓 Мій список", "Що збираєшся подивитись. Бачиш лише ти. Додається кнопкою «🕓 Подивитись пізніше» "
+                     "на сторінці фільму чи в «💡 Що подивитись».", '<a class="k-btn" href="/kino/recs">💡 Що подивитись</a>')
+            + (f'<section class="card"><ul class="k-recs">{"".join(items)}</ul></section>' if items else
+               W.empty("Поки порожньо. Відкрий фільм і натисни «🕓 Подивитись пізніше».", "🕓")))
+    return K.kpage("Мій список", body, user)
+
+
+def rec_card(tok: str, uid: int, kind: str, tid: int, title: str, year, poster, rating, because: list, rel: dict | None,
+             wish_ok: bool = False) -> str:
+    name = title + (f" ({year})" if year else "")
+    why = f'<span class="muted small">Бо сподобалось: {esc(", ".join(because[:3]))}</span>' if because else ""
+    if rel:
+        vt = kino.voices_text(rel.get("voices"))
+        avail = (f'<span class="k-recrel">✅ Є на Толоці з українською: {esc(rel.get("tags") or "")} · {kino.gb(rel.get("size") or 0)}'
+                 + (f' · 🎙 {esc(vt)}' if vt else "") + '</span>')
+    else:
+        avail = ""
+    key = kinorecs.later_key(None, kind, tid)
+    acts = later_form(tok, key, kinorecs.later_has(core.db, uid, key), "/kino/recs", kind=kind, tmdb_id=tid,
+                      title=title, year=year, poster=poster)
+    if rel and wish_ok:
+        acts += (f'<form method="post" action="/kino/recs/{kind}/{tid}/wish">{_hidden(tok)}'
+                 f'<button type="submit" class="k-btn">⭐ У бажане</button></form>')
+    acts += f'<a class="k-btn" href="/kino/manage?{urlencode({"q": title})}">🔎 Роздачі</a>'
+    tm = f"https://www.themoviedb.org/{'tv' if kind == 'series' else 'movie'}/{tid}"
+    return (f'<li class="k-rec">{_poster(poster, title)}<div><b>{esc(name)}</b>'
+            f'<span class="small">{"📺 серіал" if kind == "series" else "🎬 фільм"} · ★ {str(rating).replace(".", ",")} · '
+            f'<a href="{tm}" target="_blank" rel="noopener noreferrer">TMDB ↗</a></span>{why}{avail}'
+            f'<div class="k-acts">{acts}</div></div></li>')
+
+
+@app.get("/kino/recs", response_class=HTMLResponse)
+async def recs_page(request: Request):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    uid, gid = user["id"], W.guild_id()
+    tok = K.csrf_token(request)
+    last = kinorecs.last_refresh(core.db, gid)
+    if (not last or time.time() - last > 3 * 86400) and not RECS_BUSY["on"] and kino.TMDB_TOKEN:
+        K.spawn(recs_refresh_job())                              # давно не рахували — оновити у фоні
+    try:
+        mine = await kinorecs.candidates(core.db, gid, uid, 12)
+    except (httpx.HTTPError, ValueError):
+        mine = []
+    club_rows = kinorecs.club(core.db, gid)
+    rel_of = {(r["kind"], r["tmdb_id"]): json.loads(r["rel"]) for r in club_rows if r["rel"]}
+    parts = [K.take_flash(request), W.head(
+        "💡 Що подивитись", "Підбираю за тим, що вам сподобалось: оцінки ⭐ серій і фільмів та перегляди. "
+        "Чим більше оцінок — тим точніше.",
+        f'<a class="k-btn" href="/kino/later">🕓 Мій список</a>'
+        f'<form method="post" action="/kino/recs/refresh" class="k-inl">{_hidden(tok)}'
+        f'<button type="submit" class="k-btn"{" disabled" if RECS_BUSY["on"] else ""}>'
+        f'{"⏳ Оновлюю…" if RECS_BUSY["on"] else "🔄 Оновити"}</button></form>')]
+    if mine:
+        cards = "".join(rec_card(tok, uid, p["kind"], p["tmdb_id"], p["title"], p["year"], p["poster"], p["rating"],
+                                 p["because"], rel_of.get((p["kind"], p["tmdb_id"])), True) for p in mine)
+        parts.append(f'<section class="card"><h2>Для тебе</h2><p class="muted small">За твоїми оцінками й переглядами.</p>'
+                     f'<ul class="k-recs">{cards}</ul></section>')
+    else:
+        parts.append('<section class="card"><h2>Для тебе</h2><p class="muted">Поки замало даних: оціни ⭐ кілька серій '
+                     'чи фільмів, які подивився(-лась), — і тут зʼявляться поради саме для тебе.</p></section>')
+    if club_rows:
+        avail = [r for r in club_rows if r["rel"]][:12]
+        cards = "".join(rec_card(tok, uid, r["kind"], r["tmdb_id"], r["title"], r["year"], r["poster"], r["rating"],
+                                 json.loads(r["because"] or "[]"), json.loads(r["rel"]), True) for r in avail)
+        upd = time.strftime("%d.%m %H:%M", time.localtime(last)) if last else "—"
+        parts.append(f'<section class="card"><h2>Для всього клубу · є на Толоці з українською</h2>'
+                     f'<p class="muted small">Перевірено {upd}. Раз на тиждень бот кидає це в Discord.</p>'
+                     + (f'<ul class="k-recs">{cards}</ul>' if cards else
+                        '<p class="muted">Серед порад клубу поки нічого не знайшлось з українською на Толоці.</p>')
+                     + '</section>')
+    elif RECS_BUSY["on"]:
+        parts.append('<section class="card"><p>⏳ Шукаю поради для клубу на Толоці — хвилинка, онови сторінку.</p></section>')
+    return K.kpage("Що подивитись", "".join(parts), user)
+
+
+async def recs_refresh_job() -> None:
+    if RECS_BUSY["on"]:
+        return
+    RECS_BUSY["on"] = True
+    try:
+        await kinorecs.refresh(core.db, W.guild_id())
+    finally:
+        RECS_BUSY["on"] = False
+
+
+@app.post("/kino/recs/refresh")
+async def recs_refresh(request: Request):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    if await K.post_form(request) is not None and not RECS_BUSY["on"]:
+        K.spawn(recs_refresh_job())
+        K.flash(request, "🔄 Шукаю свіжі поради на Толоці — це хвилина-дві. Онови сторінку трохи згодом.")
+    return RedirectResponse("/kino/recs", status_code=303)
+
+
+@app.post("/kino/recs/{kind}/{tid:int}/wish")
+async def recs_wish(request: Request, kind: str, tid: int):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    form = await K.post_form(request)
+    rows = core.db.q("SELECT * FROM kino_recs WHERE guild_id=? AND kind=? AND tmdb_id=?", (W.guild_id(), kind, tid))
+    if form is None or not rows or not rows[0]["rel"]:
+        K.flash(request, "❌ Не знайшов роздачу — натисни «🔎 Роздачі» й вибери сам(-а).")
+        return RedirectResponse("/kino/recs", status_code=303)
+    r, rel = rows[0], json.loads(rows[0]["rel"])
+    if core.db.q("SELECT 1 FROM kino_wish WHERE guild_id=? AND release=? AND state='open'", (W.guild_id(), rel["title"])):
+        K.flash(request, "⭐ Це вже є в списку бажаного.")
+    else:
+        core.db.x("INSERT INTO kino_wish(guild_id, uid, title, year, release, link, details, size, seeders, tags, ts, votes)"
+                  " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (W.guild_id(), user["id"], r["title"], r["year"], rel["title"], rel["link"], rel["details"],
+                   rel["size"], rel["seeders"], rel["tags"], int(time.time()), json.dumps([user["id"]])))
+        K.flash(request, f"⭐ «{r['title']}» у списку бажаного — звідти качати або в рулетку.")
+    return RedirectResponse("/kino/recs", status_code=303)
