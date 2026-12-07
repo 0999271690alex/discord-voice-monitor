@@ -1,0 +1,79 @@
+package ua.ozu.kinotv;
+
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.CookieManager;
+
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.Call;
+import okhttp3.Callback;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
+/** Запити до сайту кінозалу з тією ж сесією (кукі), що й у WebView. */
+final class Net {
+    static final String BASE = BuildConfig.BASE_URL;
+    static final String HOST = Uri.parse(BASE).getHost();
+
+    static final OkHttpClient HTTP = new OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build();
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
+
+    interface Result<T> { void on(T value); }
+
+    private Net() {}
+
+    static String cookie() {
+        String c = CookieManager.getInstance().getCookie(BASE);
+        return c == null ? "" : c;
+    }
+
+    static Request.Builder req(String path) {
+        return new Request.Builder().url(BASE + path).header("Cookie", cookie()).header("Origin", BASE)
+                .header("User-Agent", "KinoTV/1");
+    }
+
+    /** GET → JSON на головному потоці; помилка — текстом. */
+    static void getJson(String path, Result<JSONObject> ok, Result<String> fail) {
+        HTTP.newCall(req(path).get().build()).enqueue(new Callback() {
+            @Override public void onFailure(Call call, IOException e) {
+                MAIN.post(() -> fail.on("немає зв'язку з сервером (Tailscale увімкнено?)"));
+            }
+
+            @Override public void onResponse(Call call, Response r) {
+                try (ResponseBody b = r.body()) {
+                    String text = b.string();
+                    if (r.code() == 401) { MAIN.post(() -> fail.on("login")); return; }
+                    if (!r.isSuccessful()) { MAIN.post(() -> fail.on("сервер відповів " + r.code())); return; }
+                    JSONObject j = new JSONObject(text);
+                    MAIN.post(() -> ok.on(j));
+                } catch (Exception e) {
+                    MAIN.post(() -> fail.on("дивна відповідь сервера"));
+                }
+            }
+        });
+    }
+
+    /** POST JSON без очікування відповіді (позиція перегляду). */
+    static void postJson(String path, JSONObject body) {
+        HTTP.newCall(req(path).post(RequestBody.create(body.toString(), JSON)).build()).enqueue(new Callback() {
+            @Override public void onFailure(Call call, IOException e) {}
+
+            @Override public void onResponse(Call call, Response r) { r.close(); }
+        });
+    }
+}

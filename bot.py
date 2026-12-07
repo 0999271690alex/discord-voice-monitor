@@ -5071,7 +5071,7 @@ async def kino_remove(iid: int, announce: bool = True) -> None:
     if not it:
         return
     try:
-        if it["hash"]:
+        if it["hash"] and not kino_engine.torrent_shared(db, it["hash"], iid):
             await qbit().delete(it["hash"], files=True)
         async with httpx.AsyncClient() as c:
             await kino.worker("POST", "/delete", c, json={"id": f"k{iid}"})
@@ -5101,7 +5101,7 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
     """Додати роздачу: перевірити місце, віддати qBittorrent (на паузі), дочекатись списку файлів, далі — вибір/старт."""
     g = inter.guild
     if size and size > KINO_MAX_GB * 2**30:
-        return await inter.followup.send(f"✋ Роздача {kino.gb(size)} — забагато (максимум {KINO_MAX_GB} ГБ). "
+        return await inter.followup.send(f"✋ Роздача {kino.gb(size)} — забагато (максимум {KINO_MAX_GB:g} ГБ). "
                                          "Пошукай легшу версію.", ephemeral=True)
     if kino.RE_4K.search(release):
         return await inter.followup.send("✋ Це 4K/2K. Беремо лише до 1080p — так і місця менше, і не гальмуватиме.",
@@ -5365,9 +5365,9 @@ async def kino_releases(inter: discord.Interaction, query: str, tmdb: dict | Non
         return await inter.followup.send(
             f"😕 На Толоці не знайшов підходящих роздач для **{query}**"
             + (f" (відкинув {skipped}: 4K, завеликі або інший рік)" if skipped else "") + ".", ephemeral=True)
-    note = f"\n-# Сховав {skipped}: 4K/2K, 3D, понад {KINO_MAX_GB} ГБ або інший рік." if skipped else ""
+    note = f"\n-# Сховав {skipped}: 4K/2K, 3D, понад {KINO_MAX_GB:g} ГБ або інший рік." if skipped else ""
     await inter.followup.send(
-        f"🍿 **{(tmdb or {}).get('title') or query}** — {len(rels)} роздач. H.265 ⚠️ може не грати в деяких браузерах."
+        f"🍿 **{(tmdb or {}).get('title') or query}** — {len(rels)} роздач."
         + note, view=ReleasePick(query, tmdb, rels), ephemeral=True)
 
 

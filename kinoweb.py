@@ -27,6 +27,7 @@ import web as W
 from web import app, core, esc
 
 LIB = os.getenv("KINO_LIBRARY", "/srv/kino/library")
+APK = os.getenv("KINO_APK", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "kino-tv.apk"))
 TOKEN_TTL = 12 * 3600          # с: скільки живе посилання на відео (VLC, телевізор)
 LOGIN_TTL = 180                # с: скільки чекаємо підтвердження входу в ЛС
 SECRET = hashlib.sha256(b"kino-media|" + W._secret_key().encode()).digest()
@@ -205,7 +206,8 @@ async def kino_catalog(request: Request):
 
     parts = [take_flash(request), W.head("🎬 Кінозал", "Фільми й серіали кіноклубу. Додати — кнопкою праворуч або посиланням у каналі кінозалу.",
                     '<div class="k-headr"><input id="kq" class="k-search" type="search" placeholder="Пошук у кінозалі…" '
-                    'aria-label="Пошук у кінозалі"><a class="btn" href="/kino/manage">➕ Додати / керувати</a></div>')]
+                    'aria-label="Пошук у кінозалі"><a class="btn" href="/kino/manage">➕ Додати / керувати</a>'
+                    '<a class="k-btn k-appl" href="/kino/app">📺 Програма</a></div>')]
     if not via_tailnet(request):
         parts.append(tailnet_note())
 
@@ -240,8 +242,17 @@ async def kino_catalog(request: Request):
 
     if ready:
         cards = []
+        by_hash: dict = {}
+        for it in ready:                             # докачані серії з тієї ж роздачі — одна картка
+            if it["hash"]:
+                by_hash.setdefault(it["hash"], []).append(it)
+        shown = set()
         for it in ready:
-            files = meta_of(it).get("files", [])
+            if it["hash"] in shown:
+                continue
+            if it["hash"]:
+                shown.add(it["hash"])
+            files = [f for x in by_hash.get(it["hash"], [it]) for f in meta_of(x).get("files", [])]
             q = quality(files[0]) if files else ""
             tags = [f'<span class="k-q{" hd" if q == "1080p" else ""}">{q}</span>'] if q else []
             if it["kind"] == "series":
@@ -305,16 +316,8 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     files = meta_of(it).get("files", [])
     if not files:
         return kpage(name, W.empty("Файли фільму не знайдено. Спробуй додати його ще раз.", "🛠️"), user)
-    mine = {r["n"]: r for r in core.db.q("SELECT * FROM kino_watch WHERE uid=? AND item_id=?", (uid, iid))}
-    if n is None:                                    # без ?n= — продовжити з того, що дивився останнім
-        last = max(mine.values(), key=lambda r: r["ts"], default=None)
-        n = last["n"] if last else files[0]["n"]
-        if last and last["dur"] and last["pos"] > last["dur"] * 0.93:   # досмотрів — наступна серія
-            nxt = [f["n"] for f in files if f["n"] > n]
-            n = nxt[0] if nxt else n
-    f = next((x for x in files if x["n"] == n), files[0])
+    _, f, resume = pick_episode(uid, iid, files, n)
     n = f["n"]
-    resume = mine[n]["pos"] if n in mine and mine[n]["pos"] < (f.get("duration") or 1e9) * 0.93 else 0
     base = media_base(uid, iid, n)
     absolute = W.WEB_URL + base + "master.m3u8"
     tracks = "".join(f'<track kind="subtitles" src="{esc(base + s["file"])}" srclang="{esc(lang2(s["lang"]))}" '
@@ -325,12 +328,13 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     sk = ", ".join(f'{x["label"]} ({(x.get("codec") or "?").upper()})' for x in f.get("skipped_audio") or [])
     skipped_note = (f'<p class="muted small k-skip">🔇 Не додано: {esc(sk)} — щоб браузер це грав, звук треба '
                     'перестиснути, а українська доріжка й так у порядку.</p>') if sk else ""
-    idx = [x["n"] for x in files].index(n)
-    next_n = files[idx + 1]["n"] if idx + 1 < len(files) else ""
+    nx = next_episode(it, n)
+    next_n = f"{nx[1]}" if nx and nx[0] == iid else ""
+    next_href = f"/kino/{nx[0]}?n={nx[1]}" if nx else ""
 
     player = f"""<div class="k-player" id="kp" data-src="{esc(base)}master.m3u8" data-iid="{iid}" data-n="{n}"
  data-resume="{int(resume)}" data-dur="{int(f.get('duration') or 0)}" data-hevc="{1 if f.get('vcodec') == 'hevc' else 0}"
- data-next="{next_n}" data-me="{uid}">
+ data-next="{next_n}" data-next-href="{esc(next_href)}" data-me="{uid}">
 <video id="kv" controls playsinline preload="metadata">{tracks}</video>
 <div class="k-over" id="kover" hidden><div><p id="kovertext"></p><button type="button" id="kgo">▶ Приєднатись</button></div></div>
 <div class="k-toast" id="ktoast" hidden></div>
@@ -351,13 +355,17 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 </div>"""
 
     eps = ""
-    if len(files) > 1:
+    every = all_episodes(it)
+    if len(every) > 1:
+        seen_all = {(r["item_id"], r["n"]): r for r in core.db.q(
+            "SELECT * FROM kino_watch WHERE uid=? AND item_id IN (%s)" % ",".join("?" * len({e["iid"] for e in every})),
+            (uid, *{e["iid"] for e in every}))}
         links = []
-        for x in files:
-            w = mine.get(x["n"])
+        for e in every:
+            w = seen_all.get((e["iid"], e["n"]))
             mark = " ✓" if w and w["dur"] and w["pos"] > w["dur"] * 0.93 else ""
-            cur = ' aria-current="page"' if x["n"] == n else ""
-            links.append(f'<a href="/kino/{iid}?n={x["n"]}"{cur}>{esc(ep_label(x, x["n"]))}{mark}</a>')
+            cur = ' aria-current="page"' if e["iid"] == iid and e["n"] == n else ""
+            links.append(f'<a href="/kino/{e["iid"]}?n={e["n"]}"{cur}>{esc(ep_label(e["f"], e["n"]))}{mark}</a>')
         eps = f'<section class="card"><h2>Серії</h2><nav class="k-eps" aria-label="Серії">{"".join(links)}</nav></section>'
 
     who_rows = []
@@ -385,6 +393,44 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     note = "" if via_tailnet(request) else tailnet_note()
     body = f'{note}<div class="k-watch"><div class="k-main">{player}</div>{side}</div>'
     return kpage(name, body, user, player=True)
+
+
+def all_episodes(it) -> list[dict]:
+    """Усі готові серії цього серіалу — з цього запису й докачаних з тієї ж роздачі. [{iid, n, f}] по порядку."""
+    items = [it]
+    if it["hash"]:
+        items = core.db.q("SELECT * FROM kino_items WHERE hash=? AND guild_id=? AND state='ready' ORDER BY id",
+                          (it["hash"], it["guild_id"])) or [it]
+    out = []
+    for x in items:
+        for f in meta_of(x).get("files", []):
+            s_, e_ = kino.episode_of(f.get("src", ""))
+            out.append({"iid": x["id"], "n": f["n"], "f": f, "key": (s_ or 0, e_ or 0, x["id"], f["n"])})
+    out.sort(key=lambda r: r["key"])
+    return out
+
+
+def next_episode(it, n: int) -> tuple[int, int] | None:
+    eps = all_episodes(it)
+    i = next((k for k, r in enumerate(eps) if r["iid"] == it["id"] and r["n"] == n), None)
+    if i is None or i + 1 >= len(eps):
+        return None
+    return eps[i + 1]["iid"], eps[i + 1]["n"]
+
+
+def pick_episode(uid: int, iid: int, files: list, n: int | None) -> tuple[dict, dict, float]:
+    """Яку серію грати і з якої секунди. Без n — продовжити те, що дивився останнім (або наступну)."""
+    mine = {r["n"]: r for r in core.db.q("SELECT * FROM kino_watch WHERE uid=? AND item_id=?", (uid, iid))}
+    if n is None:
+        last = max(mine.values(), key=lambda r: r["ts"], default=None)
+        n = last["n"] if last else files[0]["n"]
+        if last and last["dur"] and last["pos"] > last["dur"] * 0.93:   # досмотрів — наступна серія
+            nxt = [f["n"] for f in files if f["n"] > n]
+            n = nxt[0] if nxt else n
+    f = next((x for x in files if x["n"] == n), files[0])
+    n = f["n"]
+    resume = mine[n]["pos"] if n in mine and mine[n]["pos"] < (f.get("duration") or 1e9) * 0.93 else 0
+    return mine, f, resume
 
 
 def lang2(code: str) -> str:
@@ -452,6 +498,73 @@ async def kino_pos(request: Request):
               (uid, iid, n, round(pos, 1), round(dur, 1), now))
     core.db.x("UPDATE kino_items SET last_watch=? WHERE id=?", (now, iid))
     return JSONResponse({"ok": True})
+
+
+@app.get("/kino/api/play/{iid:int}")
+async def kino_api_play(request: Request, iid: int, n: int | None = None):
+    """Дані для програвача в програмі для телевізора: посилання на потік, субтитри, звідки продовжити."""
+    uid = request.session.get("uid")
+    if not uid:
+        return JSONResponse({"error": "login"}, status_code=401)
+    await W.dirs.refresh(W.guild_id())
+    it = item(iid)
+    if not kino_ok(uid):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    if not it or it["state"] != "ready":
+        return JSONResponse({"error": "not ready"}, status_code=404)
+    files = meta_of(it).get("files", [])
+    if not files:
+        return JSONResponse({"error": "no files"}, status_code=404)
+    _, f, resume = pick_episode(uid, iid, files, n)
+    n = f["n"]
+    base = W.WEB_URL + media_base(uid, iid, n)
+    nx = next_episode(it, n)
+    title = it["title"] + (f" ({it['year']})" if it["year"] else "")
+    return JSONResponse({
+        "iid": iid, "n": n, "me": str(uid), "title": title,
+        "episode": ep_label(f, n) if it["kind"] == "series" else "",
+        "src": base + "master.m3u8", "resume": round(resume, 1), "dur": f.get("duration") or 0,
+        "next": nx[1] if nx else None, "next_iid": nx[0] if nx else None,
+        "subs": [{"url": base + s["file"], "lang": lang2(s["lang"]), "label": s["label"]} for s in f.get("subs", [])],
+    }, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/kino/app", response_class=HTMLResponse)
+async def kino_app_page(request: Request):
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    url = W.WEB_URL + "/tv.apk"
+    have = os.path.isfile(APK)
+    size = f" · {os.path.getsize(APK) / 2**20:.1f} МБ".replace(".", ",") if have else ""
+    body = W.head("📺 Програма кінозалу", "Для Android TV і телефона на Android. Лише кінозал: каталог, перегляд разом, "
+                  "продовження з того ж місця. Відео грає рідний програвач — краще за браузер на телевізорі.")
+    body += f"""<section class="card"><h2>Телефон</h2>
+<p><a class="btn" href="/tv.apk">⬇️ Завантажити APK{size}</a></p>
+<p class="muted small">Відкрий файл, дозволь «встановлення з цього джерела», встанови. Tailscale на телефоні має бути увімкнений.</p></section>
+<section class="card"><h2>Телевізор (Xiaomi / Android TV)</h2>
+<ol class="k-steps">
+<li>Постав і запусти <b>Tailscale</b> з Google Play на телевізорі, увійди у свій акаунт (той самий, куди тобі розшарили кінозал).</li>
+<li>Постав з Google Play програму <b>Downloader</b> (від AFTVnews).</li>
+<li>У Downloader введи адресу: <input class="k-url" readonly value="{esc(url)}" aria-label="Адреса APK"></li>
+<li>Дозволь Downloader встановлювати програми (телевізор сам спитає) → «Встановити».</li>
+<li>Відкрий «Кінозал» → вибери себе → підтверди вхід у ЛС від mon на телефоні.</li>
+</ol>
+<p class="muted small">Пульт: ◀ ▶ — перемотка на 10 с, центр — пауза, ще раз центр або ▼ — меню з озвучкою й субтитрами. «Назад» — до каталогу.</p></section>"""
+    if not have:
+        body += '<div class="k-note">⚠️ Файл програми ще не викладено на сервер.</div>'
+    return kpage("Програма кінозалу", body, user)
+
+
+@app.get("/tv.apk")
+async def kino_apk(request: Request):
+    """APK — лише через Tailscale (без входу: Downloader на телевізорі не має сесії)."""
+    if not via_tailnet(request):
+        return Response("Лише через Tailscale", status_code=403)
+    if not os.path.isfile(APK):
+        return Response("Not found", status_code=404)
+    return FileResponse(APK, media_type="application/vnd.android.package-archive", filename="kinozal.apk",
+                        headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/kino/api/whoami")
@@ -567,36 +680,52 @@ async def kino_login(request: Request):
         await W.dirs.refresh(W.guild_id())
     except Exception:  # noqa: BLE001 — сторінка входу має відкриватись завжди
         pass
-    discord_btn = f'<p><a class="btn" href="/login?next=/kino">{W.DISCORD_SVG}Увійти через Discord</a></p>'
-    if not via_tailnet(request):
-        return kpage("Вхід у кінозал", f"""<div class="card center-card"><span class="big" aria-hidden="true">🍿</span>
-<h1>Кінозал</h1><p>Увійди через Discord. Вхід кнопкою в ЛС від mon працює лише з увімкненим Tailscale.</p>
-{discord_btn}</div>""", None)
     csrf = request.session.get("kcsrf") or secrets.token_urlsafe(16)
     request.session["kcsrf"] = csrf
-    people = "".join(
-        f'<button type="submit" name="uid" value="{u}" class="k-person">{W.avatar_img(u, 48)}<span>{esc(W.dirs.name(u))}</span></button>'
-        for u in kino_people())
+    tail = via_tailnet(request)
+    err = '<p class="k-err">Такого ніка серед кіноклубу не знайшлось — перевір написання.</p>' \
+        if request.query_params.get("e") == "nick" else ""
+    # Список ніків підказуємо лише в tailnet: через публічний Funnel імена учасників не світимо.
+    opts = "".join(f'<option value="{esc(W.dirs.name(u))}">' for u in kino_people()) if tail else ""
+    nick = f"""<form method="post" action="/kino/login" class="k-nick"><input type="hidden" name="csrf" value="{esc(csrf)}">
+<input name="nick" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Твій нік у Discord"
+ aria-label="Твій нік у Discord"{' list="kpeople"' if tail else ""}><button type="submit">Увійти</button>
+{f'<datalist id="kpeople">{opts}</datalist>' if tail else ""}</form>"""
+    people = ""
+    if tail:
+        people = "".join(
+            f'<button type="submit" name="uid" value="{u}" class="k-person">{W.avatar_img(u, 48)}<span>{esc(W.dirs.name(u))}</span></button>'
+            for u in kino_people())
+        people = (f'<p class="muted small">або натисни на себе:</p><form method="post" action="/kino/login" class="k-people">'
+                  f'<input type="hidden" name="csrf" value="{esc(csrf)}">{people}</form>')
+    note = "" if tail else ('<p class="muted small">⚠️ Tailscale на цьому пристрої вимкнений — увійти можна, '
+                            'але відео йтиме повільно.</p>')
     return kpage("Вхід у кінозал", f"""<div class="card k-login"><h1>🍿 Хто дивиться?</h1>
-<p class="muted">Обери себе — mon надішле тобі в Discord кнопку підтвердження.</p>
-<form method="post" action="/kino/login" class="k-people"><input type="hidden" name="csrf" value="{esc(csrf)}">{people}</form>
-<p class="muted small">Або звичайний вхід:</p>{discord_btn}</div>""", None)
+<p class="muted">Введи свій нік — mon надішле тобі в Discord кнопку підтвердження.</p>
+{err}{nick}{people}{note}</div>""", None)
 
 
 @app.post("/kino/login")
 async def kino_login_start(request: Request):
-    if not via_tailnet(request) or not same_origin(request):
+    if not same_origin(request):
         return RedirectResponse("/kino/login", status_code=303)
     form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")[:2000]).items()}
     if not secrets.compare_digest(str(form.get("csrf", "")), request.session.get("kcsrf", "") or "-"):
         return RedirectResponse("/kino/login", status_code=303)
-    try:
-        uid = int(str(form.get("uid", "")))
-    except ValueError:
-        return RedirectResponse("/kino/login", status_code=303)
     await W.dirs.refresh(W.guild_id())
+    if form.get("nick"):                             # нік (працює і без Tailscale)
+        uid = find_member(form["nick"])
+        if uid is None:
+            return RedirectResponse("/kino/login?e=nick", status_code=303)
+    else:                                            # кнопка з аватаркою — лише в tailnet
+        try:
+            uid = int(str(form.get("uid", "")))
+        except ValueError:
+            return RedirectResponse("/kino/login", status_code=303)
+        if not via_tailnet(request):
+            return RedirectResponse("/kino/login", status_code=303)
     if uid not in kino_people():
-        return RedirectResponse("/kino/login", status_code=303)
+        return RedirectResponse("/kino/login?e=nick", status_code=303)
     now = time.time()
     _login_rate[:] = [t for t in _login_rate if now - t < 600]
     recent = core.db.q("SELECT 1 FROM kino_login WHERE uid=? AND ts>?", (uid, int(now) - 60))
@@ -615,10 +744,22 @@ async def kino_login_start(request: Request):
         core.db.x("DELETE FROM kino_login WHERE token=?", (token,))
         return kpage("Не вийшло", '<div class="card center-card"><span class="big" aria-hidden="true">📭</span>'
                      '<h1>mon не зміг написати тобі в ЛС</h1><p>Дозволь особисті повідомлення від учасників серверу '
-                     '(Налаштування серверу → Приватність) або увійди через Discord.</p>'
+                     '(Налаштування серверу → Приватність) і спробуй ще раз.</p>'
                      '<p><a class="btn" href="/kino/login">Назад</a></p></div>', None, status=502)
     request.session["klogin"] = token
     return RedirectResponse("/kino/login/wait", status_code=303)
+
+
+def find_member(nick: str) -> int | None:
+    """Учасник кіноклубу за ніком на сервері, глобальним іменем чи логіном Discord (без урахування регістру)."""
+    want = nick.strip().lstrip("@").casefold()
+    if not want:
+        return None
+    for u in kino_people():
+        m = W.dirs.members.get(u) or {}
+        if want in {W.dirs.name(u).casefold(), str(m.get("name", "")).casefold(), str(m.get("user", "")).casefold()}:
+            return u
+    return None
 
 
 async def send_login_dm(uid: int, token: str, code: str) -> bool:

@@ -1,0 +1,201 @@
+package ua.ozu.kinotv;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.app.UiModeManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.TextUtils;
+import android.view.KeyEvent;
+import android.view.WindowInsets;
+import android.content.pm.ActivityInfo;
+import android.view.View;
+import android.webkit.CookieManager;
+import android.webkit.WebChromeClient;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+
+/**
+ * Каталог, вхід і керування — це сам сайт у WebView (на ТБ — у режимі для пульта).
+ * Кнопка «Дивитись» на сайті кличе KinoTV.play(), і відео грає рідний програвач Android.
+ */
+public class MainActivity extends Activity {
+    private static final String[] ALLOWED = {"/kino", "/logout", "/__t"};
+    private WebView web;
+    private FrameLayout root;
+    private View fullView;                                       // відео сайту на весь екран
+    private WebChromeClient.CustomViewCallback fullCb;
+    private boolean reloadOnResume;
+
+    static boolean isTv(Context c) {
+        UiModeManager m = (UiModeManager) c.getSystemService(Context.UI_MODE_SERVICE);
+        return m != null && m.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        web = new WebView(this);
+        web.setBackgroundColor(Color.rgb(21, 20, 18));
+        root = new FrameLayout(this);                 // телефон: не залазити під статус-бар і жести
+        root.setBackgroundColor(Color.rgb(21, 20, 18));
+        root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets.consumeSystemWindowInsets();
+        });
+        setContentView(root);
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setUserAgentString(s.getUserAgentString() + " KinoTV/1" + (isTv(this) ? " TV" : ""));
+        s.setSupportZoom(false);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+
+        web.addJavascriptInterface(new Bridge(), "KinoTV");
+        web.setWebChromeClient(new WebChromeClient() {           // кнопка ⛶ у плеєрі сайту
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback cb) {
+                if (fullView != null) { cb.onCustomViewHidden(); return; }
+                fullView = view;
+                fullCb = cb;
+                root.addView(view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT));
+                root.setPadding(0, 0, 0, 0);
+                getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            }
+
+            @Override
+            public void onHideCustomView() {
+                exitFull();
+            }
+        });
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest r) {
+                Uri u = r.getUrl();
+                if (Net.HOST.equals(u.getHost())) {
+                    String path = u.getPath() == null ? "/" : u.getPath();
+                    for (String ok : ALLOWED) if (path.startsWith(ok)) return false;   // кінозал і вхід
+                    view.loadUrl(Net.BASE + "/kino");            // у програмі — лише кінозал
+                    return true;
+                }
+                Toast.makeText(MainActivity.this, "Це посилання тут не відкривається", Toast.LENGTH_SHORT).show();
+                return true;                                     // чужі сайти не відкриваємо (міст KinoTV — лише для свого)
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest r, WebResourceError e) {
+                if (r.isForMainFrame()) offline(String.valueOf(e.getDescription()));
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                CookieManager.getInstance().flush();
+            }
+        });
+
+        if (state == null) web.loadUrl(Net.BASE + BuildConfig.START_PATH);
+        else web.restoreState(state);
+    }
+
+    private void exitFull() {
+        if (fullView == null) return;
+        root.removeView(fullView);
+        fullView = null;
+        if (fullCb != null) fullCb.onCustomViewHidden();
+        fullCb = null;
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        root.requestApplyInsets();
+    }
+
+    private void offline(String why) {
+        String html = "<html><body style='background:#151412;color:#eee;font:20px sans-serif;text-align:center;padding:60px 24px'>"
+                + "<h1>🍿 Немає зв'язку з кінозалом</h1>"
+                + "<p>Перевір, що на цьому пристрої <b>увімкнено Tailscale</b>, і спробуй ще раз.</p>"
+                + "<p style='color:#999;font-size:15px'>" + TextUtils.htmlEncode(why) + "</p>"
+                + "<p><a href='" + Net.BASE + "/kino' style='display:inline-block;padding:18px 34px;background:#c6ef5f;"
+                + "color:#111;border-radius:14px;text-decoration:none;font-weight:700'>Спробувати ще раз</a></p></body></html>";
+        web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        web.saveState(out);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        web.onResume();
+        if (reloadOnResume) {                                    // після перегляду — оновити «продовжити» і галочки
+            reloadOnResume = false;
+            web.reload();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        web.onPause();
+        CookieManager.getInstance().flush();
+        super.onPause();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && fullView != null) {
+            if (e.getAction() == KeyEvent.ACTION_UP) exitFull();
+            return true;
+        }
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && e.getAction() == KeyEvent.ACTION_UP && web.canGoBack()) {
+            web.goBack();
+            return true;
+        }
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && web.canGoBack()) return true;
+        return super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    protected void onDestroy() {
+        web.destroy();
+        super.onDestroy();
+    }
+
+    /** Те, що сайт може викликати зі сторінки. */
+    private class Bridge {
+        @JavascriptInterface
+        public void play(int iid, int n) {
+            runOnUiThread(() -> {
+                String cur = web.getUrl();
+                if (cur == null || !Net.HOST.equals(Uri.parse(cur).getHost())) return;
+                reloadOnResume = true;
+                startActivity(new Intent(MainActivity.this, PlayerActivity.class)
+                        .putExtra(PlayerActivity.EXTRA_IID, iid).putExtra(PlayerActivity.EXTRA_N, n));
+            });
+        }
+
+        @JavascriptInterface
+        public boolean isTv() {
+            return MainActivity.isTv(MainActivity.this);
+        }
+    }
+}

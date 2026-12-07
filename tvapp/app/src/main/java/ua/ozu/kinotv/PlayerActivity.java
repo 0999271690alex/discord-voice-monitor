@@ -1,0 +1,451 @@
+package ua.ozu.kinotv;
+
+import android.app.Activity;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import androidx.annotation.OptIn;
+import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.PlayerView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+
+/**
+ * Рідний програвач (Media3) + спільний перегляд через той самий WebSocket, що й на сайті.
+ * Сервер тримає стан кімнати {playing, pos}; свої дії шлемо туди, чужі — застосовуємо.
+ */
+@OptIn(markerClass = UnstableApi.class)
+public class PlayerActivity extends Activity {
+    static final String EXTRA_IID = "iid", EXTRA_N = "n";
+
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private ExoPlayer player;
+    private PlayerView view;
+
+    private int iid, n;
+    private String me = "";
+    private Integer nextN;
+    private int nextIid;
+    private double resume, dur0;
+
+    // спільний перегляд
+    private WebSocket ws;
+    private int wsGen, retry;
+    private boolean closed, firstState;
+    private Room st;                       // останній відомий стан кімнати
+    private long rttMs, ignoreUntil, lastSave;
+    private final Set<String> who = new HashSet<>();
+
+    private static final class Room {
+        final boolean playing;
+        final double pos;
+        final long recv;
+
+        Room(boolean playing, double pos) {
+            this.playing = playing;
+            this.pos = pos;
+            this.recv = SystemClock.elapsedRealtime();
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        iid = getIntent().getIntExtra(EXTRA_IID, 0);
+        int want = getIntent().getIntExtra(EXTRA_N, -1);
+
+        view = new PlayerView(this);
+        view.setKeepContentOnPlayerReset(true);
+        view.setShowSubtitleButton(true);
+        view.setShowNextButton(false);
+        view.setShowPreviousButton(false);
+        view.setControllerShowTimeoutMs(4000);
+        setContentView(view);
+        hideBars();
+
+        player = new ExoPlayer.Builder(this)
+                .setSeekBackIncrementMs(10_000)
+                .setSeekForwardIncrementMs(10_000)
+                .build();
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setPreferredAudioLanguages("uk", "en")
+                .build());
+        player.addListener(listener);
+        view.setPlayer(player);
+
+        load(want >= 0 ? want : null);
+        h.postDelayed(tick, 1000);
+    }
+
+    private void hideBars() {
+        view.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus) hideBars();
+    }
+
+    // ── Завантаження серії ──────────────────────────────────────────────────
+
+    private void load(Integer which) {
+        String path = "/kino/api/play/" + iid + (which != null ? "?n=" + which : "");
+        Net.getJson(path, this::start, err -> {
+            if (closed) return;
+            toast("login".equals(err) ? "Спершу увійди в кінозал" : "Не вийшло: " + err);
+            finish();
+        });
+    }
+
+    private void start(JSONObject j) {
+        if (closed) return;
+        try {
+            n = j.getInt("n");
+            me = j.optString("me", "");
+            nextN = j.isNull("next") ? null : j.getInt("next");
+            nextIid = j.isNull("next_iid") ? iid : j.getInt("next_iid");
+            resume = j.optDouble("resume", 0);
+            dur0 = j.optDouble("dur", 0);
+            String title = j.getString("title");
+            String ep = j.optString("episode", "");
+
+            List<MediaItem.SubtitleConfiguration> subs = new ArrayList<>();
+            JSONArray sa = j.optJSONArray("subs");
+            for (int i = 0; sa != null && i < sa.length(); i++) {
+                JSONObject s = sa.getJSONObject(i);
+                subs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.getString("url")))
+                        .setMimeType(MimeTypes.TEXT_VTT)
+                        .setLanguage(s.optString("lang", null))
+                        .setLabel(s.optString("label", null))
+                        .build());
+            }
+            MediaItem item = new MediaItem.Builder()
+                    .setUri(j.getString("src"))
+                    .setMimeType(MimeTypes.APPLICATION_M3U8)
+                    .setSubtitleConfigurations(subs)
+                    .setMediaMetadata(new MediaMetadata.Builder().setTitle(title).setSubtitle(ep).build())
+                    .build();
+            ignore(1500);
+            player.setMediaItem(item, (long) (resume * 1000));
+            player.setPlayWhenReady(false);
+            player.prepare();
+            toast(ep.isEmpty() ? title : title + " · " + ep);
+
+            st = null;
+            firstState = true;
+            who.clear();
+            connect();
+        } catch (Exception e) {
+            toast("Дивна відповідь сервера");
+            finish();
+        }
+    }
+
+    // ── Події програвача: свої дії → у кімнату ───────────────────────────────
+
+    private final Player.Listener listener = new Player.Listener() {
+        @Override
+        public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+            if (!playWhenReady) savePos(true);
+            if (ignoring() || reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) return;
+            if (st != null && playWhenReady != st.playing) local(playWhenReady ? "play" : "pause");
+        }
+
+        @Override
+        public void onPositionDiscontinuity(Player.PositionInfo o, Player.PositionInfo nw, int reason) {
+            if (reason != Player.DISCONTINUITY_REASON_SEEK || ignoring() || st == null) return;
+            if (Math.abs(pos() - expected()) > 1.5) local("seek");
+        }
+
+        @Override
+        public void onPlaybackStateChanged(int state) {
+            if (state == Player.STATE_READY) apply();
+            if (state == Player.STATE_ENDED) {
+                savePos(true);
+                if (nextN != null) {
+                    toast("Наступна серія за 5 секунд…");
+                    Integer go = nextN;
+                    int goIid = nextIid;
+                    h.postDelayed(() -> { if (!closed) { closeWs(); iid = goIid; load(go); } }, 5000);
+                }
+            }
+        }
+
+        @Override
+        public void onPlayerError(PlaybackException e) {
+            toast("Помилка відтворення (" + e.getErrorCodeName() + ") — пробую ще…");
+            h.postDelayed(() -> { if (!closed) player.prepare(); }, 3000);
+        }
+    };
+
+    private double pos() {
+        return player.getCurrentPosition() / 1000.0;
+    }
+
+    private double expected() {
+        if (st == null) return 0;
+        return st.pos + (st.playing ? (SystemClock.elapsedRealtime() - st.recv) / 1000.0 : 0);
+    }
+
+    private boolean ignoring() {
+        return SystemClock.elapsedRealtime() < ignoreUntil;
+    }
+
+    private void ignore(long ms) {
+        ignoreUntil = SystemClock.elapsedRealtime() + ms;
+    }
+
+    private void local(String type) {
+        if (st == null) return;
+        boolean playing = "play".equals(type) || (!"pause".equals(type) && st.playing);
+        st = new Room(playing, pos());
+        send(obj("t", type, "pos", pos()));
+    }
+
+    /** Підігнати програвач під стан кімнати. */
+    private void apply() {
+        if (st == null || player.getPlaybackState() == Player.STATE_IDLE) return;
+        ignore(600);
+        double exp = expected();
+        if (Math.abs(pos() - exp) > 1.0) player.seekTo((long) (exp * 1000));
+        if (player.getPlayWhenReady() != st.playing) player.setPlayWhenReady(st.playing);
+        if (!st.playing) player.setPlaybackSpeed(1f);
+    }
+
+    /** Раз на секунду: плавна підгонка (0,95×/1,05×) або стрибок, і збереження позиції. */
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            if (closed) return;
+            h.postDelayed(this, 1000);
+            if (player.isPlaying()) savePos(false);
+            if (st == null || ws == null || player.getPlaybackState() != Player.STATE_READY) return;
+            double d = pos() - expected();
+            if (st.playing) {
+                if (!player.getPlayWhenReady()) { ignore(600); player.setPlayWhenReady(true); return; }
+                if (Math.abs(d) > 1.5) { ignore(600); player.seekTo((long) (expected() * 1000)); player.setPlaybackSpeed(1f); }
+                else if (Math.abs(d) > 0.3) player.setPlaybackSpeed(d > 0 ? 0.95f : 1.05f);
+                else player.setPlaybackSpeed(1f);
+            } else {
+                if (player.getPlayWhenReady()) { ignore(600); player.setPlayWhenReady(false); }
+                if (Math.abs(d) > 0.5) { ignore(600); player.seekTo((long) (expected() * 1000)); }
+            }
+        }
+    };
+
+    private void savePos(boolean force) {
+        long d = player.getDuration();
+        double dur = d != C.TIME_UNSET && d > 0 ? d / 1000.0 : dur0;
+        double p = pos();
+        if (dur <= 0 || p < 5) return;
+        long now = SystemClock.elapsedRealtime();
+        if (!force && now - lastSave < 15_000) return;
+        lastSave = now;
+        Net.postJson("/kino/api/pos", obj("iid", iid, "n", n, "pos", Math.min(p, dur), "dur", dur));
+    }
+
+    // ── WebSocket кімнати ───────────────────────────────────────────────────
+
+    private void connect() {
+        if (closed) return;
+        int gen = ++wsGen;
+        String url = Net.BASE.replaceFirst("^http", "ws") + "/kino/ws/" + iid + "/" + n;
+        ws = Net.HTTP.newWebSocket(Net.req("").url(url).build(), new WebSocketListener() {
+            @Override
+            public void onOpen(WebSocket s, Response r) {
+                h.post(() -> {
+                    if (gen != wsGen) return;
+                    retry = 0;
+                    send(obj("t", "hello", "pos", pos() > 1 ? pos() : resume));
+                    ping();
+                    h.removeCallbacks(pinger);
+                    h.postDelayed(pinger, 10_000);
+                });
+            }
+
+            @Override
+            public void onMessage(WebSocket s, String text) {
+                h.post(() -> { if (gen == wsGen) onMsg(text); });
+            }
+
+            @Override
+            public void onClosed(WebSocket s, int code, String reason) {
+                h.post(() -> dropped(gen, code));
+            }
+
+            @Override
+            public void onFailure(WebSocket s, Throwable t, Response r) {
+                int code = r != null ? r.code() : 0;
+                h.post(() -> dropped(gen, code == 403 ? 4403 : 0));
+            }
+        });
+    }
+
+    private void ping() {
+        send(obj("t", "ping", "c", SystemClock.elapsedRealtime()));
+    }
+
+    private final Runnable pinger = new Runnable() {
+        @Override
+        public void run() {
+            if (closed) return;
+            ping();
+            h.postDelayed(this, 10_000);
+        }
+    };
+
+    private void dropped(int gen, int code) {
+        if (gen != wsGen || closed) return;
+        h.removeCallbacks(pinger);
+        ws = null;
+        st = null;
+        player.setPlaybackSpeed(1f);
+        if (code == 4403) {
+            toast("Спільний перегляд недоступний — дивишся сам(-а)");
+            if (!player.getPlayWhenReady()) player.play();
+            return;
+        }
+        retry = Math.min(retry + 1, 6);
+        h.postDelayed(() -> { if (gen == wsGen && !closed) connect(); }, 1000L * retry);
+    }
+
+    private void closeWs() {
+        wsGen++;
+        if (ws != null) ws.close(1000, "bye");
+        ws = null;
+        st = null;
+    }
+
+    private static JSONObject obj(Object... kv) {
+        JSONObject o = new JSONObject();
+        try {
+            for (int i = 0; i + 1 < kv.length; i += 2) o.put((String) kv[i], kv[i + 1]);
+        } catch (org.json.JSONException ignored) {
+        }
+        return o;
+    }
+
+    private void send(JSONObject o) {
+        if (ws != null) ws.send(o.toString());
+    }
+
+    private void onMsg(String text) {
+        JSONObject d;
+        try {
+            d = new JSONObject(text);
+        } catch (Exception e) {
+            return;
+        }
+        String t = d.optString("t");
+        if ("pong".equals(t)) {
+            rttMs = SystemClock.elapsedRealtime() - d.optLong("c");
+            return;
+        }
+        if (!"state".equals(t)) return;
+        boolean playing = d.optBoolean("playing");
+        st = new Room(playing, d.optDouble("pos") + (playing ? rttMs / 2000.0 : 0));
+
+        JSONArray list = d.optJSONArray("who");
+        Set<String> now = new HashSet<>();
+        for (int i = 0; list != null && i < list.length(); i++) {
+            JSONObject p = list.optJSONObject(i);
+            if (p == null) continue;
+            String id = p.optString("id");
+            now.add(id);
+            if (!firstState && !who.contains(id) && !id.equals(me)) toast("👋 " + p.optString("name") + " приєднується");
+        }
+        String why = d.optString("why"), by = d.optString("by");
+        if (!firstState && ("join".equals(why) || "leave".equals(why))) {
+            for (String id : who) if (!now.contains(id)) { toast("🚪 Хтось вийшов"); break; }
+        } else if (!by.isEmpty() && !"0".equals(by) && !by.equals(me)) {
+            String name = d.optString("byName");
+            if ("pause".equals(why)) toast("⏸ " + name + " — пауза");
+            else if ("play".equals(why)) toast("▶ " + name + " — далі");
+            else if ("seek".equals(why)) toast("⏩ " + name + " перемотує");
+        }
+        who.clear();
+        who.addAll(now);
+
+        if (firstState) {
+            firstState = false;
+            if (now.size() <= 1 && !playing) {                   // у кімнаті сам — просто стартуємо
+                st = new Room(true, st.pos);
+                send(obj("t", "play", "pos", st.pos));
+            } else if (now.size() > 1) {
+                toast("👥 Дивишся разом з іншими: " + (now.size() - 1));
+            }
+        }
+        apply();
+    }
+
+    // ── Пульт ───────────────────────────────────────────────────────────────
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getAction() == KeyEvent.ACTION_DOWN && !view.isControllerFullyVisible()) {
+            switch (e.getKeyCode()) {
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                    player.seekBack();
+                    view.showController();
+                    return true;
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    player.seekForward();
+                    view.showController();
+                    return true;
+                case KeyEvent.KEYCODE_DPAD_CENTER:
+                case KeyEvent.KEYCODE_ENTER:
+                    if (player.getPlayWhenReady()) player.pause(); else player.play();
+                    view.showController();
+                    return true;
+                default:
+                    break;
+            }
+        }
+        return view.dispatchKeyEvent(e) || super.dispatchKeyEvent(e);
+    }
+
+    private void toast(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (!closed) {                                           // вийшли з програвача — не ставимо паузу іншим
+            savePos(true);
+            closed = true;
+            h.removeCallbacksAndMessages(null);
+            closeWs();
+            player.release();
+            finish();
+        }
+    }
+}

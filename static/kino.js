@@ -1,6 +1,13 @@
 /* Кінозал: пошук у каталозі, очікування входу через ЛС, плеєр і спільний перегляд. */
 (function () {
   'use strict';
+  if (window.KinoTV) {                  // у програмі — лише кінозал, без решти сайту
+    document.documentElement.classList.add('app');
+    if (window.KinoTV.isTv()) document.documentElement.classList.add('tv');
+    document.addEventListener('DOMContentLoaded', function () {
+      document.querySelectorAll('a.brand').forEach(function (a) { a.href = '/kino'; });
+    });
+  }
 
   // ── Пошук у каталозі ──────────────────────────────────────────────────────
   var q = document.getElementById('kq');
@@ -59,6 +66,17 @@
   // ── Плеєр ─────────────────────────────────────────────────────────────────
   var kp = document.getElementById('kp');
   if (!kp) return;
+  if (window.KinoTV) {                  // програма для телевізора: грає власний програвач Android
+    kp.textContent = '';
+    var tvb = document.createElement('button');
+    tvb.type = 'button';
+    tvb.className = 'k-tvplay';
+    tvb.textContent = '▶ Дивитись';
+    tvb.addEventListener('click', function () { window.KinoTV.play(+kp.dataset.iid, +kp.dataset.n); });
+    kp.appendChild(tvb);
+    tvb.focus();
+    return;
+  }
   var v = document.getElementById('kv');
   var src = kp.dataset.src, iid = +kp.dataset.iid, n = +kp.dataset.n;
   var dur0 = +kp.dataset.dur, resume = +kp.dataset.resume, me = kp.dataset.me, nextN = kp.dataset.next;
@@ -156,9 +174,10 @@
   // наступна серія
   v.addEventListener('ended', function () {
     save(true);
-    if (!nextN) return;
+    var href = kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : '');
+    if (!href) return;
     toast('Наступна серія за 5 секунд…');
-    setTimeout(function () { location.href = '/kino/' + iid + '?n=' + nextN; }, 5000);
+    setTimeout(function () { location.href = href; }, 5000);
   });
 
   // ── Спільний перегляд ─────────────────────────────────────────────────────

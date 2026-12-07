@@ -20,7 +20,7 @@ import httpx
 
 import kino
 
-MAX_GB = float(os.getenv("KINO_MAX_GB", "250"))   # одна роздача/вибір не більші (за замовчуванням — увесь ліміт)
+MAX_GB = float(os.getenv("KINO_MAX_GB", "150"))   # одна роздача / один вибір серій — не більше
 KEEP_DAYS = 7                # готовий фільм не видаляємо для місця раніше
 DAY = 86400
 
@@ -191,13 +191,35 @@ async def disk() -> dict:
         return await kino.worker("GET", "/disk", c)
 
 
+ACTIVE = ("meta", "choosing", "downloading", "processing")
+
+
+def torrent_shared(db, h: str | None, iid: int) -> bool:
+    """Цей самий торент зараз потрібен іншому запису (докачування серій з тієї ж роздачі)?"""
+    return bool(h and db.q(f"SELECT 1 FROM kino_items WHERE hash=? AND id!=? AND (state IN {ACTIVE} OR seeding=1)",
+                           (h, iid)))
+
+
+def present_names(db, h: str, iid: int) -> set[str]:
+    """Файли (шлях у торенті), які з цієї роздачі вже скачані іншими записами."""
+    have: set[str] = set()
+    for r in db.q("SELECT files, meta FROM kino_items WHERE hash=? AND id!=? AND state NOT IN ('removed','error')",
+                  (h, iid)):
+        try:
+            have |= {f["name"] for f in json.loads(r["files"] or "[]")}
+            have |= {f["src"].split("/", 1)[1] for f in json.loads(r["meta"] or "{}").get("files", []) if "/" in f.get("src", "")}
+        except (ValueError, KeyError, TypeError):
+            continue
+    return have
+
+
 async def remove(db, iid: int) -> None:
     rows = db.q("SELECT * FROM kino_items WHERE id=?", (iid,))
     if not rows:
         return
     it = rows[0]
     try:
-        if it["hash"]:
+        if it["hash"] and not torrent_shared(db, it["hash"], iid):
             await qbit().delete(it["hash"], files=True)
         async with httpx.AsyncClient() as c:
             await kino.worker("POST", "/delete", c, json={"id": f"k{iid}"})
@@ -240,14 +262,29 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
     p = kino.parse_release(release)
     pack = p["series"]                       # серіал: ліміт рахуємо по вибраних серіях, не по всій роздачі
     if size > MAX_GB * 2**30 and not pack:
-        raise kino.KinoError(f"роздача {kino.gb(size)} — забагато (максимум {MAX_GB} ГБ)")
+        raise kino.KinoError(f"роздача {kino.gb(size)} — забагато (максимум {MAX_GB:g} ГБ)")
     if p["too_big_res"]:
         raise kino.KinoError("це 4K/2K — беремо лише до 1080p")
     if p["is3d"]:
         raise kino.KinoError("це 3D-версія — шукай звичайну")
-    if info["hash"] and db.q("SELECT 1 FROM kino_items WHERE hash=? AND state NOT IN ('removed','error')",
-                             (info["hash"],)):
-        raise kino.KinoError("ця роздача вже є в кінозалі")
+    dups = db.q("SELECT * FROM kino_items WHERE hash=? AND state NOT IN ('removed','error')",
+                (info["hash"],)) if info["hash"] else []
+    if dups:
+        if any(d["state"] in ACTIVE for d in dups):
+            raise kino.KinoError("ця роздача вже качається — дочекайся, тоді зможеш докачати інші серії")
+        if not (pack or any(d["kind"] == "series" for d in dups)):
+            raise kino.KinoError("цей фільм уже є в кінозалі")
+        # серіал: докачуємо інші серії новим записом; старий торент (що ще роздається) знімаємо,
+        # бо qBittorrent не прийме ту саму роздачу двічі. Готові серії лишаються.
+        for d in dups:
+            if d["seeding"]:
+                try:
+                    await qbit().delete(d["hash"], files=True)
+                except (kino.KinoError, httpx.HTTPError):
+                    pass
+                db.x("UPDATE kino_items SET seeding=0 WHERE id=?", (d["id"],))
+                await asyncio.sleep(2)
+        pack = True
     ok, _ = await make_room(db, gid, 0 if pack else size)
     if not ok:
         raise kino.KinoError(f"немає місця (ліміт {kino.LIMIT_GB:.0f} ГБ) — видали щось у кінозалі")
@@ -295,6 +332,14 @@ async def finish(db, iid: int, announce: bool = True) -> dict:
         await remove(db, iid)
         _err(db, iid, str(e))
         return {"state": "error", "error": str(e)}
+    have = present_names(db, t["hash"], iid)
+    if have:                                         # докачування: уже скачані серії не пропонуємо
+        lay["videos"] = [v for v in lay["videos"] if v["name"] not in have]
+        lay["series"] = True
+        if not lay["videos"]:
+            await remove(db, iid)
+            _err(db, iid, "усі серії з цієї роздачі вже є в кінозалі")
+            return {"state": "error", "error": "усі серії з цієї роздачі вже є в кінозалі"}
     if lay["series"]:
         pick = [{"index": v["index"], "name": v["name"], "size": v["size"], "season": v.get("season"),
                  "episode": v.get("episode")} for v in lay["videos"]]
@@ -323,7 +368,7 @@ async def start(db, iid: int, chosen: list[int], announce: bool = True) -> int:
     skip = [f.get("index", i) for i, f in enumerate(files) if f.get("index", i) not in keep]
     size = sum(f["size"] for i, f in enumerate(files) if f.get("index", i) in keep)
     if size > MAX_GB * 2**30:
-        raise kino.KinoError(f"вибрано {kino.gb(size)} — максимум {MAX_GB} ГБ за раз, вибери менше серій")
+        raise kino.KinoError(f"вибрано {kino.gb(size)} — максимум {MAX_GB:g} ГБ за раз, вибери менше серій")
     db.x("UPDATE kino_items SET size=0 WHERE id=?", (iid,))
     ok, _ = await make_room(db, it["guild_id"], size)
     if not ok:

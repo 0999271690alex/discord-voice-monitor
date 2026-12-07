@@ -215,7 +215,8 @@ class Directory:
                 u = m["user"]
                 uid = int(u["id"])
                 self.members[uid] = {"name": m.get("nick") or u.get("global_name") or u["username"],
-                                     "avatar": u.get("avatar"), "roles": [int(r) for r in m.get("roles", [])]}
+                                     "avatar": u.get("avatar"), "roles": [int(r) for r in m.get("roles", [])],
+                                     "user": u["username"]}
             self.ts = time.time()
 
     def name(self, uid: int) -> str:
@@ -265,21 +266,28 @@ esc = html.escape
 CUR = ' aria-current="page"'
 NUM = ' class="num"'
 
-NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/kino", "🎬 Кіно"), ("/games", "Ігри"), ("/music", "Музика"),
-       ("/records", "Рекорди")]
-NAV_MORE = [("/graph", "Хто з ким"), ("/history", "Історія"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2"),
-            ("/moderation", "Модерація"), ("/birthdays", "🎂 ДН")]
+# Пункт меню: (посилання, назва) або (назва групи, [пункти]) — група розкривається списком.
+NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/kino", "🎬 Кіно"),
+       ("🎮 Ігри", [("/games", "Усі ігри"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2")]),
+       ("/music", "Музика"), ("/records", "Рекорди"),
+       ("Ще", [("/graph", "Хто з ким"), ("/history", "Історія"), ("/moderation", "Модерація"), ("/birthdays", "🎂 ДН")])]
 
 
 def page(title: str, body: str, user: dict | None = None, active: str = "", charts: bool = False,
          status: int = 200) -> HTMLResponse:
     nav = ""
     if user and not user.get("denied"):
-        links = "".join(f'<a href="{h}"{CUR if h == active else ""}>{t}</a>' for h, t in NAV)
-        cur = next((t for h, t in NAV_MORE if h == active), "")
-        more = "".join(f'<a href="{h}"{CUR if h == active else ""}>{t}</a>' for h, t in NAV_MORE)
-        links += (f'<details class="more"><summary{" class=on" if cur else ""}>{("Ще · " + cur) if cur else "Ще"}'
-                  f'<span aria-hidden="true"> ▾</span></summary><div class="more-menu">{more}</div></details>')
+        parts = []
+        for a, b in NAV:
+            if isinstance(b, str):
+                parts.append(f'<a href="{a}"{CUR if a == active else ""}>{b}</a>')
+                continue
+            cur = next((t for h, t in b if h == active), "")
+            items = "".join(f'<a href="{h}"{CUR if h == active else ""}>{t}</a>' for h, t in b)
+            label = f"{a} · {cur}" if cur and a == "Ще" else a
+            parts.append(f'<details class="more"><summary{" class=on" if cur else ""}>{label}'
+                         f'<span aria-hidden="true"> ▾</span></summary><div class="more-menu">{items}</div></details>')
+        links = "".join(parts)
         nav = f'<nav class="nav" aria-label="Розділи сайту">{links}</nav>'
     me = ""
     if user:

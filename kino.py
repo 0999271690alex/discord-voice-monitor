@@ -22,7 +22,7 @@ WORKER_URL = os.getenv("KINO_WORKER_URL", "").rstrip("/")
 WORKER_TOKEN = os.getenv("KINO_WORKER_TOKEN", "")
 TMDB_TOKEN = os.getenv("TMDB_TOKEN", "").strip()
 INDEXER = os.getenv("JACKETT_INDEXER", "toloka")
-LIMIT_GB = float(os.getenv("KINO_LIMIT_GB", "250"))
+LIMIT_GB = float(os.getenv("KINO_LIMIT_GB", "400"))
 
 VIDEO_EXT = (".mkv", ".mp4", ".avi", ".m4v", ".mov", ".ts", ".m2ts", ".webm", ".wmv", ".mpg", ".mpeg")
 SUB_EXT = (".srt", ".ass", ".ssa", ".vtt")
@@ -96,7 +96,7 @@ def score(r: Release, want_year: int | None = None) -> float:
     """Чим більше — тим краща роздача для нас (браузер, диск, швидкість)."""
     s = 0.0
     s += {1080: 30, 720: 18, 576: 5, 480: 2}.get(r.res, 10)
-    s += 25 if not r.hevc else 0              # H.264 грає в будь-якому браузері
+    # H.265 більше не штрафуємо: його грають програма кінозалу і Chrome/Edge на ПК з відеокартою ≥ GTX 950 / Intel 7-го пок.
     s += 15 if r.ukr else -20                 # без української — у кінець
     s += min(r.seeders, 50) * 0.6
     gb = r.size / 2**30
@@ -121,7 +121,7 @@ def score(r: Release, want_year: int | None = None) -> float:
 
 def tags_for(r: Release) -> list[str]:
     out = [f"{r.res}p" if r.res else "?p"]
-    out.append("H.265 ⚠️" if r.hevc else "H.264")
+    out.append("H.265" if r.hevc else "H.264")
     if r.ukr:
         out.append(f"{r.ukr}×UA" if r.ukr > 1 else "UA")
     if r.hdr:

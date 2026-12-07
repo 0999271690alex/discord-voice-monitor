@@ -143,3 +143,20 @@ section.card + .k-del { display: block; margin-top: 14px; }
 .k-cell:hover .k-xmini, .k-xmini:focus-visible { opacity: 1; }
 @media (hover: none) { .k-xmini { opacity: .85; } }
 .k-side .k-del { display: block; margin-top: 12px; }
+
+/* ── програма для телевізора (window.KinoTV): керування пультом ── */
+.tv body { padding: 0 24px; }
+.app .top, .app header, .app .nav, .app footer, .app .skip, .app .k-appl, .tv .k-del, .tv .k-ctl, .tv .k-hevc, .tv .skip { display: none !important; }
+.tv a:focus, .tv button:focus, .tv input:focus, .tv select:focus, .tv summary:focus {
+  outline: 4px solid var(--k-accent, #e6ff6a) !important; outline-offset: 3px; }
+.tv .k-film:focus .k-poster { transform: scale(1.05); transition: transform .12s; }
+.tv .k-player { display: grid; place-items: center; min-height: 260px; }
+.k-tvplay { font: 700 26px/1 inherit; padding: 22px 46px; border-radius: 16px; border: 0; cursor: pointer;
+  background: var(--k-accent, #e6ff6a); color: #111; }
+.k-headr .k-appl { margin-left: 6px; }
+.k-steps { padding-left: 22px; display: grid; gap: 10px; }
+.k-steps .k-url { width: 100%; max-width: 520px; margin-top: 6px; }
+.k-nick { display: flex; gap: 8px; max-width: 460px; margin: 14px auto; }
+.k-nick input { flex: 1; min-width: 0; font-size: 17px; padding: 12px 14px; border-radius: 12px; }
+.k-nick button { padding: 0 20px; }
+.app main { padding-top: 14px; }
