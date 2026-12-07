@@ -5869,6 +5869,9 @@ async def kino_link_drop(msg: discord.Message):
         await kino_post(g, iid)
 
 
+KINO_FRESH: set[int] = set()     # роздачі, чию картку вже оновили після старту бота
+
+
 @tasks.loop(seconds=15)
 async def kino_loop():
     """Прогрес завантажень, передача у воркер, готовність, роздача й прибирання оригіналів."""
@@ -5955,6 +5958,9 @@ async def kino_loop():
                         if t:
                             await qbit().delete(t["hash"], files=True)
                         kino_set(it["id"], seeding=0)
+                    elif it["id"] not in KINO_FRESH:   # раз після старту: картка могла застрягнути на «качається»
+                        KINO_FRESH.add(it["id"])
+                        await kino_refresh_msg(it["id"])
                     continue
             except (kino.KinoError, httpx.HTTPError, ValueError) as e:
                 log.warning("kino item %s: %s", it["id"], e)
