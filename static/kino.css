@@ -326,13 +326,6 @@ html:has(.k-hero) { overflow-x: clip; }
 .k-trframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 10px; display: block; }
 @media (max-width: 700px) { .k-ep { flex-direction: column; } .k-still { width: 100%; max-width: none; } }
 
-/* перемикач 🙈: реакції сховані — лишаються тільки сам перемикач і ⛶ */
-.k-reacts .k-rtog { margin-left: auto; font-size: 18px; border-color: var(--k-line2, #3a3935); }
-.k-reacts .k-rtog + .k-fs { margin-left: 4px; }
-.k-noreact .k-reacts button[data-e], .k-noreact .k-flies { display: none; }
-.k-player:fullscreen .k-reacts .k-rtog { margin-left: 8px; border-color: rgba(255, 255, 255, .25); }
-.k-player:fullscreen .k-reacts .k-rtog + .k-fs { margin-left: 4px; }
-
 /* ⭐ наша оцінка */
 .k-rate h2 { margin-bottom: 6px; }
 .k-rbig { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }

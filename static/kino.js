@@ -215,25 +215,8 @@
   // ── Реакції: вилітають у всіх, хто дивиться разом; пишуться в теплову карту ──
   var flies = document.getElementById('kflies'), reactBar = document.getElementById('kreacts');
   var heat = document.getElementById('kheat');
-  // перемикач 🙈: сховати реакції (свої кнопки й чужі емодзі на екрані); пам'ятаємо в браузері
-  var noReact = localStorage.getItem('kino-noreact') === '1';
-  var rtog = document.getElementById('krtog');
-  function applyNoReact() {
-    kp.classList.toggle('k-noreact', noReact);
-    if (!rtog) return;
-    rtog.textContent = noReact ? '🙂' : '🙈';
-    rtog.title = noReact ? 'Показати реакції' : 'Сховати реакції';
-    rtog.setAttribute('aria-pressed', noReact ? 'true' : 'false');
-  }
-  if (rtog) rtog.addEventListener('click', function () {
-    noReact = !noReact;
-    localStorage.setItem('kino-noreact', noReact ? '1' : '0');
-    if (noReact && flies) flies.textContent = '';
-    applyNoReact();
-  });
-  applyNoReact();
   function fly(e, name) {
-    if (!flies || noReact) return;
+    if (!flies) return;
     var el = document.createElement('span');
     el.className = 'k-fly';
     el.textContent = e;
@@ -261,7 +244,6 @@
   }
   var lastReact = 0;
   function react(e) {
-    if (noReact) return;
     var now = performance.now();
     if (now - lastReact < 350) return;     // не частіше ~3 на секунду
     lastReact = now;
