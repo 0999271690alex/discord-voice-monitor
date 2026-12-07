@@ -599,7 +599,7 @@
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/kino/ws/' + iid + '/' + n);
     ws.onopen = function () {
       retry = 0;
-      send({ t: 'hello', pos: v.currentTime > 1 ? v.currentTime : resume });
+      send({ t: 'hello', pos: v.currentTime > 1 ? v.currentTime : resume, playing: !!(st && st.playing) });
       send({ t: 'ping', c: performance.now() });
       clearInterval(pingTimer);
       pingTimer = setInterval(function () { send({ t: 'ping', c: performance.now() }); }, 10000);

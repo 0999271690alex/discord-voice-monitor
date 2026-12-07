@@ -1112,6 +1112,54 @@ class Room:
 
 rooms: dict[tuple[int, int], Room] = {}
 
+# Стан кімнат переживає перезапуск сайту: інакше після кожного оновлення кімната народжувалась
+# заново на паузі — у всіх ставала пауза, а телевізор їхав далі сам.
+ROOMS_FILE = os.path.join(os.path.dirname(os.path.abspath(core.DB_PATH)), "kino-rooms.json")
+ROOMS_TTL = 120          # с: стільки чекаємо, поки всі перепідключаться
+_rooms_saved = 0.0
+
+
+def _rooms_load() -> dict:
+    try:
+        with open(ROOMS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def rooms_save(force: bool = False, drop: tuple[int, int] | None = None) -> None:
+    """Знімок «грає/пауза + позиція» всіх живих кімнат (не частіше раз на 5 с)."""
+    global _rooms_saved
+    now = time.monotonic()
+    if not force and now - _rooms_saved < 5:
+        return
+    _rooms_saved = now
+    wall = time.time()
+    snap = {k: v for k, v in _rooms_load().items() if wall - v.get("wall", 0) < ROOMS_TTL}
+    if drop:
+        snap.pop(f"{drop[0]}/{drop[1]}", None)
+    for (iid, n), r in rooms.items():
+        if r.peers:
+            snap[f"{iid}/{n}"] = {"playing": r.playing, "pos": round(r.now_pos(), 3), "by": r.by, "wall": wall}
+    try:
+        tmp = ROOMS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(snap, f)
+        os.replace(tmp, ROOMS_FILE)
+    except OSError:
+        pass
+
+
+def rooms_restore(key: tuple[int, int]) -> dict | None:
+    v = _rooms_load().get(f"{key[0]}/{key[1]}")
+    if not v:
+        return None
+    age = time.time() - v.get("wall", 0)
+    if not 0 <= age < ROOMS_TTL:
+        return None
+    pos = float(v.get("pos", 0)) + (age if v.get("playing") else 0.0)
+    return {"playing": bool(v.get("playing")), "pos": pos, "by": int(v.get("by") or 0)}
+
 
 @app.websocket("/kino/ws/{iid:int}/{n:int}")
 async def kino_ws(ws: WebSocket, iid: int, n: int):
@@ -1129,12 +1177,19 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
     room = rooms.setdefault(key, Room())
     first = not room.peers
     stamps: list[float] = []
+    restarting = False
     try:
         hello = await asyncio.wait_for(ws.receive_json(), timeout=15)
         if first and hello.get("t") == "hello":
-            room.playing, room.pos, room.at, room.by = False, clamp(hello.get("pos")), time.monotonic(), 0
+            old = rooms_restore(key)                     # сайт щойно перезапустився — продовжуємо як було
+            if old:
+                room.playing, room.pos, room.at, room.by = old["playing"], clamp(old["pos"]), time.monotonic(), old["by"]
+            else:
+                room.playing, room.pos, room.at, room.by = (hello.get("playing") is True, clamp(hello.get("pos")),
+                                                            time.monotonic(), 0)
         room.peers[ws] = uid
         await room.broadcast("join")
+        rooms_save(force=True)
         kinofun.live_update(iid, n, room, force=True)
         while True:
             d = await ws.receive_json()
@@ -1142,6 +1197,7 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
             if t == "ping":
                 await ws.send_json({"t": "pong", "c": d.get("c")})
                 kinofun.live_update(iid, n, room)             # «ще дивимось» для бота
+                rooms_save()
                 continue
             now = time.monotonic()
             stamps = [s for s in stamps if now - s < 5] + [now]
@@ -1155,6 +1211,7 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
                     room.playing = False
                 room.pos, room.at, room.by = pos, now, uid
                 await room.broadcast(t)
+                rooms_save(force=True)
                 if t != "seek":
                     kinofun.live_update(iid, n, room, force=True)
             elif t == "react" and d.get("e") in kinofun.REACTS:
@@ -1166,7 +1223,9 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
                         await peer.send_json(msg)
                     except Exception:  # noqa: BLE001
                         pass
-    except (WebSocketDisconnect, asyncio.TimeoutError, ValueError, KeyError, TypeError, RuntimeError):
+    except WebSocketDisconnect as e:
+        restarting = e.code in (1006, 1011, 1012)       # сайт перезапускається / обрив — кімнату пам'ятаємо
+    except (asyncio.TimeoutError, ValueError, KeyError, TypeError, RuntimeError):
         pass
     finally:
         room.peers.pop(ws, None)
@@ -1174,6 +1233,8 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
             await room.broadcast("leave")
         elif rooms.get(key) is room:
             rooms.pop(key, None)
+            if not restarting:
+                rooms_save(force=True, drop=key)       # усі розійшлись самі — забуваємо
         kinofun.live_update(iid, n, room, force=True)
 
 
