@@ -182,7 +182,7 @@ def react_bar() -> str:
                    for i, e in enumerate(REACTS))
     return (f'<div class="k-reacts" id="kreacts" role="group" aria-label="Реакції">{btns}'
             '<button type="button" class="k-rtog" id="krtog" aria-pressed="false" title="Сховати реакції">🙈</button>'
-            '<button type="button" class="k-fs" id="kfs" title="На весь екран — з реакціями (або подвійний клік по відео)">⛶</button></div>')
+            '<button type="button" class="k-fs" id="kfs" title="На весь екран — з реакціями">⛶</button></div>')
 
 
 # ─── Хто зараз дивиться (для бота: статус і повідомлення з кнопкою «Приєднатись») ─

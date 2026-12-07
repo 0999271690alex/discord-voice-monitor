@@ -294,12 +294,7 @@
         else kp.requestFullscreen().catch(function () {});
       };
       fsBtn.addEventListener('click', toggleFs);
-      if (kp.requestFullscreen) {
-        // Вбудований повний екран браузера показує лише <video> — без чужих емодзі. Тож його кнопку ховаємо,
-        // а подвійний клік по відео відкриває наш повний екран, де реакції летять у всіх.
-        if (v.controlsList && v.controlsList.supports && v.controlsList.supports('nofullscreen')) v.controlsList.add('nofullscreen');
-        v.addEventListener('dblclick', function (ev) { ev.preventDefault(); toggleFs(); });
-      }
+      // Вбудовану кнопку повного екрана браузера НЕ чіпаємо (без неї декому незручно) — вона просто без емодзі.
       // на весь екран емодзі ховаються, коли мишка спокійна 3 с (як керування плеєра)
       var idleT = 0;
       var wake = function () {
