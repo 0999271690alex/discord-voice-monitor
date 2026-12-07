@@ -112,7 +112,13 @@ public class MainActivity extends Activity {
             }
         });
 
-        Updater.register(this, this::updMsg);
+        web.setDownloadListener((url, ua, cd, mime, len) -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (android.content.ActivityNotFoundException e) {
+                Toast.makeText(this, "Нема браузера — скористайся Downloader", Toast.LENGTH_LONG).show();
+            }
+        });
         if (state == null) web.loadUrl(Net.BASE + BuildConfig.START_PATH);
         else web.restoreState(state);
     }
@@ -183,7 +189,6 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        Updater.unregister(this);
         web.destroy();
         super.onDestroy();
     }
@@ -206,7 +211,15 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 String cur = web.getUrl();
                 if (cur == null || !Net.HOST.equals(Uri.parse(cur).getHost())) return;
-                Updater.start(MainActivity.this, MainActivity.this::updMsg);
+                // Скачує й ставить браузер (системний інсталятор), а не сама програма —
+                // так їй не потрібен дозвіл «встановлювати програми», на який свариться Play Захист.
+                String apk = Net.BASE + "/tv.apk";
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(apk)));
+                    updMsg("Браузер скачує файл — відкрий його і натисни «Оновити».", true);
+                } catch (android.content.ActivityNotFoundException e) {
+                    updMsg("Тут нема браузера. Відкрий Downloader і введи: " + apk, true);
+                }
             });
         }
 

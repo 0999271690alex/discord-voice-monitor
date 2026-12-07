@@ -10,8 +10,8 @@ android {
         applicationId = "ua.ozu.kinotv"
         minSdk = 23
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
         // Для перевірки на тестовій копії: ./gradlew assembleDebug -PkinoBase=http://10.0.2.2:8095 -PkinoStart=/__t
         val base = (project.findProperty("kinoBase") as String?) ?: "https://voicestats.tailf155f5.ts.net"
         buildConfigField("String", "BASE_URL", "\"$base\"")
