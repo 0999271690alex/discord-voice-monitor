@@ -588,6 +588,14 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         else:
             rtm = tm.get("rating") or None
     rate = kinofun.rate_section(it, n, uid, rtm)
+    # наступна серія — першою праворуч від плеєра: на телевізорі з відео ▶ на пульті одразу сюди
+    if nx:
+        ne = next((e for e in every if e["iid"] == nx[0] and e["n"] == nx[1]), None)
+        nlabel = ep_label(ne["f"], ne["n"]) if ne else ""
+        nname = (tm_eps.get(((ne["key"][0] or 1), ne["key"][1])) or {}).get("name") if ne else None
+        rate = (f'<a class="card k-nextcard" href="{esc(next_href)}" id="knextcard">'
+                f'<span class="k-nc-t">⏭ Наступна серія</span>'
+                f'<span class="k-nc-s">{esc(nlabel)}{" · " + esc(nname) if nname else ""}</span></a>') + rate
     if hero:          # назва, факти й опис — у широкій смузі зверху; збоку оцінка, глядачі й видалення
         side = f"""<aside class="k-side">
 {rate}

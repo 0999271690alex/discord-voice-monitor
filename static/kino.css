@@ -358,3 +358,8 @@ html:has(.k-hero) { overflow-x: clip; }
 .k-season .k-eps2 { max-height: none; overflow: visible; }
 .k-sdel { display: flex; justify-content: flex-end; margin: 10px 0 12px; }
 .k-nextep { text-decoration: none; font-size: 1.05rem; }
+.k-nextcard { display: flex; flex-direction: column; gap: 4px; text-decoration: none; color: inherit; margin-bottom: 16px;
+  border: 1px solid var(--k-accent); }
+.k-nextcard:hover, .k-nextcard:focus-visible { background: var(--k-soft); outline: 3px solid var(--k-accent); outline-offset: 2px; }
+.k-nc-t { font-weight: 700; font-size: 1.1rem; color: var(--k-accent); }
+.k-nc-s { opacity: .85; font-size: .9rem; }
