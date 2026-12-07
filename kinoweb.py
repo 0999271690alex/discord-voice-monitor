@@ -171,7 +171,10 @@ def fmt_time(sec: float) -> str:
     return f"{h}:{m:02d}:{sec % 60:02d}" if h else f"{m}:{sec % 60:02d}"
 
 
-def watchers(iid: int) -> list:
+def watchers(iid: int, n: int | None = None) -> list:
+    """Хто дивився: для серії — лише цю серію (n), для фільму — усі його файли разом (CD1/CD2)."""
+    if n is not None:
+        return core.db.q("SELECT uid, ts, pos, dur FROM kino_watch WHERE item_id=? AND n=? ORDER BY ts DESC", (iid, n))
     return core.db.q("SELECT uid, MAX(ts) ts, SUM(pos) pos, SUM(dur) dur, COUNT(*) files FROM kino_watch "
                      "WHERE item_id=? GROUP BY uid ORDER BY ts DESC", (iid,))
 
@@ -366,10 +369,10 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
             mark = " ✓" if w and w["dur"] and w["pos"] > w["dur"] * 0.93 else ""
             cur = ' aria-current="page"' if e["iid"] == iid and e["n"] == n else ""
             links.append(f'<a href="/kino/{e["iid"]}?n={e["n"]}"{cur}>{esc(ep_label(e["f"], e["n"]))}{mark}</a>')
-        eps = f'<section class="card"><h2>Серії</h2><nav class="k-eps" aria-label="Серії">{"".join(links)}</nav></section>'
+        eps = f'<section class="card k-epcard"><h2>Серії · {len(every)}</h2><nav class="k-eps" aria-label="Серії">{"".join(links)}</nav></section>'
 
     who_rows = []
-    for w in watchers(iid):
+    for w in watchers(iid, n if it["kind"] == "series" else None):
         pct = min(100, int(100 * w["pos"] / w["dur"])) if w["dur"] else 0
         when = W.when(w["ts"])
         who_rows.append(f'<li>{W.who(w["uid"], link=False)}<span class="muted small">{pct}% · {when}</span></li>')
@@ -387,11 +390,10 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 {f'<p class="small">{esc(it["overview"])}</p>' if it["overview"] else ""}
 <p class="muted small">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>
 {del_form(it, csrf_token(request), "/kino", "k-x", "🗑️ Видалити з кінозалу")}</div>
-<section class="card"><h2>Хто дивився</h2>{who}</section>
-{eps}
+<section class="card"><h2>{"Хто дивився цю серію" if it["kind"] == "series" else "Хто дивився"}</h2>{who}</section>
 </aside>"""
     note = "" if via_tailnet(request) else tailnet_note()
-    body = f'{note}<div class="k-watch"><div class="k-main">{player}</div>{side}</div>'
+    body = f'{note}<div class="k-watch"><div class="k-main">{player}{eps}</div>{side}</div>'
     return kpage(name, body, user, player=True)
 
 

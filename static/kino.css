@@ -160,3 +160,7 @@ section.card + .k-del { display: block; margin-top: 14px; }
 .k-nick input { flex: 1; min-width: 0; font-size: 17px; padding: 12px 14px; border-radius: 12px; }
 .k-nick button { padding: 0 20px; }
 .app main { padding-top: 14px; }
+/* серії під плеєром */
+.k-epcard { margin-top: 16px; }
+.k-epcard .k-eps { max-height: none; overflow: visible; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+.k-epcard .k-eps a { text-align: center; padding: 10px 8px; }
