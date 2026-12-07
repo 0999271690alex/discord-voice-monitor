@@ -598,11 +598,24 @@ async def login_page(request: Request):
         await dirs.refresh(guild_id())
     except Exception:  # noqa: BLE001 — сторінка входу має відкриватись завжди
         pass
-    return page("Вхід", f"""<div class="card center-card"><span class="big" aria-hidden="true">🎧</span>
+    import kinoweb as K          # вхід за ніком + підтвердження в ЛС — той самий, що в кінозалі
+    if request.session.get("uid"):
+        return RedirectResponse("/")
+    tok = K.csrf_token(request)
+    err = ('<p class="k-err">Такого ніка серед людей з доступом не знайшлось — перевір написання.</p>'
+           if request.query_params.get("e") == "nick" else "")
+    return K.kpage("Вхід", f"""<div class="card center-card k-login"><span class="big" aria-hidden="true">🎧</span>
 <h1>Статистика серверу</h1>
 <p>Хто, коли і скільки сидів у войсі, лідерборди, рекорди й музика. Вхід — для адмінів і ролей з доступом.</p>
+<p class="muted">Введи свій нік — mon надішле тобі в Discord кнопку підтвердження.</p>{err}
+<form method="post" action="/kino/login" class="k-nick"><input type="hidden" name="csrf" value="{esc(tok)}">
+<input type="hidden" name="next" value="/">
+<input name="nick" required autocomplete="username" autocapitalize="none" spellcheck="false"
+ placeholder="Твій нік у Discord" aria-label="Твій нік у Discord"><button type="submit">Увійти</button></form>
+<p class="muted small">або</p>
 <p><a class="btn" href="/login">{DISCORD_SVG}Увійти через Discord</a></p>
-<p class="muted small">Бот бачить лише твоє ім'я та аватарку — більше нічого.</p></div>""")
+<p class="muted small">Бот бачить лише твоє ім'я та аватарку — більше нічого.</p>
+</div>""", None)
 
 
 @app.get("/login")

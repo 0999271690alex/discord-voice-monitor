@@ -77,6 +77,17 @@ def kino_people() -> list[int]:
     return sorted(out, key=lambda u: W.dirs.name(u).lower())
 
 
+def login_people() -> list[int]:
+    """Хто може увійти за ніком: кіноклуб і всі, кому відкрита статистика (кожен розділ далі перевіряє доступ сам)."""
+    gid = W.guild_id()
+    out = set(kino_people()) | {u for u in W.dirs.members if W.dirs.can_see(gid, u)}
+    return sorted(out, key=lambda u: W.dirs.name(u).lower())
+
+
+def login_back(nxt: str) -> str:
+    return "/login-page" if nxt == "/" else "/kino/login"
+
+
 def client_ip(request: Request | WebSocket) -> str:
     return request.client.host if request.client else ""
 
@@ -801,43 +812,46 @@ async def kino_login_start(request: Request):
     if not same_origin(request):
         return RedirectResponse("/kino/login", status_code=303)
     form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")[:2000]).items()}
+    nxt = "/" if form.get("next") == "/" else "/kino"          # куди після входу: статистика або кінозал
+    back = login_back(nxt)
     if not secrets.compare_digest(str(form.get("csrf", "")), request.session.get("kcsrf", "") or "-"):
-        return RedirectResponse("/kino/login", status_code=303)
+        return RedirectResponse(back, status_code=303)
     await W.dirs.refresh(W.guild_id())
     if form.get("nick"):                             # нік (працює і без Tailscale)
         uid = find_member(form["nick"])
         if uid is None:
-            return RedirectResponse("/kino/login?e=nick", status_code=303)
+            return RedirectResponse(back + "?e=nick", status_code=303)
     else:                                            # кнопка з аватаркою — лише в tailnet
         try:
             uid = int(str(form.get("uid", "")))
         except ValueError:
-            return RedirectResponse("/kino/login", status_code=303)
+            return RedirectResponse(back, status_code=303)
         if not via_tailnet(request):
-            return RedirectResponse("/kino/login", status_code=303)
-    if uid not in kino_people():
-        return RedirectResponse("/kino/login?e=nick", status_code=303)
+            return RedirectResponse(back, status_code=303)
+    if uid not in login_people():
+        return RedirectResponse(back + "?e=nick", status_code=303)
     now = time.time()
     _login_rate[:] = [t for t in _login_rate if now - t < 600]
     recent = core.db.q("SELECT 1 FROM kino_login WHERE uid=? AND ts>?", (uid, int(now) - 60))
     if recent or len(_login_rate) >= 20:
         return kpage("Зачекай", '<div class="card center-card"><span class="big" aria-hidden="true">⏳</span>'
                      '<h1>Запит уже надіслано</h1><p>Глянь ЛС від mon або спробуй за хвилину.</p>'
-                     '<p><a class="btn" href="/kino/login">Назад</a></p></div>', None, status=429)
+                     f'<p><a class="btn" href="{back}">Назад</a></p></div>', None, status=429)
     _login_rate.append(now)
     token = secrets.token_urlsafe(18)
     code = f"{secrets.choice(list(LOGIN_EMOJI.replace(chr(0xFE0F), '')))} {secrets.randbelow(90) + 10}"
     core.db.x("DELETE FROM kino_login WHERE ts<?", (int(now) - 3600,))
     core.db.x("INSERT INTO kino_login(token, uid, code, ts, state, ip) VALUES(?,?,?,?,?,?)",
               (token, uid, code, int(now), "pending", client_ip(request)))
-    ok = await send_login_dm(uid, token, code)
+    ok = await send_login_dm(uid, token, code, "сайт статистики" if nxt == "/" else "кінозал")
     if not ok:
         core.db.x("DELETE FROM kino_login WHERE token=?", (token,))
         return kpage("Не вийшло", '<div class="card center-card"><span class="big" aria-hidden="true">📭</span>'
                      '<h1>mon не зміг написати тобі в ЛС</h1><p>Дозволь особисті повідомлення від учасників серверу '
                      '(Налаштування серверу → Приватність) і спробуй ще раз.</p>'
-                     '<p><a class="btn" href="/kino/login">Назад</a></p></div>', None, status=502)
+                     f'<p><a class="btn" href="{back}">Назад</a></p></div>', None, status=502)
     request.session["klogin"] = token
+    request.session["knext"] = nxt
     return RedirectResponse("/kino/login/wait", status_code=303)
 
 
@@ -846,14 +860,14 @@ def find_member(nick: str) -> int | None:
     want = nick.strip().lstrip("@").casefold()
     if not want:
         return None
-    for u in kino_people():
+    for u in login_people():
         m = W.dirs.members.get(u) or {}
         if want in {W.dirs.name(u).casefold(), str(m.get("name", "")).casefold(), str(m.get("user", "")).casefold()}:
             return u
     return None
 
 
-async def send_login_dm(uid: int, token: str, code: str) -> bool:
+async def send_login_dm(uid: int, token: str, code: str, where: str = "кінозал") -> bool:
     h = {"Authorization": f"Bot {core.TOKEN}"}
     try:
         async with httpx.AsyncClient(timeout=10, headers=h) as c:
@@ -861,7 +875,7 @@ async def send_login_dm(uid: int, token: str, code: str) -> bool:
             if "id" not in ch:
                 return False
             r = await c.post(f"{W.API}/channels/{ch['id']}/messages", json={
-                "content": (f"🍿 Хтось входить у **кінозал** під твоїм іменем.\nКод на екрані: **{code}**\n"
+                "content": (f"🍿 Хтось входить на **{where}** під твоїм іменем.\nКод на екрані: **{code}**\n"
                             "-# Якщо це не ти — тисни «Ні», нічого не станеться."),
                 "components": [{"type": 1, "components": [
                     {"type": 2, "style": 3, "label": "Так, це я", "emoji": {"name": "✅"},
@@ -884,7 +898,7 @@ async def kino_login_wait(request: Request):
 <p>Натисни «Так, це я» в Discord. Код має збігатися:</p>
 <p class="k-code">{esc(r["code"])}</p>
 <p class="muted small" id="kwaitmsg">Чекаю підтвердження…</p>
-<p><a href="/kino/login">Скасувати</a></p></div>""", None)
+<p><a href="{login_back(request.session.get("knext", "/kino"))}">Скасувати</a></p></div>""", None)
 
 
 @app.get("/kino/login/check")
@@ -898,10 +912,11 @@ async def kino_login_check(request: Request):
         return JSONResponse({"state": "expired"})
     if r["state"] == "ok":
         core.db.x("UPDATE kino_login SET state='used' WHERE token=?", (token,))
+        nxt = "/" if request.session.get("knext") == "/" else "/kino"
         request.session.clear()
         request.session["uid"] = int(r["uid"])
         W._access.pop(int(r["uid"]), None)
-        return JSONResponse({"state": "ok"})
+        return JSONResponse({"state": "ok", "next": nxt})
     return JSONResponse({"state": r["state"] if r["state"] in ("pending", "no") else "expired"})
 
 
@@ -1066,9 +1081,10 @@ async def kino_manage_add(request: Request):
                 if not hit:
                     raise kino.KinoError("результат пошуку застарів — пошукай ще раз")
                 r = hit[2]
-                src = await kino_engine.resolve(r.link, c) if not r.link.startswith("magnet:") else \
-                    {"torrent": None, "magnet": r.link, "release": r.title}
-                src["release"] = r.title
+                # посилання з нашого ж Jackett (локальна мережа) — береться напряму, як у боті;
+                # перевірка «не локальна мережа» — лише для посилань, які вставила людина
+                torrent, magnet = await core.fetch_torrent(r.link)
+                src = {"torrent": torrent, "magnet": magnet, "release": r.title}
             else:
                 found = kino_engine.find_link(link) or link
                 src = await kino_engine.resolve(found, c)
