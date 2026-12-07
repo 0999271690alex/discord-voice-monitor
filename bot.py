@@ -4939,6 +4939,7 @@ KINO_SEED_DAYS = 14          # роздаємо оригінал до рейти
 KINO_KEEP_DAYS = 7           # готовий фільм не видаляємо для місця раніше, ніж через тиждень
 KINO_MAX_GB = kino_engine.MAX_GB   # одна роздача не більша (env KINO_MAX_GB)
 KINO_ACTIVE = ("meta", "choosing", "downloading", "processing")
+KINO_SHOWN: dict[int, tuple[float, float]] = {}   # id → (відсоток, коли востаннє оновили картку)
 kino_qbit: kino.Qbit | None = None
 
 
@@ -5662,10 +5663,13 @@ async def kino_loop():
                         await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": files})
                         kino_set(it["id"], state="processing", pct=0, seeding=1)
                     else:
-                        changed = abs(t["progress"] - (it["pct"] or 0)) >= 0.01
+                        # картку в Discord оновлюємо, коли з минулого показу набіг 1% або минула хвилина
+                        # (порівнювати з минулою перевіркою не можна: на великій роздачі за 15 с — 0,1%)
+                        shown_pct, shown_ts = KINO_SHOWN.get(it["id"], (-1.0, 0.0))
                         kino_set(it["id"], pct=t["progress"], speed=t["dlspeed"], eta=t["eta"])
-                        if not changed:
+                        if abs(t["progress"] - shown_pct) < 0.01 and time.monotonic() - shown_ts < 60:
                             continue
+                        KINO_SHOWN[it["id"]] = (t["progress"], time.monotonic())
                 elif it["state"] == "processing":
                     st = await kino.worker("GET", f"/status?id=k{it['id']}", c)
                     if st.get("state") == "done":
