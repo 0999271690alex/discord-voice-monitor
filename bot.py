@@ -5958,7 +5958,7 @@ async def kino_loop():
                         if t:
                             await qbit().delete(t["hash"], files=True)
                         kino_set(it["id"], seeding=0)
-                    elif it["id"] not in KINO_FRESH:   # раз після старту: картка могла застрягнути на «качається»
+                    elif bot.is_ready() and it["id"] not in KINO_FRESH:   # раз після старту (кеш каналів уже є): картка могла застрягнути на «качається»
                         KINO_FRESH.add(it["id"])
                         await kino_refresh_msg(it["id"])
                     continue
