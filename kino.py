@@ -45,7 +45,8 @@ RE_AVC = re.compile(r"\b(h\.?264|avc|x264)\b", re.I)
 RE_HDR = re.compile(r"\b(hdr10\+?|hdr|dv|dolby ?vision)\b", re.I)
 RE_UKR = re.compile(r"(\d)?x?\s*ukr", re.I)
 RE_YEAR = re.compile(r"\((\d{4})(?:[-–]\d{4})?\)")
-RE_SEASON = re.compile(r"\(\s*S\s*(\d+)(?:\s*[-–]\s*(\d+))?|\bS(\d{1,2})(?:E\d+)?\b|(\d+)\s*сезон|сезон\s*(\d+)", re.I)
+RE_SEASON = re.compile(r"\(\s*S\s*(\d+)(?:\s*[-–]\s*(\d+))?|\bS(\d{1,2})(?:E\d+)?\b|(\d+)\s*сезон|сезон\w*\s*(\d+)"
+                       r"|\bseasons?\s*\d+|\bсері[їя]\s*\d+\s*[-–]", re.I)
 RE_EPISODE = re.compile(r"S(\d{1,2})[ ._-]?E(\d{1,3})|(\d{1,2})x(\d{2,3})|[Сс]ерія[ ._-]?(\d{1,3})|\bE(?:p)?(\d{1,3})\b", re.I)
 
 

@@ -20,7 +20,7 @@ import httpx
 
 import kino
 
-MAX_GB = float(os.getenv("KINO_MAX_GB", "150"))   # одна роздача / один вибір серій — не більше
+MAX_GB = float(os.getenv("KINO_MAX_GB", "250"))   # одна роздача / один вибір серій — не більше
 KEEP_DAYS = 7                # готовий фільм не видаляємо для місця раніше
 DAY = 86400
 
@@ -261,18 +261,20 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
     size = info["size"]
     p = kino.parse_release(release)
     pack = p["series"]                       # серіал: ліміт рахуємо по вибраних серіях, не по всій роздачі
+    dups = db.q("SELECT * FROM kino_items WHERE hash=? AND state NOT IN ('removed','error')",
+                (info["hash"],)) if info["hash"] else []
+    if any(d["kind"] == "series" for d in dups):
+        pack = True
     if size > MAX_GB * 2**30 and not pack:
         raise kino.KinoError(f"роздача {kino.gb(size)} — забагато (максимум {MAX_GB:g} ГБ)")
     if p["too_big_res"]:
         raise kino.KinoError("це 4K/2K — беремо лише до 1080p")
     if p["is3d"]:
         raise kino.KinoError("це 3D-версія — шукай звичайну")
-    dups = db.q("SELECT * FROM kino_items WHERE hash=? AND state NOT IN ('removed','error')",
-                (info["hash"],)) if info["hash"] else []
     if dups:
         if any(d["state"] in ACTIVE for d in dups):
             raise kino.KinoError("ця роздача вже качається — дочекайся, тоді зможеш докачати інші серії")
-        if not (pack or any(d["kind"] == "series" for d in dups)):
+        if not pack:
             raise kino.KinoError("цей фільм уже є в кінозалі")
         # серіал: докачуємо інші серії новим записом; старий торент (що ще роздається) знімаємо,
         # бо qBittorrent не прийме ту саму роздачу двічі. Готові серії лишаються.
@@ -284,7 +286,6 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
                     pass
                 db.x("UPDATE kino_items SET seeding=0 WHERE id=?", (d["id"],))
                 await asyncio.sleep(2)
-        pack = True
     ok, _ = await make_room(db, gid, 0 if pack else size)
     if not ok:
         raise kino.KinoError(f"немає місця (ліміт {kino.LIMIT_GB:.0f} ГБ) — видали щось у кінозалі")
