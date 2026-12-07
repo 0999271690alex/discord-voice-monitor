@@ -567,6 +567,8 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
  <label class="k-sel">💬 <select id="ksubs" aria-label="Субтитри">{sub_opts}</select></label>
  <a class="k-btn" href="/kino/vlc/{iid}/{n}.m3u" download="{esc(safe_name(name))}.m3u" title="Відкрити у VLC на комп'ютері">VLC</a>
 </div>
+<details class="k-hist" id="khist" hidden><summary></summary><ol></ol>
+ <p class="muted small">Лише цей перегляд: коли всі вийдуть, історія зітреться.</p></details>
 {skipped_note}<div class="k-hevc" id="khevc" hidden>
  <b>Цей браузер не відтворює H.265.</b> Відкрий у VLC: на комп'ютері — кнопка «VLC» вище;
  на телефоні — <a href="vlc://{esc(absolute)}">відкрити у VLC</a>
@@ -1088,6 +1090,7 @@ class Room:
         self.at = time.monotonic()
         self.by = 0
         self.peers: dict[WebSocket, int] = {}
+        self.hist: list[dict] = []        # хто ставив паузу/старт/перемотку — лише цей сеанс, зникає з кімнатою
 
     def now_pos(self) -> float:
         return self.pos + (time.monotonic() - self.at if self.playing else 0.0)
@@ -1096,7 +1099,8 @@ class Room:
         uids = list(dict.fromkeys(self.peers.values()))
         return {"t": "state", "playing": self.playing, "pos": round(self.now_pos(), 3), "by": str(self.by),
                 "byName": W.dirs.name(self.by) if self.by else "", "why": why,
-                "who": [{"id": str(u), "name": W.dirs.name(u), "ava": W.dirs.avatar(u, 32)} for u in uids]}
+                "who": [{"id": str(u), "name": W.dirs.name(u), "ava": W.dirs.avatar(u, 32)} for u in uids],
+                "hist": self.hist[-40:]}
 
     async def broadcast(self, why: str = "") -> None:
         msg = self.state(why)
@@ -1140,7 +1144,8 @@ def rooms_save(force: bool = False, drop: tuple[int, int] | None = None) -> None
         snap.pop(f"{drop[0]}/{drop[1]}", None)
     for (iid, n), r in rooms.items():
         if r.peers:
-            snap[f"{iid}/{n}"] = {"playing": r.playing, "pos": round(r.now_pos(), 3), "by": r.by, "wall": wall}
+            snap[f"{iid}/{n}"] = {"playing": r.playing, "pos": round(r.now_pos(), 3), "by": r.by, "wall": wall,
+                                  "hist": r.hist[-40:]}
     try:
         tmp = ROOMS_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -1158,7 +1163,8 @@ def rooms_restore(key: tuple[int, int]) -> dict | None:
     if not 0 <= age < ROOMS_TTL:
         return None
     pos = float(v.get("pos", 0)) + (age if v.get("playing") else 0.0)
-    return {"playing": bool(v.get("playing")), "pos": pos, "by": int(v.get("by") or 0)}
+    return {"playing": bool(v.get("playing")), "pos": pos, "by": int(v.get("by") or 0),
+            "hist": [h for h in v.get("hist") or [] if isinstance(h, dict)][-40:]}
 
 
 @app.websocket("/kino/ws/{iid:int}/{n:int}")
@@ -1184,6 +1190,7 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
             old = rooms_restore(key)                     # сайт щойно перезапустився — продовжуємо як було
             if old:
                 room.playing, room.pos, room.at, room.by = old["playing"], clamp(old["pos"]), time.monotonic(), old["by"]
+                room.hist = old["hist"]
             else:
                 room.playing, room.pos, room.at, room.by = (hello.get("playing") is True, clamp(hello.get("pos")),
                                                             time.monotonic(), 0)
@@ -1210,6 +1217,7 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
                 elif t == "pause":
                     room.playing = False
                 room.pos, room.at, room.by = pos, now, uid
+                room.hist = (room.hist + [{"t": t, "name": W.dirs.name(uid), "pos": round(pos), "at": int(time.time())}])[-40:]
                 await room.broadcast(t)
                 rooms_save(force=True)
                 if t != "seek":
@@ -1614,6 +1622,12 @@ async def kino_torrents(request: Request):
                      + W.kpi("Зараз", f"⬇ {speed(s.get('dl_info_speed') or 0)}",
                              f"⬆ {speed(s.get('up_info_speed') or 0)} · {s.get('total_peer_connections') or 0} з'єднань")
                      + "</section>")
+        if kino_engine.SEED_ON:
+            parts.append(f'<p class="muted small">🌱 Автороздача увімкнена: раз на 3 години бот бере з Толоки до '
+                         f'{kino_engine.SEED_COUNT} популярних роздач (до {kino_engine.SEED_MAX_GB:g} ГБ, де лічерів більше, '
+                         f'ніж сідів) і просто роздає їх, щоб тримати рейтинг. Через {kino_engine.SEED_DAYS} днів або коли '
+                         'їх більше ніхто не качає — прибирає сам. Місце кінозалу не забирає: лишає щонайменше '
+                         f'{kino_engine.SEED_KEEP_FREE_GB} ГБ вільними.</p>')
         if ratio < 0.5 and dl > 5 * 2**30:
             parts.append('<div class="k-note">⚠️ Роздаємо набагато менше, ніж качаємо. Толока стежить за рейтингом: '
                          'якщо він впаде надто низько, акаунт можуть обмежити. Допомагає тримати скачане на роздачі '
@@ -1632,7 +1646,9 @@ async def kino_torrents(request: Request):
         peak = max((t.get("uploaded") or 0) for t in ts) or 1
         trs = []
         for t in sorted(ts, key=lambda t: -(t.get("added_on") or 0)):
-            trs.append(f'<tr><td>{esc(t.get("name", "?"))}</td><td>{esc(QB_STATE.get(t.get("state", ""), t.get("state", "")))}</td>'
+            auto = ' <span class="k-q" title="Автороздача: популярне з Толоки, сам прибереться">🌱 авто</span>' \
+                if kino_engine.SEED_TAG in (t.get("tags") or "").split(", ") else ""
+            trs.append(f'<tr><td>{esc(t.get("name", "?"))}{auto}</td><td>{esc(QB_STATE.get(t.get("state", ""), t.get("state", "")))}</td>'
                        f'<td{W.NUM}>{kino.gb(t.get("downloaded") or 0)}</td><td{W.NUM}>{kino.gb(t.get("uploaded") or 0)}</td>'
                        f'<td>{W.bar(t.get("uploaded") or 0, peak)}</td><td{W.NUM}>{(t.get("ratio") or 0):.2f}</td>'
                        f'<td{W.NUM}>{t.get("num_seeds", 0)} / {t.get("num_leechs", 0)}</td>'

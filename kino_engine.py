@@ -452,3 +452,82 @@ async def start(db, iid: int, chosen: list[int], announce: bool = True, auto: bo
          + (", channel_id=-1" if announce else "") + " WHERE id=?",
          (size, json.dumps(order, ensure_ascii=False), 1 if auto and it["src"] else 0, iid))
     return size
+
+
+# ─── Автороздача: качаємо популярне з Толоки і просто роздаємо (рейтинг акаунта) ────
+
+SEED_TAG = "autoseed"
+SEED_ON = os.getenv("AUTOSEED", "1") == "1"
+SEED_MAX_GB = float(os.getenv("AUTOSEED_GB", "20"))         # одна роздача — не більше
+SEED_TOTAL_GB = float(os.getenv("AUTOSEED_TOTAL_GB", "45"))  # усі автороздачі разом
+SEED_COUNT = int(os.getenv("AUTOSEED_COUNT", "3"))           # одночасно
+SEED_KEEP_FREE_GB = 40                                       # кінозалу лишаємо щонайменше стільки
+SEED_DAYS = 10                                               # довше не тримаємо
+
+
+def seed_pick(rels: list, have_names: set[str], have_ids: set[str], room: float) -> list:
+    """Кандидати: відео, 0,3–20 ГБ, є з кого качати, і лічерів помітно більше, ніж сідів."""
+    out = []
+    for r in rels:
+        leech = max(0, (r.peers or 0) - (r.seeders or 0))
+        tid = kino.toloka_id(r.details)
+        if not (r.category or "")[:1] in ("2", "5"):          # 2xxx фільми, 5xxx серіали
+            continue
+        if not 0.3 * 2**30 <= r.size <= min(SEED_MAX_GB * 2**30, room):
+            continue
+        if r.seeders < 2 or leech < 4 or not tid or str(tid) in have_ids or r.title in have_names:
+            continue
+        out.append((leech / (r.seeders + 1), leech, r))
+    out.sort(key=lambda x: (-x[0], -x[1]))
+    return [r for _, _, r in out]
+
+
+async def autoseed(db, gid: int) -> list[str]:
+    """Раз на кілька годин: прибрати відроздане, додати нове. Повертає рядки для журналу."""
+    if not SEED_ON or not kino.configured():
+        return []
+    q = qbit()
+    log: list[str] = []
+    now_ = time.time()
+    ts = await q.all()
+    mine = [t for t in ts if SEED_TAG in (t.get("tags") or "").split(", ")]
+    keep = []
+    for t in mine:
+        age = now_ - (t.get("added_on") or now_)
+        done = (t.get("progress") or 0) >= 1
+        quiet = done and now_ - (t.get("completion_on") or now_) > 2 * DAY and (t.get("num_incomplete") or 0) < 2
+        stuck = not done and age > 2 * DAY
+        if age > SEED_DAYS * DAY or quiet or stuck:
+            await q.delete(t["hash"], files=True)
+            why = "10 днів минуло" if age > SEED_DAYS * DAY else "більше ніхто не качає" if quiet else "не докачалось"
+            log.append(f"🌱 прибрав {t.get('name', '?')[:60]} ({why}, роздали {kino.gb(t.get('uploaded') or 0)})")
+        else:
+            keep.append(t)
+    if len(keep) >= SEED_COUNT:
+        return log
+    used = sum(t.get("size") or 0 for t in keep)
+    free = await free_bytes(db, gid)
+    room = min(SEED_TOTAL_GB * 2**30 - used, free - SEED_KEEP_FREE_GB * 2**30)
+    if room < 0.3 * 2**30:
+        return log
+    have_names = {t.get("name") or "" for t in ts} | {r["release"] or "" for r in db.q(
+        "SELECT release FROM kino_items WHERE state NOT IN ('removed','error')")}
+    have_ids = {tag[2:] for t in mine for tag in (t.get("tags") or "").split(", ") if tag.startswith("tl")}
+    async with httpx.AsyncClient() as c:
+        rels = await kino.search("", c)
+        for r in seed_pick(rels, have_names, have_ids, room)[:SEED_COUNT - len(keep)]:
+            if r.size > room:
+                continue
+            tid = kino.toloka_id(r.details)
+            try:
+                data = (await c.get(r.link, timeout=60, follow_redirects=True)).content
+                if not data.startswith(b"d"):
+                    raise kino.KinoError("не torrent-файл")
+                await q.add(torrent=data, tag=f"{SEED_TAG},tl{tid}", paused=False,
+                            savepath=f"/srv/kino/downloads/{SEED_TAG}/tl{tid}")
+            except (kino.KinoError, httpx.HTTPError) as e:
+                log.append(f"🌱 не вдалося додати {r.title[:60]}: {e}")
+                continue
+            room -= r.size
+            log.append(f"🌱 роздаю {r.title[:70]} — {kino.gb(r.size)}, сідів {r.seeders}, лічерів {r.peers - r.seeders}")
+    return log

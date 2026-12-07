@@ -438,6 +438,7 @@ class MonitorBot(commands.Bot):
         steam_cats_poll.start()
         birthday_loop.start()
         kino_loop.start()
+        autoseed_loop.start()
         kino_live_loop.start()
 
 
@@ -6172,6 +6173,25 @@ async def kino_auto_run() -> None:
         await kino_auto_new()
     finally:
         KINO_AUTO["busy"] = False
+
+
+@tasks.loop(hours=3)
+async def autoseed_loop():
+    """Автороздача популярного з Толоки (до 20 ГБ) — для рейтингу акаунта кіноклубу."""
+    gid = next((g.id for g in bot.guilds), None)
+    if not gid:
+        return
+    try:
+        for line in await kino_engine.autoseed(db, gid):
+            log.info("%s", line)
+    except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+        log.warning("autoseed: %s", e)
+
+
+@autoseed_loop.before_loop
+async def _autoseed_wait():
+    await bot.wait_until_ready()
+    await asyncio.sleep(120)
 
 
 @tasks.loop(seconds=15)

@@ -572,6 +572,24 @@
     }
   }
 
+  var histEl = document.getElementById('khist');
+  var HIST = { pause: ['⏸', 'пауза'], play: ['▶', 'далі'], seek: ['⏩', 'перемотка'] };
+  function showHist(list) {
+    if (!histEl) return;
+    histEl.hidden = !room || !list.length;
+    var pauses = list.filter(function (h) { return h.t === 'pause'; }).length;
+    histEl.querySelector('summary').textContent = '🕓 Хто що тиснув: ' + list.length + (pauses ? ' · пауз ' + pauses : '');
+    var ol = histEl.querySelector('ol');
+    ol.textContent = '';
+    list.slice().reverse().forEach(function (h) {
+      var k = HIST[h.t] || ['•', h.t], li = document.createElement('li');
+      var at = new Date(h.at * 1000);
+      li.textContent = k[0] + ' ' + h.name + ' — ' + k[1] + ' на ' + fmt(h.pos) + ' · о ' +
+        String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0');
+      ol.appendChild(li);
+    });
+  }
+
   function onMsg(e) {
     var d;
     try { d = JSON.parse(e.data); } catch (x) { return; }
@@ -591,6 +609,7 @@
     }
     who = names;
     showPeers(d.who);
+    showHist(d.hist || []);
     apply();
   }
 
@@ -619,7 +638,7 @@
     roomBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     roomBtn.textContent = on ? '👥 Разом' : '👤 Сам(-а)';
     if (on) connect();
-    else { st = null; if (ws) ws.close(); v.playbackRate = 1; over.hidden = true; showPeers([]); }
+    else { st = null; if (ws) ws.close(); v.playbackRate = 1; over.hidden = true; showPeers([]); showHist([]); }
   }
   roomBtn.addEventListener('click', function () { setRoom(!room); });
   setRoom(room);
