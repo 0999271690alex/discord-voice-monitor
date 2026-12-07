@@ -2729,16 +2729,29 @@ async def sync_level_role(g: discord.Guild, uid: int) -> None:
             log.warning("level role %s: %s", n, e)
 
 
-# Постійні ролі за кількість досягнень (людина має одну — найвищу). Рахуються лише справжні;
-# 🎭 фальшива платина дає окрему роль «Фальшива легенда».
-ACH_ROLES = [   # ключ, назва, колір
+# Ролі за досягнення. Рахуються лише справжні (🎭 фальшиві — ні).
+# 1) Драбина — у людини одна, найвища: від «Початківця» до «Легенди». Фальшива платина → «Фальшива легенда».
+# 2) Значки — незалежні, за тематичні досягнення (можна мати кілька).
+ACH_ROLES = [   # драбина, згори вниз: ключ, назва, колір
     ("ach_legend", "💎 Легенда", 0x5CE1E6),
     ("ach_fake", "🎭 Фальшива легенда", 0x9B59B6),
+    ("ach_75", "🔥 Майже легенда", 0xE74C3C),
     ("ach_half", "⚡ Пів-легенди", 0xF1C40F),
     ("ach15", "🏆 Колекціонер", 0xE67E22),
+    ("ach10", "🏅 Збирач", 0x2ECC71),
     ("ach5", "🎖️ Мисливець за ачівками", 0x95A5A6),
+    ("ach3", "🐣 Початківець", 0xBFC9CA),
 ]
-ACH_ROLE_MIN = {"ach15": 15, "ach5": 5}
+ACH_ROLE_MIN = {"ach15": 15, "ach10": 10, "ach5": 5, "ach3": 3}
+NIGHT_ACHS = {"night10", "owl5", "nightshow", "t444", "sleepless"}
+ACH_BADGES = [  # ключ, назва, колір, умова (набір справжніх ключів → bool)
+    ("badge_gold", "🥇 Золотий фонд", 0xF1C40F, lambda k: len(k & {a.key for a in ACHIEVEMENTS if a.tier == "gold"}) >= 3),
+    ("badge_clown", "🤡 Клоун сервера", 0x9B59B6, lambda k: len(k & {a.key for a in ACHIEVEMENTS if a.tier == "shame"}) >= 3),
+    ("badge_kino", "🍿 Кіноман", 0xC6EF5F, lambda k: len(k & {a.key for a in ACHIEVEMENTS if a.kino}) >= 4),
+    ("badge_steam", "🎮 Задрот", 0x1B2838, lambda k: len(k & {a.key for a in ACHIEVEMENTS if a.steam}) >= 2),
+    ("badge_secret", "🕵️ Знавець таємниць", 0x34495E, lambda k: len(k & {a.key for a in ACHIEVEMENTS if a.secret}) >= 2),
+    ("badge_night", "🌙 Нічна зміна", 0x2C3E50, lambda k: len(k & NIGHT_ACHS) >= 2),
+]
 
 
 def legend_keys() -> set[str]:
@@ -2753,46 +2766,62 @@ def ach_role_key(gid: int, uid: int) -> str | None:
     if PLATINUM.key in every:
         return "ach_fake"
     base = legend_keys()
-    if len(set(real) & base) * 2 >= len(base):
+    got = len(set(real) & base)
+    if got * 4 >= len(base) * 3:
+        return "ach_75"
+    if got * 2 >= len(base):
         return "ach_half"
     shame = {a.key for a in ACHIEVEMENTS if a.tier == "shame"}
     n = len(set(real) - shame)
     return next((k for k, m in ACH_ROLE_MIN.items() if n >= m), None)
 
 
+def ach_badges(gid: int, uid: int) -> set[str]:
+    real = set(earned(gid, uid, real=True))
+    return {key for key, _, _, test in ACH_BADGES if test(real)}
+
+
 async def sync_ach_roles(g: discord.Guild) -> None:
-    """Звірити ролі за досягнення з базою (раз на 5 хв). Нова роль вище за попередню — оголосити."""
+    """Звірити ролі за досягнення з базою (раз на 5 хв). Нову сходинку чи значок — оголосити."""
     if not g.me.guild_permissions.manage_roles:
         return
-    first = db.meta(f"achroles:{g.id}") != "1"
+    first = db.meta(f"achroles2:{g.id}") != "1"          # перший прохід — мовчки (це старт, не новина)
     rank = {k: i for i, (k, _, _) in enumerate(ACH_ROLES)}
     users = {r["user_id"] for r in db.q("SELECT DISTINCT user_id FROM achievements WHERE guild_id=?", (g.id,))}
     roles: dict[str, discord.Role] = {}
-    for key, name, color in ACH_ROLES:
+    for key, name, color, *_ in ACH_ROLES + ACH_BADGES:
         role = role_for(g, key) or await ensure_role(g, RoleDef(key, name, color, "", "", None, 0, None))
         if role is None or role >= g.me.top_role:
             continue
         roles[key] = role
         users |= {m.id for m in role.members}
+    badge_keys = {k for k, *_ in ACH_BADGES}
     for uid in users:
         m = g.get_member(uid)
         if not m or m.bot:
             continue
         want = ach_role_key(g.id, uid)
-        had = [k for k, r in roles.items() if r in m.roles]
+        badges = ach_badges(g.id, uid)
+        had = {k for k, r in roles.items() if r in m.roles}
+        had_ladder = had - badge_keys
         try:
             for k in had:
-                if k != want:
+                if (k in badge_keys and k not in badges) or (k not in badge_keys and k != want):
                     await m.remove_roles(roles[k], reason="Ролі за досягнення")
-            if want in roles and want not in had:
-                await m.add_roles(roles[want], reason="Ролі за досягнення")
-                if not first and (not had or rank[want] < min(rank[k] for k in had)):
-                    bot.announce.setdefault(g.id, []).append(
-                        f"🎖️ <@{uid}> тепер **{roles[want].name}** — за зібрані досягнення!")
+            gained = [k for k in ([want] if want else []) + sorted(badges) if k in roles and k not in had]
+            if gained:
+                await m.add_roles(*(roles[k] for k in gained), reason="Ролі за досягнення")
+            if not first:
+                for k in gained:
+                    if k in badge_keys:
+                        bot.announce.setdefault(g.id, []).append(f"🎖️ <@{uid}> отримує значок **{roles[k].name}**!")
+                    elif not had_ladder or rank[k] < min(rank[x] for x in had_ladder):
+                        bot.announce.setdefault(g.id, []).append(
+                            f"🪜 <@{uid}> піднімається до **{roles[k].name}** — за зібрані досягнення!")
         except discord.HTTPException as e:
-            log.warning("ach role %s for %s: %s", want, uid, e)
+            log.warning("ach roles for %s: %s", uid, e)
     if first:
-        db.set_meta(f"achroles:{g.id}", "1")
+        db.set_meta(f"achroles2:{g.id}", "1")
 
 
 def after_voice_change(g: discord.Guild, uid: int, before_ch, after_ch, dur: int | None, ts: int) -> None:
