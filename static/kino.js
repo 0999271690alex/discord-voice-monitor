@@ -49,7 +49,7 @@
   }
   count();
   document.querySelectorAll('form.k-del').forEach(function (f) {
-    f.addEventListener('submit', function (e) { if (!confirm('Видалити з кінозалу? Файли зітруться.')) e.preventDefault(); });
+    f.addEventListener('submit', function (e) { if (!confirm(f.dataset.confirm || 'Видалити з кінозалу? Файли зітруться.')) e.preventDefault(); });
   });
 
   // ── Очікування підтвердження входу ────────────────────────────────────────

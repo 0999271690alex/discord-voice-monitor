@@ -293,6 +293,8 @@ async def wish_act(request: Request, wid: int, act: str):
     elif act == "get" and w["state"] == "open":
         try:
             iid = await start_wish(w, uid)
+        except kino.NoSpace as e:
+            return K.no_space(request, e, "/kino/wish")
         except (kino.KinoError, httpx.HTTPError, ValueError, KeyError) as e:
             K.flash(request, f"❌ {e}")
             return RedirectResponse("/kino/wish", status_code=303)
@@ -313,6 +315,8 @@ async def wish_roll(request: Request):
     w = random.choices(rows, weights=[1 + len(votes_of(r)) for r in rows])[0]
     try:
         iid = await start_wish(w, user["id"])
+    except kino.NoSpace as e:
+        return K.no_space(request, e, "/kino/wish")
     except (kino.KinoError, httpx.HTTPError, ValueError, KeyError) as e:
         K.flash(request, f"🎰 Випало «{w['title']}», але поставити не вийшло: {e}")
         return RedirectResponse("/kino/wish", status_code=303)

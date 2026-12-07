@@ -36,6 +36,14 @@ class KinoError(Exception):
     pass
 
 
+class NoSpace(KinoError):
+    """Не вистачає місця під нове. Самі нічого не видаляємо — людина вибирає на /kino/space."""
+    def __init__(self, short: int):
+        self.short = short
+        url = os.getenv("WEB_URL", "").rstrip("/") + "/kino/space"
+        super().__init__(f"💾 не вистачає місця — треба звільнити ще ~{gb(short)}. Вибери, що видалити: {url}")
+
+
 # ─── Розбір назви роздачі ───────────────────────────────────────────────────
 
 RE_4K = re.compile(r"(?<![\d])(2160p|4k|uhd|1440p|2k)(?![a-z0-9])", re.I)

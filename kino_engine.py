@@ -21,7 +21,6 @@ import httpx
 import kino
 
 MAX_GB = float(os.getenv("KINO_MAX_GB", "250"))   # одна роздача / один вибір серій — не більше
-KEEP_DAYS = 7                # готовий фільм не видаляємо для місця раніше
 DAY = 86400
 
 RE_MAGNET = re.compile(r"magnet:\?[^\s<>\"'`]+", re.I)
@@ -228,24 +227,25 @@ async def remove(db, iid: int) -> None:
     db.x("UPDATE kino_items SET state='removed', seeding=0 WHERE id=?", (iid,))
 
 
-async def make_room(db, gid: int, need: int) -> tuple[bool, list[int]]:
-    """Звільнити місце під need байт: найстаріші готові фільми, які давно ніхто не дивився."""
-    limit = int(kino.LIMIT_GB * 2**30)
+async def free_bytes(db, gid: int) -> int:
+    """Скільки ще влазить: ліміт − зайняте на диску − те, що вже качається чи от-от почне."""
     d = await disk()
-    used = d["downloads"] + d["library"]
     reserved = sum(r["size"] or 0 for r in db.q(
         "SELECT size FROM kino_items WHERE guild_id=? AND state IN ('meta','choosing','downloading')", (gid,)))
-    removed: list[int] = []
-    if limit - used - reserved >= need:
-        return True, removed
-    for it in db.q("SELECT id FROM kino_items WHERE guild_id=? AND state='ready' AND ready_ts<?"
-                   " ORDER BY COALESCE(last_watch, ready_ts)", (gid, now() - KEEP_DAYS * DAY)):
-        await remove(db, it["id"])
-        removed.append(it["id"])
-        d = await disk()
-        if limit - d["downloads"] - d["library"] - reserved >= need:
-            return True, removed
-    return False, removed
+    return int(kino.LIMIT_GB * 2**30) - d["downloads"] - d["library"] - reserved
+
+
+async def make_room(db, gid: int, need: int) -> None:
+    """Перевірити місце під need байт. Самі нічого не видаляємо (роздаємо завжди) — kino.NoSpace, і людина вибирає,
+    що прибрати (/kino/space)."""
+    free = await free_bytes(db, gid)
+    if free < need:
+        raise kino.NoSpace(need - free)
+
+
+def space_candidates(db, gid: int) -> list:
+    """Що можна прибрати, щоб звільнити місце: готові записи, спершу ті, що найдовше ніхто не дивився."""
+    return db.q("SELECT * FROM kino_items WHERE guild_id=? AND state='ready' ORDER BY COALESCE(last_watch, ready_ts)", (gid,))
 
 
 # ─── Додати → (вибір серій) → качати ────────────────────────────────────────
@@ -286,9 +286,7 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
                     pass
                 db.x("UPDATE kino_items SET seeding=0 WHERE id=?", (d["id"],))
                 await asyncio.sleep(2)
-    ok, _ = await make_room(db, gid, 0 if pack else size)
-    if not ok:
-        raise kino.KinoError(f"немає місця (ліміт {kino.LIMIT_GB:.0f} ГБ) — видали щось у кінозалі")
+    await make_room(db, gid, 0 if pack else size)
     if pack:
         size = 0
     if tmdb is None:
@@ -349,7 +347,12 @@ async def finish(db, iid: int, announce: bool = True) -> dict:
         return {"state": "choosing", "count": len(pick)}
     vids = sorted(lay["videos"], key=lambda v: -v["size"])
     chosen = [v["index"] for v in vids if v["size"] >= vids[0]["size"] * 0.35][:4]   # CD1/CD2
-    await start(db, iid, chosen, announce)
+    try:
+        await start(db, iid, chosen, announce)
+    except kino.NoSpace as e:             # фільм більший, ніж показала роздача: прибираємо, людина звільнить місце
+        await remove(db, iid)
+        _err(db, iid, str(e))
+        return {"state": "error", "error": str(e)}
     return {"state": "downloading"}
 
 
@@ -371,9 +374,7 @@ async def start(db, iid: int, chosen: list[int], announce: bool = True) -> int:
     if size > MAX_GB * 2**30:
         raise kino.KinoError(f"вибрано {kino.gb(size)} — максимум {MAX_GB:g} ГБ за раз, вибери менше серій")
     db.x("UPDATE kino_items SET size=0 WHERE id=?", (iid,))
-    ok, _ = await make_room(db, it["guild_id"], size)
-    if not ok:
-        raise kino.KinoError(f"немає місця під {kino.gb(size)} (ліміт {kino.LIMIT_GB:.0f} ГБ) — видали щось або вибери менше")
+    await make_room(db, it["guild_id"], size)
     await qbit().set_prio(it["hash"], skip, 0)
     await qbit().resume(it["hash"])
     order = []

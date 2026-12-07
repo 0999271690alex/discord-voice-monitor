@@ -5037,8 +5037,6 @@ except sqlite3.OperationalError:
 KINO_CHANNEL_NAME = "🎬кінозал"
 KINO_ROLE_NAME = "🍿 Кіноклуб"
 KINO_COLOR = 0xC6EF5F
-KINO_SEED_DAYS = 14          # роздаємо оригінал до рейтингу 1.0 або стільки днів, потім лишається тільки версія для сайту
-KINO_KEEP_DAYS = 7           # готовий фільм не видаляємо для місця раніше, ніж через тиждень
 KINO_MAX_GB = kino_engine.MAX_GB   # одна роздача не більша (env KINO_MAX_GB)
 KINO_ACTIVE = ("meta", "choosing", "downloading", "processing")
 KINO_SHOWN: dict[int, tuple[float, float]] = {}   # id → (відсоток, коли востаннє оновили картку)
@@ -5148,25 +5146,9 @@ async def kino_disk() -> int:
     return d["downloads"] + d["library"]
 
 
-async def kino_make_room(g: discord.Guild, need: int) -> tuple[bool, list[str]]:
-    """Звільнити місце під need байт: найстаріші готові фільми, які давно ніхто не дивився."""
-    limit = int(kino.LIMIT_GB * 2**30)
-    used = await kino_disk()
-    reserved = sum(r["size"] or 0 for r in db.q(
-        "SELECT size FROM kino_items WHERE guild_id=? AND state IN ('meta','choosing','downloading')", (g.id,)))
-    free = limit - used - reserved
-    removed = []
-    if free >= need:
-        return True, removed
-    cutoff = now_ts() - KINO_KEEP_DAYS * DAY
-    for it in db.q("SELECT * FROM kino_items WHERE guild_id=? AND state='ready' AND ready_ts<?"
-                   " ORDER BY COALESCE(last_watch, ready_ts)", (g.id, cutoff)):
-        await kino_remove(it["id"], announce=False)
-        removed.append(it["title"])
-        free = limit - await kino_disk() - reserved
-        if free >= need:
-            return True, removed
-    return False, removed
+async def kino_make_room(g: discord.Guild, need: int) -> None:
+    """Перевірка місця. Самі нічого не видаляємо — kino.NoSpace з посиланням на вибір (/kino/space)."""
+    await kino_engine.make_room(db, g.id, need)
 
 
 async def kino_remove(iid: int, announce: bool = True) -> None:
@@ -5209,11 +5191,10 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
     if kino.RE_4K.search(release):
         return await inter.followup.send("✋ Це 4K/2K. Беремо лише до 1080p — так і місця менше, і не гальмуватиме.",
                                          ephemeral=True)
-    ok, removed = await kino_make_room(g, size)
-    if not ok:
-        return await inter.followup.send(
-            f"💾 Немає місця: ліміт {kino.LIMIT_GB:.0f} ГБ, а ці фільми ще свіжі (молодші за {KINO_KEEP_DAYS} днів). "
-            "Видали щось через `/кіно видалити`.", ephemeral=True)
+    try:
+        await kino_make_room(g, size)
+    except kino.NoSpace as e:
+        return await inter.followup.send(f"{e}\nАбо через `/кіно видалити`. Потім додай ще раз.", ephemeral=True)
     if link and not torrent and not magnet:
         torrent, magnet = await fetch_torrent(link)
     if not tmdb:                                 # TMDB не знайшов за запитом — пробуємо за назвою роздачі
@@ -5373,9 +5354,11 @@ class EpisodePick(discord.ui.View):
         await inter.response.edit_message(content=self.sp.summary() + "\n⏳ Ставлю качатись…", view=None)
         it = kino_item(self.sp.iid)
         try:
-            ok, _ = await kino_make_room(inter.guild, sum(f["size"] for f in chosen))
-            if not ok:
-                raise kino.KinoError(f"немає місця (ліміт {kino.LIMIT_GB:.0f} ГБ)")
+            await kino_make_room(inter.guild, sum(f["size"] for f in chosen))
+        except kino.NoSpace as e:             # запис лишається «на виборі»: звільнять місце — вибрати можна ще раз
+            return await inter.followup.send(f"{e}\nПотім вибери серії на сайті: {WEB_URL}/kino/manage/{self.sp.iid}",
+                                             ephemeral=True)
+        try:
             files = await qbit().files(it["hash"])
             await kino_go(inter, self.sp.iid, files, chosen)
         except (kino.KinoError, httpx.HTTPError) as e:
@@ -5962,9 +5945,9 @@ async def kino_loop():
                             continue
                         kino_set(it["id"], pct=new)
                 if it["seeding"] and it["state"] in ("ready", "error", "removed"):
-                    # оригінал роздаємо до рейтингу 1.0 або KINO_SEED_DAYS днів, потім лишається лише версія для сайту
-                    done = (it["state"] != "ready" or not t or (t.get("ratio") or 0) >= 1.0
-                            or now_ts() - (it["ready_ts"] or now_ts()) > KINO_SEED_DAYS * DAY)
+                    # оригінал роздаємо завжди, поки фільм у кінозалі; зупиняють вручну (/kino/space),
+                    # коли треба місце
+                    done = it["state"] != "ready" or not t
                     if done:
                         if t:
                             await qbit().delete(t["hash"], files=True)

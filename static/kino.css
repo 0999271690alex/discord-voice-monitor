@@ -345,3 +345,15 @@ html:has(.k-hero) { overflow-x: clip; }
 .k-rs.s1, .k-rs.s2, .k-rs.s3 { color: #ff8a7a; }
 .k-pulse { animation: k-pulse 1.2s ease-in-out 3; }
 @keyframes k-pulse { 50% { box-shadow: 0 0 0 3px var(--k-accent); } }
+
+/* Серії по сезонах */
+.k-season { border-top: 1px solid var(--k-line); }
+.k-season:first-of-type { border-top: 0; }
+.k-season > summary { display: flex; align-items: baseline; gap: 10px; padding: 10px 2px; cursor: pointer; list-style: none; }
+.k-season > summary::-webkit-details-marker { display: none; }
+.k-season > summary::before { content: "▸"; color: var(--k-accent); transition: transform .15s; display: inline-block; }
+.k-season[open] > summary::before { transform: rotate(90deg); }
+.k-season > summary b { font-size: 1rem; }
+.k-season > summary:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 2px; border-radius: 6px; }
+.k-season .k-eps2 { max-height: none; overflow: visible; }
+.k-sdel { display: flex; justify-content: flex-end; margin: 10px 0 12px; }

@@ -527,21 +527,8 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         elif cur and cur.get("overview"):
             auto = bool(kinotmdb.tr_cached([cur["overview"]]))
         ep_html = kinotmdb.episode_block(cur, ep_label(f, n), done(iid, n), auto)
-    if len(every) > 1:
-        links = []
-        for e in every:
-            mark = " ✓" if done(e["iid"], e["n"]) else ""
-            cur = ' aria-current="page"' if e["iid"] == iid and e["n"] == n else ""
-            te = tm_eps.get((e["key"][0] or 1, e["key"][1]))
-            if te:
-                img = (f'<img src="{esc(te["still"])}" alt="" loading="lazy" decoding="async">' if te.get("still")
-                       else '<span class="k-nostill" aria-hidden="true"></span>')
-                links.append(f'<a class="k-ep2" href="/kino/{e["iid"]}?n={e["n"]}"{cur}>{img}'
-                             f'<b>{esc(ep_label(e["f"], e["n"]))}{mark}</b><span>{esc(te.get("name") or "")}</span></a>')
-            else:
-                links.append(f'<a href="/kino/{e["iid"]}?n={e["n"]}"{cur}>{esc(ep_label(e["f"], e["n"]))}{mark}</a>')
-        cls = "k-eps k-eps2" if tm_eps else "k-eps"
-        eps = f'<section class="card k-epcard"><h2>Серії · {len(every)}</h2><nav class="{cls}" aria-label="Серії">{"".join(links)}</nav></section>'
+    if len(every) > 1 or it["kind"] == "series":
+        eps = seasons_html(every, tm_eps, iid, n, done, csrf_token(request))
     ours = {r["tmdb_id"]: r["id"] for r in core.db.q(
         "SELECT id, tmdb_id FROM kino_items WHERE guild_id=? AND state='ready' AND tmdb_id IS NOT NULL", (W.guild_id(),))}
 
@@ -592,6 +579,85 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     body = (f'{hero}{take_flash(request)}{note}<div class="k-watch"><div class="k-main">{player}{ep_html}'
             f'{heat}{eps}{extra}</div>{side}</div>')
     return kpage(name, body, user, player=True)
+
+
+def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) -> str:
+    """Серії групами по сезонах (розгорнутий — той, що зараз дивишся), у кожної — номер і назва; сезон можна видалити."""
+    by_s: dict[int, list] = {}
+    for e in every:
+        by_s.setdefault(e["key"][0] or 1, []).append(e)
+    cur_s = next((e["key"][0] or 1 for e in every if e["iid"] == iid and e["n"] == n), None)
+    groups = []
+    for s, eps_s in sorted(by_s.items()):
+        links, seen = [], 0
+        for e in eps_s:
+            ok = done(e["iid"], e["n"])
+            seen += ok
+            mark = " ✓" if ok else ""
+            cur = ' aria-current="page"' if e["iid"] == iid and e["n"] == n else ""
+            num = f"Серія {e['key'][1]}" if e["key"][1] else ep_label(e["f"], e["n"])
+            te = tm_eps.get((s, e["key"][1])) or {}
+            img = (f'<img src="{esc(te["still"])}" alt="" loading="lazy" decoding="async">' if te.get("still")
+                   else '<span class="k-nostill" aria-hidden="true"></span>') if tm_eps else ""
+            title = f'<span>{esc(te["name"])}</span>' if te.get("name") else ""
+            links.append(f'<a class="k-ep2" href="/kino/{e["iid"]}?n={e["n"]}"{cur}>{img}<b>{esc(num)}{mark}</b>{title}</a>')
+        cnt = len(eps_s)
+        stat = f' · ✓ {seen}' if seen else ""
+        delete = (f'<form method="post" action="/kino/{iid}/season/{s}/delete" class="k-del k-sdel" '
+                  f'data-confirm="Видалити сезон {s} ({core.plural(cnt, "серія", "серії", "серій")}) з кінозалу? Файли зітруться.">'
+                  f'<input type="hidden" name="csrf" value="{esc(tok)}">'
+                  f'<button type="submit" class="k-x">🗑️ Видалити сезон {s}</button></form>')
+        opened = " open" if s == cur_s or len(by_s) == 1 else ""
+        groups.append(f'<details class="k-season"{opened}><summary><b>Сезон {s}</b>'
+                      f'<span class="muted small">{core.plural(cnt, "серія", "серії", "серій")}{stat}</span></summary>'
+                      f'<nav class="k-eps k-eps2" aria-label="Сезон {s}">{"".join(links)}</nav>{delete}</details>')
+    return (f'<section class="card k-epcard"><h2>Серії · {len(every)}'
+            f'{" · " + core.plural(len(by_s), "сезон", "сезони", "сезонів") if len(by_s) > 1 else ""}</h2>'
+            f'{"".join(groups)}</section>')
+
+
+@app.post("/kino/{iid:int}/season/{s:int}/delete")
+async def kino_season_delete(request: Request, iid: int, s: int):
+    """Видалити всі серії сезону s (з усіх записів цієї роздачі). Порожній запис прибирається цілком."""
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    form = await post_form(request)
+    it = item(iid)
+    if form is None or not it or it["guild_id"] != W.guild_id() or it["kind"] != "series":
+        return RedirectResponse(f"/kino/{iid}", status_code=303)
+    every = all_episodes(it)
+    victims: dict[int, set] = {}
+    for e in every:
+        if (e["key"][0] or 1) == s:
+            victims.setdefault(e["iid"], set()).add(e["n"])
+    gone = 0
+    for x_id, ns in victims.items():
+        x = item(x_id)
+        meta = meta_of(x)
+        left = [f for f in meta.get("files") or [] if f.get("n") not in ns]
+        if not left:
+            await kino_engine.remove(core.db, x_id)
+            core.db.x("UPDATE kino_items SET channel_id=NULL WHERE id=? AND channel_id=-1", (x_id,))
+        else:
+            try:
+                async with httpx.AsyncClient() as c:
+                    await kino.worker("POST", "/delete_files", c, json={"id": f"k{x_id}", "ns": sorted(ns)})
+            except (httpx.HTTPError, kino.KinoError) as e:
+                core.log.warning("kino: season delete %s/%s failed: %s", x_id, s, e)
+                flash(request, "⚠️ Не вдалося видалити — кіно-сервер не відповів. Спробуй ще раз.")
+                return RedirectResponse(f"/kino/{iid}", status_code=303)
+            meta["files"] = left
+            core.db.x("UPDATE kino_items SET meta=? WHERE id=?", (json.dumps(meta, ensure_ascii=False), x_id))
+            # роздачу не чіпаємо: роздаємо завжди (зупинити можна на /kino/space, коли треба місце)
+        gone += len(ns)
+    core.log.info("kino: %s deleted season %s of item %s (%s eps) via site", user["id"], s, iid, gone)
+    flash(request, f"🗑️ Видалено сезон {s}: {core.plural(gone, 'серія', 'серії', 'серій')}")
+    now_it = item(iid)
+    if now_it["state"] == "ready":
+        return RedirectResponse(f"/kino/{iid}", status_code=303)
+    other = next((e for e in all_episodes(now_it) if e["iid"] != iid), None)
+    return RedirectResponse(f"/kino/{other['iid']}?n={other['n']}" if other else "/kino", status_code=303)
 
 
 def all_episodes(it) -> list[dict]:
@@ -1143,8 +1209,8 @@ async def kino_manage(request: Request, q: str = ""):
         d = await kino_engine.disk()
         used = d["downloads"] + d["library"]
         pct = min(100, int(100 * used / (kino.LIMIT_GB * 2**30)))
-        disk = (f'<p class="muted small">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ · старе прибирається само, '
-                f'коли треба місце (фільми, які тиждень ніхто не дивився)</p><span class="bar"><i class="w{pct}"></i></span>')
+        disk = (f'<p class="muted small">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ · роздаємо завжди; сам бот нічого '
+                f'не видаляє — забракне місця, спитає. <a href="/kino/space">💾 Звільнити місце</a></p><span class="bar"><i class="w{pct}"></i></span>')
     except (kino.KinoError, httpx.HTTPError, KeyError):
         disk = ""
     rows = []
@@ -1321,6 +1387,8 @@ async def kino_manage_add(request: Request):
                 found = kino_engine.find_link(link) or link
                 src = await kino_engine.resolve(found, c)
         iid = await kino_engine.add(core.db, W.guild_id(), user["id"], src)
+    except kino.NoSpace as e:
+        return no_space(request, e)
     except (kino.KinoError, httpx.HTTPError) as e:
         flash(request, f"❌ {e}")
         return RedirectResponse("/kino/manage", status_code=303)
@@ -1405,6 +1473,8 @@ async def kino_manage_start(request: Request, iid: int):
         if not chosen:
             raise kino.KinoError("нічого не вибрано")
         await kino_engine.start(core.db, iid, chosen)
+    except kino.NoSpace as e:
+        return no_space(request, e, f"/kino/manage/{iid}")
     except (kino.KinoError, httpx.HTTPError, ValueError) as e:
         flash(request, f"❌ {e}")
     return RedirectResponse(f"/kino/manage/{iid}", status_code=303)
@@ -1424,7 +1494,80 @@ async def kino_manage_delete(request: Request, iid: int):
         core.log.info("kino: %s deleted item %s via site", user["id"], iid)
     back = (form or {}).get("back", [""])
     back = back[0] if isinstance(back, list) and back else ""
-    return RedirectResponse("/kino" if back == "/kino" else "/kino/manage", status_code=303)
+    return RedirectResponse(back if back in ("/kino", "/kino/space") else "/kino/manage", status_code=303)
+
+
+def no_space(request: Request, e: "kino.NoSpace", back: str = "") -> RedirectResponse:
+    """Нове не влазить → сторінка вибору, що прибрати (сам бот нічого не видаляє)."""
+    request.session["kspace"] = [int(e.short), back[:100] if back.startswith("/kino") else ""]
+    return RedirectResponse("/kino/space", status_code=303)
+
+
+@app.get("/kino/space", response_class=HTMLResponse)
+async def kino_space(request: Request):
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    gid = W.guild_id()
+    tok = csrf_token(request)
+    short, back = request.session.pop("kspace", None) or [0, ""]
+    try:
+        d = await kino_engine.disk()
+        used = d["downloads"] + d["library"]
+        free = await kino_engine.free_bytes(core.db, gid)
+    except (kino.KinoError, httpx.HTTPError, KeyError):
+        used, free = 0, 0
+    pct = min(100, int(100 * used / (kino.LIMIT_GB * 2**30)))
+    head = (f'<h1>💾 Звільнити місце</h1><p class="muted">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ'
+            f'{f" · вільно ще {kino.gb(max(free, 0))}" if used else ""}. Роздаємо завжди — бот сам нічого не видаляє, '
+            f'тож коли нове не влазить, вибираєте ви.</p><span class="bar"><i class="w{pct}"></i></span>')
+    if short:
+        head += (f'<div class="k-note">Для нового не вистачає ~{kino.gb(short)}. Звільни місце нижче й додай ще раз'
+                 f'{f" — <a href={chr(34)}{esc(back)}{chr(34)}>повернутись до вибору</a>" if back else ""}.</div>')
+    rows = []
+    for it in kino_engine.space_candidates(core.db, gid):
+        size = it["size"] or 0
+        seen = (f'востаннє дивились {W.when(it["last_watch"])}' if it["last_watch"] else "ще ніхто не дивився")
+        if it["kind"] == "series":         # кілька записів одного серіалу (докачані сезони) — різнимо сезонами
+            ss = sorted({kino.episode_of(f.get("src", ""))[0] or 1 for f in meta_of(it).get("files") or []})
+            if ss:
+                seen = (f"сезон {ss[0]}" if len(ss) == 1 else f"сезони {', '.join(map(str, ss))}") + " · " + seen
+        acts = []
+        if it["seeding"]:
+            acts.append(f'<form method="post" action="/kino/space/{it["id"]}/unseed">'
+                        f'<input type="hidden" name="csrf" value="{esc(tok)}"><button type="submit" class="k-btn" '
+                        f'title="Оригінал зітреться, дивитись можна й далі">🌱 Зупинити роздачу (−~{kino.gb(size)})</button></form>')
+        if it["kind"] == "series":
+            acts.append(f'<a class="k-btn" href="/kino/{it["id"]}" title="Видалити окремі сезони">📺 Сезони</a>')
+        acts.append(del_form(it, tok, "/kino/space", "k-x", "🗑️ Видалити"))
+        rows.append(f'<li class="k-item"><div><b><a href="/kino/{it["id"]}">{esc(it["title"])}</a></b>'
+                    f'<span class="muted small">~{kino.gb(size * (2 if it["seeding"] else 1))} · {seen}'
+                    f'{" · 🌱 роздається" if it["seeding"] else ""}</span></div><div class="k-acts">{"".join(acts)}</div></li>')
+    body = (f'<section class="card">{head}</section>{take_flash(request)}<section class="card"><h2>Що можна прибрати</h2>'
+            '<p class="muted small">Зверху — те, що найдовше ніхто не дивився. «Зупинити роздачу» стирає лише оригінал '
+            'для пірів, дивитись можна й далі.</p>'
+            f'<ul class="k-items">{"".join(rows) or "<li class=muted>Поки нічого готового.</li>"}</ul></section>')
+    return kpage("Звільнити місце", body, user)
+
+
+@app.post("/kino/space/{iid:int}/unseed")
+async def kino_space_unseed(request: Request, iid: int):
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    form = await post_form(request)
+    it = item(iid)
+    if form is not None and it and it["guild_id"] == W.guild_id() and it["seeding"]:
+        if it["hash"] and not kino_engine.torrent_shared(core.db, it["hash"], iid):
+            try:
+                await kino_engine.qbit().delete(it["hash"], files=True)
+            except (kino.KinoError, httpx.HTTPError) as e:
+                flash(request, f"❌ {e}")
+                return RedirectResponse("/kino/space", status_code=303)
+        core.db.x("UPDATE kino_items SET seeding=0 WHERE id=?", (iid,))
+        flash(request, f"🌱 Роздачу «{it['title']}» зупинено — дивитись можна й далі.")
+        core.log.info("kino: %s stopped seeding item %s via site", user["id"], iid)
+    return RedirectResponse("/kino/space", status_code=303)
 
 
 def del_form(it, tok: str, back: str, cls: str, label: str) -> str:
