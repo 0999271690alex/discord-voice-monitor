@@ -299,6 +299,7 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
     size = info["size"]
     p = kino.parse_release(release)
     pack = p["series"]                       # серіал: ліміт рахуємо по вибраних серіях, не по всій роздачі
+    reuse_path = None
     dups = db.q("SELECT * FROM kino_items WHERE hash=? AND state NOT IN ('removed','error')",
                 (info["hash"],)) if info["hash"] else []
     if any(d["kind"] == "series" for d in dups):
@@ -315,15 +316,22 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
             raise kino.KinoError("ця роздача вже качається — дочекайся, тоді зможеш докачати інші серії")
         if not pack:
             raise kino.KinoError("цей фільм уже є в кінозалі")
-        # серіал: докачуємо інші серії новим записом; старий торент (що ще роздається) знімаємо,
-        # бо qBittorrent не прийме ту саму роздачу двічі. Готові серії лишаються.
+        # серіал: докачуємо інші серії новим записом. qBittorrent не прийме ту саму роздачу двічі, тому старий
+        # торент знімаємо, АЛЕ БЕЗ ФАЙЛІВ: новий кладемо в ту саму теку — він перевірить уже скачані серії
+        # і роздаватиме їх далі разом з новими (раніше оригінали стирались і роздача зникала).
+        try:
+            by_hash = {t.get("hash"): t for t in await qbit().all()}
+        except (kino.KinoError, httpx.HTTPError):
+            by_hash = {}
         for d in dups:
             if d["seeding"]:
+                old = by_hash.get(d["hash"])
+                if old and old.get("save_path") and not reuse_path:
+                    reuse_path = old["save_path"].rstrip("/")
                 try:
-                    await qbit().delete(d["hash"], files=True)
+                    await qbit().delete(d["hash"], files=False)
                 except (kino.KinoError, httpx.HTTPError):
                     pass
-                db.x("UPDATE kino_items SET seeding=0 WHERE id=?", (d["id"],))
                 await asyncio.sleep(2)
     await make_room(db, gid, 0 if pack else size)
     if pack:
@@ -341,7 +349,7 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
                 release, size, uid, now(), "meta", info["hash"] or None, src.get("src"),
                 json.dumps(src["voices"], ensure_ascii=False) if src.get("voices") else None, src.get("grp")))
     try:
-        await qbit().add(torrent=src.get("torrent"), url=src.get("magnet"), tag=f"k{iid}", paused=True)
+        await qbit().add(torrent=src.get("torrent"), url=src.get("magnet"), tag=f"k{iid}", paused=True, savepath=reuse_path)
     except (kino.KinoError, httpx.HTTPError) as e:
         _err(db, iid, str(e))
         raise
@@ -412,8 +420,21 @@ async def start(db, iid: int, chosen: list[int], announce: bool = True, auto: bo
     for i, f in enumerate(files):
         if f["name"].lower().endswith(kino.SUB_EXT) and any(f["name"].startswith(d) for d in dirs):
             keep.add(f.get("index", i))
+    new_keep = set(keep)
+    t = await qbit().by_tag(f"k{iid}")
+    if t and os.path.basename((t.get("save_path") or "").rstrip("/")) != f"k{iid}":
+        # тека попереднього запису: серії, що вже лежать там, теж лишаємо — щоб роздавались
+        # лише записи, що роздавались (їхні оригінали справді лежать у цій теці) — інакше qBittorrent
+        # почав би перекачувати давно стерті серії
+        have: set[str] = set()
+        for r in db.q("SELECT files FROM kino_items WHERE hash=? AND id!=? AND seeding=1", (it["hash"], iid)):
+            try:
+                have |= {f["name"] for f in json.loads(r["files"] or "[]")}
+            except (ValueError, KeyError, TypeError):
+                continue
+        keep |= {f.get("index", i) for i, f in enumerate(files) if f["name"] in have}
     skip = [f.get("index", i) for i, f in enumerate(files) if f.get("index", i) not in keep]
-    size = sum(f["size"] for i, f in enumerate(files) if f.get("index", i) in keep)
+    size = sum(f["size"] for i, f in enumerate(files) if f.get("index", i) in new_keep)
     lim = _max_gb(it["added_by"])
     if size > lim * 2**30:
         raise kino.KinoError(f"вибрано {kino.gb(size)} — максимум {lim:g} ГБ за раз, вибери менше серій")

@@ -214,9 +214,11 @@ class Qbit:
             raise KinoError(f"qBittorrent {path}: {r.status_code} {r.text[:200]}")
         return r
 
-    async def add(self, *, torrent: bytes | None = None, url: str | None = None, tag: str, paused: bool = True) -> None:
+    async def add(self, *, torrent: bytes | None = None, url: str | None = None, tag: str, paused: bool = True,
+                  savepath: str | None = None) -> None:
+        """savepath — тека з уже скачаними файлами цієї ж роздачі (докачування серій): їх qBittorrent перевірить і роздаватиме."""
         data = {"tags": tag, "paused": "true" if paused else "false", "stopped": "true" if paused else "false",
-                "savepath": "/srv/kino/downloads/" + tag, "sequentialDownload": "false",
+                "savepath": savepath or "/srv/kino/downloads/" + tag, "sequentialDownload": "false",
                 "contentLayout": "Original"}
         files = None
         if torrent:

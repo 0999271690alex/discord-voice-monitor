@@ -6218,8 +6218,7 @@ async def kino_loop():
                         kino_set(it["id"], state="error", error=f"qBittorrent: {t['state']}")
                     elif t["progress"] >= 1 or t["state"] in ("uploading", "stalledUP", "queuedUP", "pausedUP",
                                                                  "stoppedUP", "forcedUP"):
-                        files = [f"k{it['id']}/{f['name']}" for f in json.loads(it["files"] or "[]")]
-                        await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": files})
+                        await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t)})
                         kino_set(it["id"], state="processing", pct=0, seeding=1)
                     else:
                         # картку в Discord оновлюємо, коли з минулого показу набіг 1% або минула хвилина
@@ -6249,11 +6248,10 @@ async def kino_loop():
                                 log.warning("kino ready msg %s: %s", it["id"], e)
                     elif st.get("state") == "error":
                         kino_set(it["id"], state="error", error=st.get("error"))
-                        if it["hash"]:
+                        if it["hash"] and not kino_engine.torrent_shared(db, it["hash"], it["id"]):
                             await qbit().delete(it["hash"], files=True)
                     elif st.get("state") == "unknown":            # воркер перезапускався — повторити
-                        files = [f"k{it['id']}/{f['name']}" for f in json.loads(it["files"] or "[]")]
-                        await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": files})
+                        await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t)})
                         continue
                     else:
                         new = (st.get("pct") or 0) / 100
@@ -6265,7 +6263,7 @@ async def kino_loop():
                     # коли треба місце
                     done = it["state"] != "ready" or not t
                     if done:
-                        if t:
+                        if t and not kino_engine.torrent_shared(db, t["hash"], it["id"]):
                             await qbit().delete(t["hash"], files=True)
                         kino_set(it["id"], seeding=0)
                     elif bot.is_ready() and it["id"] not in KINO_FRESH:   # раз після старту (кеш каналів уже є): картка могла застрягнути на «качається»
@@ -6276,6 +6274,12 @@ async def kino_loop():
                 log.warning("kino item %s: %s", it["id"], e)
                 continue
             await kino_refresh_msg(it["id"])
+
+
+def kino_files(it, t) -> list[str]:
+    """Шляхи файлів для воркера: тека торента (докачані серії лежать у теці попереднього запису)."""
+    folder = os.path.basename(((t or {}).get("save_path") or "").rstrip("/")) or f"k{it['id']}"
+    return [f"{folder}/{f['name']}" for f in json.loads(it["files"] or "[]")]
 
 
 def main() -> None:
