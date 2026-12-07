@@ -164,3 +164,8 @@ section.card + .k-del { display: block; margin-top: 14px; }
 .k-epcard { margin-top: 16px; }
 .k-epcard .k-eps { max-height: none; overflow: visible; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
 .k-epcard .k-eps a { text-align: center; padding: 10px 8px; }
+/* історія переглядів */
+.k-hist { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.k-hist li { display: grid; gap: 4px; padding-bottom: 12px; border-bottom: 1px solid var(--k-line); }
+.k-hist li:last-child { border-bottom: 0; padding-bottom: 0; }
+.k-hist a { color: inherit; }

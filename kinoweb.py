@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import hashlib
 import hmac
 import ipaddress
@@ -210,6 +211,7 @@ async def kino_catalog(request: Request):
     parts = [take_flash(request), W.head("🎬 Кінозал", "Фільми й серіали кіноклубу. Додати — кнопкою праворуч або посиланням у каналі кінозалу.",
                     '<div class="k-headr"><input id="kq" class="k-search" type="search" placeholder="Пошук у кінозалі…" '
                     'aria-label="Пошук у кінозалі"><a class="btn" href="/kino/manage">➕ Додати / керувати</a>'
+                    '<a class="k-btn" href="/kino/history">📜 Історія</a>'
                     '<a class="k-btn k-appl" href="/kino/app">📺 Програма</a></div>')]
     if not via_tailnet(request):
         parts.append(tailnet_note())
@@ -296,6 +298,93 @@ def kpage(title: str, body: str, user: dict | None, status: int = 200, player: b
 
 
 # ─── Сторінка фільму з плеєром ──────────────────────────────────────────────
+
+def fmt_hours(sec: float) -> str:
+    m = int(sec // 60)
+    h, m = divmod(m, 60)
+    return f"{h} год {m:02d} хв" if h else f"{m} хв"
+
+
+@app.get("/kino/history", response_class=HTMLResponse)
+async def kino_history(request: Request):
+    """Що й скільки переглянули: години на кожного і хронологія по днях."""
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    rows = core.db.q("SELECT w.uid, w.item_id, w.n, w.pos, w.dur, w.ts, k.title, k.year, k.kind, k.meta, k.state "
+                     "FROM kino_watch w JOIN kino_items k ON k.id=w.item_id WHERE k.guild_id=? ORDER BY w.ts DESC",
+                     (W.guild_id(),))
+    parts = [W.head("📜 Історія переглядів", "Що дивились і скільки часу. Рахується реально переглянутий час кожної "
+                    "серії (повторний перегляд тієї самої серії не додається).",
+                    '<a class="k-btn" href="/kino">← до кінозалу</a>')]
+    if not rows:
+        parts.append(W.empty("Ще нічого не дивились — саме час почати.", "🍿"))
+        return kpage("Історія переглядів", "".join(parts), user)
+
+    def secs(r) -> float:
+        return max(0.0, min(r["pos"] or 0, r["dur"] or 0))
+
+    def done(r) -> bool:
+        return bool(r["dur"]) and r["pos"] >= r["dur"] * 0.93
+
+    total = sum(secs(r) for r in rows)
+    eps_done = {(r["item_id"], r["n"]) for r in rows if done(r)}
+    titles = {r["title"] for r in rows}
+    people: dict = {}
+    for r in rows:
+        p = people.setdefault(r["uid"], {"secs": 0.0, "done": 0, "last": 0})
+        p["secs"] += secs(r)
+        p["done"] += done(r)
+        p["last"] = max(p["last"], r["ts"])
+    parts.append('<section class="grid kpis" aria-label="Підсумок">'
+                 + W.kpi("Переглянуто разом", fmt_hours(total), "сума по всіх учасниках")
+                 + W.kpi("Досмотрено", f"{len(eps_done)}", "серій і фільмів")
+                 + W.kpi("Назв", f"{len(titles)}", "фільмів і серіалів")
+                 + W.kpi("Глядачів", f"{len(people)}", "")
+                 + "</section>")
+
+    peak = max(p["secs"] for p in people.values()) or 1
+    trs = []
+    for i, (uid, p) in enumerate(sorted(people.items(), key=lambda kv: -kv[1]["secs"])):
+        trs.append(f'<tr><td>{W.medal(i)}</td><td>{W.who(uid, link=False)}</td>'
+                   f'<td{W.NUM}>{fmt_hours(p["secs"])}</td><td>{W.bar(p["secs"], peak)}</td>'
+                   f'<td{W.NUM}>{p["done"]}</td><td class="muted small">{W.when(p["last"])}</td></tr>')
+    parts.append('<section class="card"><h2>Хто скільки дивився</h2>'
+                 + W.table("Хто скільки дивився", ["", "Хто", "#Годин", "", "#Досмотрено", "Востаннє"], trs)
+                 + "</section>")
+
+    # хронологія: день → що дивились (фільм/серія) → хто
+    days: dict = {}
+    for r in rows:
+        day = W.when(r["ts"], "%Y-%m-%d")
+        g = days.setdefault(day, {}).setdefault((r["item_id"], r["n"]), {"r": r, "who": []})
+        g["who"].append(r)
+    blocks = []
+    for day in sorted(days, reverse=True)[:60]:
+        items = []
+        for (iid, n), g in sorted(days[day].items(), key=lambda kv: -max(x["ts"] for x in kv[1]["who"])):
+            r = g["r"]
+            name = esc(r["title"]) + (f" ({r['year']})" if r["year"] else "")
+            if r["kind"] == "series":
+                f = next((x for x in meta_of(r).get("files", []) if x["n"] == n), {"src": ""})
+                name += f' · <b>{esc(ep_label(f, n))}</b>'
+            link = f'<a href="/kino/{iid}?n={n}">{name}</a>' if r["state"] == "ready" else f'<span>{name}</span>'
+            who = ", ".join(f'{esc(W.dirs.name(x["uid"]))} <span class="muted small">{fmt_hours(secs(x))}'
+                            f'{" ✓" if done(x) else ""}</span>' for x in sorted(g["who"], key=lambda x: -secs(x)))
+            together = ' <span class="k-q">👥 разом</span>' if len(g["who"]) > 1 else ""
+            items.append(f'<li><div>{link}{together}</div><div class="small">{who}</div></li>')
+        d = dt.datetime.strptime(day, "%Y-%m-%d")
+        label = f'{d.day} {MONTHS[d.month - 1]}'
+        day_secs = sum(secs(x) for g in days[day].values() for x in g["who"])
+        blocks.append(f'<section class="card"><h2>{label} <span class="muted small">· {fmt_hours(day_secs)}</span></h2>'
+                      f'<ul class="k-hist">{"".join(items)}</ul></section>')
+    parts.append("".join(blocks))
+    return kpage("Історія переглядів", "".join(parts), user)
+
+
+MONTHS = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня",
+          "листопада", "грудня"]
+
 
 @app.get("/kino/{iid:int}", response_class=HTMLResponse)
 async def kino_film(request: Request, iid: int, n: int | None = None):
