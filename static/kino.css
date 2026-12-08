@@ -156,6 +156,9 @@ section.card + .k-del { display: block; margin-top: 14px; }
 .k-headr .k-appl { margin-left: 6px; }
 .k-steps { padding-left: 22px; display: grid; gap: 10px; }
 .k-steps .k-url { width: 100%; max-width: 520px; margin-top: 6px; }
+/* адреса APK текстом: переноситься, видно повністю; один дотик виділяє всю */
+code.k-url { display: block; box-sizing: border-box; font-size: 14px; line-height: 1.45; white-space: normal;
+  overflow-wrap: anywhere; word-break: break-all; -webkit-user-select: all; user-select: all; }
 .k-nick { display: flex; gap: 8px; max-width: 460px; margin: 14px auto; }
 .k-nick input { flex: 1; min-width: 0; font-size: 17px; padding: 12px 14px; border-radius: 12px; }
 .k-nick button { padding: 0 20px; }

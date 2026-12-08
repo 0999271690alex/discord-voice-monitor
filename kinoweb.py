@@ -1893,7 +1893,7 @@ async def kino_app_page(request: Request):
             else:
                 body += (f'<p>Цю версію треба поставити вручну (далі оновлення буде однією кнопкою):</p>'
                          f'<ol class="k-steps"><li>Відкрий <b>Downloader</b> (на телефоні — браузер).</li>'
-                         f'<li>Введи адресу: <input class="k-url" readonly value="{esc(url)}" aria-label="Адреса APK"></li>'
+                         f'<li>Введи адресу: <code class="k-url">{esc(url)}</code></li>'
                          f'<li>«Встановити» → «Оновити». Прогрес і вхід збережуться.</li></ol>')
             body += '</section>'
         body += (f'<section class="card"><details><summary>📜 Історія всіх версій</summary>'
@@ -1910,7 +1910,7 @@ async def kino_app_page(request: Request):
 <ol class="k-steps">
 <li>Постав і запусти <b>Tailscale</b> з Google Play на телевізорі, увійди у свій акаунт (той самий, куди тобі розшарили кінозал).</li>
 <li>Постав з Google Play програму <b>Downloader</b> (від AFTVnews).</li>
-<li>У Downloader введи адресу: <input class="k-url" readonly value="{esc(url)}" aria-label="Адреса APK"></li>
+<li>У Downloader введи адресу: <code class="k-url">{esc(url)}</code></li>
 <li>Дозволь Downloader встановлювати програми (телевізор сам спитає) → «Встановити».</li>
 <li>Відкрий «Кінозал» → вибери себе → підтверди вхід у ЛС від mon на телефоні.</li>
 </ol>
@@ -2445,7 +2445,7 @@ async def kino_manage(request: Request, q: str = ""):
             res_html = '<p class="muted">На Толоці нічого підходящого. Спробуй англійську назву.</p>'
     parts.append(f"""<section class="card"><h2>🔎 Знайти або додати</h2>
 <form method="get" action="/kino/manage" class="k-form k-find"><input class="k-in" name="q" value="{esc(q)}" required
- placeholder="Назва фільму чи серіалу — або посилання на роздачу" aria-label="Назва або посилання">
+ placeholder="Назва або посилання" aria-label="Назва фільму чи серіалу або посилання на роздачу">
 <button type="submit">Шукати</button></form>
 <div class="k-help muted small">
 <p><b>Назва</b> (українською чи англійською) — шукаю на <a href="https://toloka.to/" target="_blank" rel="noopener noreferrer">Толоці</a>,

@@ -1089,7 +1089,7 @@ async def history(request: Request, user: dict):
         p["last"] = max(p["last"], r["ts"])
     kv = (f'<div class="kn-kv kn-rkv"><span><small>Переглянуто{"" if who_f == "me" else " разом"}</small>{K.fmt_hours(total)}</span>'
           f'<span><small>Досмотрено</small>{plural(len(eps_done), "серія чи фільм", "серії чи фільми", "серій і фільмів")}</span>'
-          f'<span><small>Назв</small>{len(titles)}</span>'
+          f'<span><small>Різних назв</small>{len(titles)}</span>'
           + (f'<span><small>Глядачів</small>{len(people)}</span>' if who_f == "all" else "") + '</div>')
     parts = [head, f'<div class="kn-sh">{pills}</div>', kv]
     if who_f == "all":
@@ -1128,7 +1128,7 @@ async def history(request: Request, user: dict):
             elif ready:
                 act = f'<a class="kn-btn kn-ghost kn-hgo" href="/kino/{iid}?n={n}">Ще раз</a>'
             else:
-                act = '<span class="kn-hint">уже прибрали</span>'
+                act = '<p class="kn-hint kn-hgone">Уже прибрали з кінозалу</p>'
             who = ", ".join(f'{esc(W.dirs.name(x["uid"]))} · {K.fmt_hours(secs(x))}{" ✓" if done(x) else ""}'
                             for x in sorted(g["who"], key=lambda x: -secs(x)))
             together = '<span class="kn-pill">👥 разом</span>' if len(g["who"]) > 1 else ""

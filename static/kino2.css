@@ -72,7 +72,9 @@ main.knm { max-width: none; padding: 0; }
 .kn-sp { flex: 1; }
 .kn-hq { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line-2); height: 42px; width: 300px;
   max-width: 100%; color: var(--text-3); }
-.kn-hq input { background: none; border: 0; color: var(--text); font: inherit; font-size: 15px; flex: 1; outline: none; }
+.kn-hq input { background: none; border: 0; color: var(--text); font: inherit; font-size: 15px; flex: 1; outline: none;
+  min-width: 0; min-height: 44px; padding: 0; align-self: stretch; }
+.kn-hq { min-height: 44px; height: auto; }
 .kn-lead { color: var(--text-2); max-width: 760px; line-height: 1.55; margin: 18px 0 0; }
 
 /* ── кнопки й пігулки ── */
@@ -84,6 +86,9 @@ body.kn-light .kn-ghost { background: rgba(0, 0, 0, .08); }
 .kn-pills { display: flex; gap: 8px; flex-wrap: wrap; }
 .kn-pills a { padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--text-2); text-decoration: none; font-size: 14px; }
 .kn-pills a.on { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 700; }
+@media (pointer: coarse) {   /* пальцем: фільтри щонайменше 44 px заввишки */
+  .kn-pills a { display: inline-flex; align-items: center; min-height: 44px; box-sizing: border-box; padding: 0 16px; }
+}
 
 /* «?» — підказка при наведенні або фокусі (на ТВ — фокус пультом) */
 .kn-q { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
@@ -169,6 +174,15 @@ body.kn-light .kn-ghost { background: rgba(0, 0, 0, .08); }
 .kn-rb { font-size: 13px; font-weight: 700; padding: 5px 12px; border-radius: 999px; background: var(--kn-on); color: var(--kn-onfg); white-space: nowrap; }
 .kn-rbs { background: #c6ef5f; color: #10130a; }
 .kn-go { font-size: 14px; font-weight: 700; white-space: nowrap; opacity: .85; }
+.kn-rt b { overflow-wrap: anywhere; }
+/* вузький екран: назва на всю ширину, «у кінозалі» / «сторінка й трейлер ›» — рядком під нею, без накладання */
+@media (max-width: 560px) {
+  .kn-r { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 14px; row-gap: 6px; align-items: start; }
+  .kn-rp { grid-row: 1 / span 3; }
+  .kn-rt, .kn-rb, .kn-go { grid-column: 2; justify-self: start; }
+  .kn-rb { padding: 3px 10px; font-size: 12px; }
+  .kn-go { font-size: 13px; }
+}
 
 /* ── сторінка з TMDB ── */
 .kn-hero { position: relative; margin: 0 -48px; min-height: 540px; overflow: hidden; background: #1c1e22; color: #fff; display: flex; align-items: flex-end; }
@@ -284,6 +298,9 @@ html.app .kn-seedst .k-seed1 { display: none; }
   padding: 0 0 12px; cursor: pointer; white-space: nowrap; }
 .kn-tab[aria-selected=true] { color: var(--text); border-bottom-color: var(--text); font-weight: 700; }
 .kn-tab:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+/* смуга вкладок, що прокручується: згасання справа, поки є що гортати (клас ставить kino2.js) */
+.kn-tabs.kn-more-r { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); }
 .kn-panes { padding-top: 22px; }
 .kn-pane > .card, .kn-pane > section { max-width: 980px; }
 .kn-pane + .kn-pane { margin-top: 22px; }
@@ -299,6 +316,10 @@ html.app .kn-seedst .k-seed1 { display: none; }
   .kn-main, .kn-stage, .kn-pl, .k-player { min-width: 0; max-width: none; }
   .kn-pl .k-player { width: 100%; }
   .kn-i { flex: 1 1 0; min-width: 0; max-width: 52px; }
+}
+@media (max-width: 420px) {
+  .kn-tabs { gap: 14px; }
+  .kn-tab { font-size: 15px; }
 }
 
 .kn-pseed { color: #e2ff9a; }
@@ -381,10 +402,12 @@ th.kn-num { text-align: right; }
 .kn-hw { font-size: 13px; color: var(--text-3); }
 .kn-hb .bar { max-width: 260px; margin-top: 4px; }
 .kn-hgo { height: 40px; padding: 0 16px; font-size: 14px; }
+.kn-hgone { margin: 0; font-size: 13px; text-align: right; max-width: 220px; }
 @media (max-width: 640px) {
   .kn-hi { grid-template-columns: 44px 1fr; }
   .kn-hpo { width: 44px; }
   .kn-hgo { grid-column: 2; justify-self: start; }
+  .kn-hgone { grid-column: 2; text-align: left; max-width: none; }
 }
 .kn-hb .bar i, .kn-tbl .bar i { background: #c6ef5f; }
 

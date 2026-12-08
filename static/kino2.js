@@ -153,6 +153,29 @@
       });
     });
     pick(tabs[0].dataset.tab);
+    // смуга вкладок на телефоні гортається: згасання справа, поки є що гортати; вибрана — у полі зору
+    var strip = document.querySelector('.kn-tabs');
+    if (strip) {
+      var fade = function () {
+        var more = strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 1;
+        strip.classList.toggle('kn-more-r', more);
+      };
+      var reveal = function () {
+        var on = strip.querySelector('.kn-tab[aria-selected=true]');
+        if (!on) return;
+        var l = on.offsetLeft - strip.offsetLeft, r = l + on.offsetWidth;
+        if (l < strip.scrollLeft) strip.scrollLeft = Math.max(0, l - 16);
+        else if (r > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = r - strip.clientWidth + 48;
+        fade();
+      };
+      strip.addEventListener('scroll', fade);
+      window.addEventListener('resize', fade);
+      window.addEventListener('load', fade);           // шрифти довантажились — ширини змінились
+      strip.addEventListener('click', function () { setTimeout(reveal, 0); });
+      strip.addEventListener('keyup', reveal);
+      reveal();
+      fade();
+    }
   }
   var dots = document.querySelectorAll('details.kn-dots');
   if (dots.length) document.addEventListener('click', function (e) {
