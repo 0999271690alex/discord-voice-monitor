@@ -796,7 +796,10 @@ async def kino_seed_page(request: Request, h: str):
                   '<input type="range" id="kswbar" min="0" max="1000" value="0" aria-label="Перемотка" class="k-swbar">'
                   '<span class="k-swt" id="kswdur">0:00</span>'
                   + ('<label class="k-sel">📺 <select id="kswep" aria-label="Серія"></select></label>' if len(eps) > 1 else "")
-                  + '<label class="k-sel">🔊 <select id="kswaud" aria-label="Озвучка"></select></label>'
+                  + '<label class="k-sel">🎙 <select id="kswaud" aria-label="Озвучка"></select></label>'
+                  '<span class="k-swvol"><button type="button" class="k-btn" id="kswmute" aria-label="Вимкнути звук" '
+                  'aria-pressed="false">🔊</button><input type="range" id="kswvol" min="0" max="100" value="100" '
+                  'aria-label="Гучність" class="k-swvolr"></span>'
                   '<button type="button" class="k-btn" id="kswfull" aria-label="На весь екран">⛶</button></div>'
                   '<p class="small" id="kswpeers"></p><p class="muted small" id="kswq"></p>'
                   '<p class="muted small k-beta">⚠️ <b>Бета.</b> Перегляд роздачі в браузері новий і може працювати '

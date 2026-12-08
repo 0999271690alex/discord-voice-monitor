@@ -881,10 +881,37 @@
   bPlay.addEventListener('click', function () { if (v.paused) v.play(); else v.pause(); });
   bar.addEventListener('input', function () { dragging = true; tEl.textContent = fmt(bar.value / 1000 * info.dur); });
   bar.addEventListener('change', function () { dragging = false; seekTo(bar.value / 1000 * info.dur); });
-  full.addEventListener('click', function () {
-    var el = box.querySelector('.k-swbox');
-    if (document.fullscreenElement) document.exitFullscreen(); else if (el.requestFullscreen) el.requestFullscreen();
+  full.addEventListener('click', function () {        // на весь екран — разом з кнопками (пауза, гучність, серії)
+    if (document.fullscreenElement) document.exitFullscreen(); else if (box.requestFullscreen) box.requestFullscreen();
   });
+  // гучність: свої кнопки плеєра роздачі (у <video> тут нема стандартних). Запам'ятовується між сторінками.
+  var mute = document.getElementById('kswmute'), vol = document.getElementById('kswvol');
+  function volShow() {
+    var off = v.muted || v.volume === 0;
+    mute.textContent = off ? '🔇' : v.volume < 0.5 ? '🔉' : '🔊';
+    mute.setAttribute('aria-pressed', off ? 'true' : 'false');
+    mute.setAttribute('aria-label', off ? 'Увімкнути звук' : 'Вимкнути звук');
+    vol.value = String(Math.round((v.muted ? 0 : v.volume) * 100));
+  }
+  function volSet(x) {
+    x = Math.max(0, Math.min(1, x));
+    v.volume = x; v.muted = x === 0;
+    try { localStorage.setItem('kino-vol', String(x)); } catch (e) {}
+    volShow();
+  }
+  if (mute && vol) {
+    var saved = parseFloat(localStorage.getItem('kino-vol') || '1');
+    v.volume = 0.5;
+    if (v.volume !== 0.5) vol.hidden = true;           // iPhone: гучність лише кнопками телефона — лишаємо 🔇
+    v.volume = isFinite(saved) ? saved : 1;
+    volShow();
+    vol.addEventListener('input', function () { volSet(vol.value / 100); });
+    mute.addEventListener('click', function () {
+      if (v.muted || v.volume === 0) { v.muted = false; if (v.volume === 0) v.volume = 0.5; } else v.muted = true;
+      volShow();
+    });
+    v.addEventListener('volumechange', volShow);
+  }
   v.addEventListener('click', function () { if (info) { if (v.paused) v.play(); else v.pause(); } });
   document.addEventListener('keydown', function (e) {
     if (!info || /INPUT|SELECT|TEXTAREA/.test((e.target || {}).tagName || '')) return;
@@ -892,6 +919,9 @@
     else if (e.key === 'ArrowRight') { e.preventDefault(); seekTo(pos() + 10); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); seekTo(Math.max(0, pos() - 10)); }
     else if (e.key === 'f') full.click();
+    else if (e.key === 'm' && mute) mute.click();
+    else if (e.key === 'ArrowUp' && vol) { e.preventDefault(); volSet((v.muted ? 0 : v.volume) + 0.1); }
+    else if (e.key === 'ArrowDown' && vol) { e.preventDefault(); volSet((v.muted ? 0 : v.volume) - 0.1); }
   });
   aud.addEventListener('change', function () { aIdx = +aud.value; load(pos(), st ? st.playing : !v.paused); });
   if (epSel) {
