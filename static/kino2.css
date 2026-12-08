@@ -442,3 +442,89 @@ body.kn-body.kn-light .kn-main .card .card { background: rgba(0, 0, 0, .03); }
 }
 /* у програмі на телефоні є своя «← Назад» угорі — друга не потрібна */
 html.app .kn-back { display: none; }
+
+/* ── вкладки сторінки фільму: спокійні секції замість старих карток у рамках (новий вигляд) ── */
+.kn-tab { border-radius: 0; }
+.kn-panes .card { background: none; border: 0; border-radius: 0; padding: 0; box-shadow: none; margin: 0 0 44px; max-width: 980px; }
+.kn-panes .card > h2 { font-family: inherit; font-size: 20px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2;
+  margin: 0 0 14px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.kn-panes .muted.small { color: var(--text-3); font-size: 13px; }
+/* «Наступна серія» — рядок зі стрілкою */
+.kn-panes .k-nextcard { flex-direction: row; align-items: center; gap: 4px 12px; flex-wrap: wrap; padding: 14px 18px; margin: 0 0 28px;
+  border: 1px solid var(--line); border-radius: 14px; }
+.kn-panes .k-nextcard::after { content: "›"; margin-left: auto; font-size: 24px; line-height: 1; color: var(--text-3); }
+.kn-panes .k-nextcard:hover, .kn-panes .k-nextcard:focus-visible { background: var(--kn-hover); outline: 0; border-color: var(--text-3); }
+.kn-panes .k-nc-t { font-size: 13px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
+.kn-panes .k-nc-s { font-size: 16px; font-weight: 700; opacity: 1; }
+/* поточна серія */
+.kn-panes .k-ep { gap: 20px; align-items: center; }
+.kn-panes .k-ep h2 { font-size: 20px; margin: 0 0 6px; }
+.kn-panes .k-still { border-radius: 12px; width: 300px; }
+.kn-panes .k-spoil summary { color: var(--text-2); font-size: 14px; }
+/* список серій: кадри без рамок, поточна — обведений кадр */
+.kn-panes .k-season { border: 0; padding: 0; }
+.kn-panes .k-season > summary { padding: 4px 0 14px; }
+.kn-panes .k-eps2 { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 18px 14px; }
+.kn-panes .k-eps2 a { padding: 0; border: 0; background: none; border-radius: 0; gap: 2px; }
+.kn-panes .k-eps2 img, .kn-panes .k-nostill { border-radius: 10px; margin-bottom: 6px; transition: opacity .15s; }
+.kn-panes .k-eps2 a:hover img { opacity: .8; }
+.kn-panes .k-eps2 a[aria-current] { background: none; border: 0; }
+.kn-panes .k-eps2 a[aria-current] img { outline: 2px solid var(--accent); outline-offset: 2px; }
+.kn-panes .k-eps2 a[aria-current] b { color: var(--accent); }
+.kn-panes .k-eps2 b { font-size: 14px; font-weight: 700; }
+.kn-panes .k-eps2 span:not(.k-nostill) { font-size: 13px; color: var(--text-3); opacity: 1; }
+.kn-panes .k-sdel { margin-top: 18px; }
+/* якість: рядки «підпис — значення» з тонкими лініями */
+.kn-panes .k-qstar { font-size: 13px; font-weight: 700; color: var(--accent); background: var(--accent-soft, rgba(200, 241, 105, .12));
+  padding: 4px 10px; border-radius: 999px; }
+.kn-panes .k-qhelp { margin-left: auto; font-size: 13px; font-weight: 500; color: var(--text-3); }
+.kn-panes .k-qual dl { grid-template-columns: 210px 1fr; gap: 0; margin: 0 0 14px; border-top: 1px solid var(--line); }
+.kn-panes .k-qual dt, .kn-panes .k-qual dd { margin: 0; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.kn-panes .k-qual dt { color: var(--text-3); font-size: 14px; white-space: normal; }
+.kn-panes .k-qual dd { font-size: 15px; }
+.kn-panes .k-ql li { margin: 0 0 6px; }
+.kn-panes .k-ql li:last-child { margin: 0; }
+/* наша оцінка: 10 рівних кнопок */
+.kn-panes .k-rbtns { gap: 6px; margin: 4px 0 10px; }
+.kn-panes .k-rbtns button { min-height: 44px; border-radius: 12px; border: 1px solid var(--line); background: none; color: var(--text);
+  font: inherit; font-size: 15px; font-weight: 700; cursor: pointer; }
+.kn-panes .k-rbtns button:hover, .kn-panes .k-rbtns button:focus-visible { border-color: var(--text-3); background: var(--kn-hover); }
+.kn-panes .k-rbtns button.on { background: var(--kn-hover); border-color: var(--accent); color: var(--accent); }
+.kn-panes .k-rbtns button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink, #111); }
+/* трейлер: кадр з фільму + кругла кнопка */
+.kn-panes .k-tr { position: relative; overflow: hidden; max-width: 640px; border-radius: 14px;
+  background: linear-gradient(135deg, #22252b, #0d0e11); }
+.kn-panes .k-tr .kn-trimg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: brightness(.55); transition: filter .2s, transform .4s; }
+.kn-panes .k-tr span { position: relative; display: inline-flex; align-items: center; gap: 10px; padding: 12px 22px; border-radius: 999px;
+  background: rgba(255, 255, 255, .14); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); font-size: 16px; font-weight: 700; }
+.kn-panes .k-tr:hover .kn-trimg, .kn-panes .k-tr:focus-visible .kn-trimg { filter: brightness(.7); transform: scale(1.02); }
+.kn-panes .k-tr:hover span { background: rgba(255, 255, 255, .22); }
+.kn-panes .k-trframe { max-width: 640px; border-radius: 14px; }
+/* акторський склад і «схоже»: фото без коробок */
+.kn-panes .k-cast { gap: 16px; }
+.kn-panes .k-cast li { background: none; border: 0; border-radius: 0; flex-basis: 132px; }
+.kn-panes .k-cast img, .kn-panes .k-noface { border-radius: 12px; }
+.kn-panes .k-cast li div { padding: 8px 0 0; gap: 2px; }
+.kn-panes .k-cast b { font-size: 14px; }
+.kn-panes .k-cast span { font-size: 13px; color: var(--text-3); }
+.kn-panes .k-castall { font-size: 14px; }
+.kn-panes .k-sim { gap: 16px 14px; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+.kn-panes .k-sim img { border-radius: 12px; }
+.kn-panes .k-sim a { font-size: 13px; color: var(--text-2); }
+@media (max-width: 640px) {
+  .kn-panes .card { margin-bottom: 36px; }
+  .kn-panes .card > h2 { font-size: 18px; }
+  .kn-panes .k-ep { flex-direction: column; align-items: stretch; gap: 12px; }
+  .kn-panes .k-still { width: 100%; }
+  .kn-panes .k-eps2 { grid-template-columns: 1fr 1fr; gap: 16px 12px; }
+  .kn-panes .k-qual dl { grid-template-columns: 1fr; }
+  .kn-panes .k-qual dt { border-bottom: 0; padding: 12px 0 2px; font-size: 13px; }
+  .kn-panes .k-qual dd { padding: 0 0 12px; }
+  .kn-panes .k-qhelp { margin-left: 0; flex-basis: 100%; }
+  .kn-panes .k-rbtns { grid-template-columns: repeat(5, 1fr); }
+  .kn-panes .k-cast li { flex-basis: 112px; }
+}
+.kn-panes .k-rate > h2 { color: var(--text); font-family: inherit; }
+.kn-panes .k-rate .big, .kn-panes .k-rate .k-rbig { color: var(--accent); }
+.kn-panes .k-rate.card { color: var(--text); font-weight: 400; }
+.kn-panes .kn-lead { margin: 0 0 32px; }

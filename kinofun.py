@@ -79,7 +79,7 @@ def rate_card(it, n: int, uid: int, tmdb: float | None = None) -> str:
                    f' class="{"on" if mine and i <= mine else ""}">{i}</button>' for i in range(1, 11))
     hint = (f'Твоя: <b>{mine}</b> · натисни ще раз, щоб прибрати' if mine else f'Як тобі {what}? Тисни від 1 до 10')
     lst = "".join(f'<li>{W.who(r["uid"], link=False)}<b class="k-rs s{r["score"]}">{r["score"]}</b></li>' for r in rows)
-    return (f'<h2>⭐ Наша оцінка</h2>{big}<div class="k-rbtns" role="group" aria-label="Твоя оцінка від 1 до 10">{btns}</div>'
+    return (f'<h2>Наша оцінка</h2>{big}<div class="k-rbtns" role="group" aria-label="Твоя оцінка від 1 до 10">{btns}</div>'
             f'<p class="muted small">{hint}</p>' + (f'<ul class="k-rlist">{lst}</ul>' if rows else ""))
 
 

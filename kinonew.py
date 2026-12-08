@@ -920,6 +920,19 @@ async def kino_api_trels(request: Request, q: str = "", y: int | None = None):
 
 # ─── Сторінка фільму / серіалу ──────────────────────────────────────────────
 
+_RE_EMOJI_HEAD = re.compile(r'<(h2|dt)>(?:[^\w\s<&"]{1,3}\s+)')
+
+
+def calm(body: str, bd: str | None = None) -> str:
+    """Вкладки сторінки фільму в новому вигляді: без емодзі в заголовках і підписах, трейлер — на кадрі з фільму."""
+    body = _RE_EMOJI_HEAD.sub(lambda m: f"<{m.group(1)}>", body)
+    if bd:
+        body = body.replace('class="k-tr" id="ktrailer"', 'class="k-tr kn-trbd" id="ktrailer"', 1).replace(
+            '<span>▶ Дивитись трейлер</span>', f'<img class="kn-trimg" src="{esc(bd)}" alt="" decoding="async" loading="lazy">'
+            '<span>▶ Дивитись трейлер</span>', 1)
+    return body
+
+
 def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: int, sub: list, player: str, ep_html: str,
               eps: str, qual: str, heat: str, who: str, rate: str, next_card: str, resume: float, color: str, extra: str,
               hold: bool, note: str, next_href: str, every: list) -> str:
@@ -988,8 +1001,8 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
     tab_html = ('<nav class="kn-tabs" role="tablist" aria-label="Розділи сторінки">' + "".join(
         f'<button type="button" role="tab" class="kn-tab" data-tab="{k}" id="kntab-{k}" aria-controls="knpane-{k}">{v}</button>'
         for k, v in tabs) + '</nav>')
-    pane_html = "".join(f'<section class="kn-pane" role="tabpanel" id="knpane-{k}" data-pane="{k}" aria-labelledby="kntab-{k}">'
-                        f'{v}</section>' for k, v in panes)
+    pane_html = calm("".join(f'<section class="kn-pane" role="tabpanel" id="knpane-{k}" data-pane="{k}" aria-labelledby="kntab-{k}">'
+                             f'{v}</section>' for k, v in panes), bd)
     return f'{K.take_flash(request)}{note}{stage}{tab_html}<div class="kn-panes">{pane_html}</div>{report_dialog(name + (" · " + html.unescape(sub[0]) if series and sub else ""))}'
 
 
@@ -1325,5 +1338,6 @@ def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: 
         for k, v in tabs) + '</nav>')
     pane_html = "".join(f'<section class="kn-pane" role="tabpanel" id="knpane-{k}" data-pane="{k}" aria-labelledby="kntab-{k}">'
                         f'{panes[k]}</section>' for k, _ in tabs)
+    pane_html = calm(pane_html)
     return (f'{K.take_flash(request)}{stage}' + (f'<div class="kn-vars">{variants}</div>' if variants else "")
             + f'{tab_html}<div class="kn-panes">{pane_html}</div>{report_dialog(name + " · роздача")}')
