@@ -117,7 +117,7 @@ def main() -> None:
                     follow_redirects=True)
         if r.status_code != 200 or "kn-rail" not in r.text:
             fails.append(f"POST /kino/ui v=new: {r.status_code}, меню зліва {'є' if 'kn-rail' in r.text else 'нема'}")
-        new_pages = ["/kino", "/kino/series", "/kino/seeds", "/kino/seeds?s=soon", "/kino/find", "/kino/find?q=дюна",
+        new_pages = ["/kino", "/kino/catalog", "/kino/catalog?t=series&s=az", "/kino/catalog?t=movie", "/kino/seeds", "/kino/seeds?s=soon", "/kino/find", "/kino/find?q=дюна",
                      "/kino/api/find?q=дюна", "/kino/t/movie/693134", "/kino/history", "/kino/quality", "/kino/manage"]
         if iid:
             new_pages.append(f"/kino/{iid}")
@@ -129,6 +129,13 @@ def main() -> None:
                 fails.append(f"GET {p}: нема меню нового вигляду")
             if "{{" in text or "None</" in text:
                 fails.append(f"GET {p}: невідрендерений шматок")
+        if iid and "knstage" not in get(f"/kino/{iid}"):
+            fails.append(f"/kino/{iid}: нова сторінка фільму не відкрилась (нема банера)")
+        sm = re.search(r'href="(/kino/seed/[0-9a-f]{40})"', get("/kino/seeds"))
+        if sm:
+            st = get(sm.group(1))
+            if "knstage" not in st or "kn-tabs" not in st:
+                fails.append(f"{sm.group(1)}: нова сторінка роздачі без банера чи вкладок")
         m2 = re.search(r'name="csrf" value="([^"]+)"', get("/kino"))
         if m2:
             r = cl.post("/kino/ui", data={"csrf": m2.group(1), "v": "theme", "next": "/kino"}, headers={"origin": HOST},

@@ -88,3 +88,74 @@
       .catch(function () { rels.innerHTML = '<p class="kn-hint">Толока не відповідає — спробуй оновити сторінку.</p>'; });
   }
 })();
+
+/* Сторінка фільму: ▶ відкриває плеєр на місці банера; вкладки; меню «⋯». */
+(function () {
+  'use strict';
+  var stage = document.getElementById('knstage');
+  if (stage) {
+    stage.classList.add('kn-js');
+    var playBtn = document.getElementById('knplay');
+    var back = document.getElementById('knplx');
+    var show = function (play) {
+      stage.classList.add('playing');
+      var v = document.getElementById('kv');
+      if (play && v) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
+      window.scrollTo({ top: 0 });
+    };
+    if (!playBtn) {
+      // ще качається — кнопки нема
+    } else if (window.KinoTV) {                  // ТВ/телефон: ▶ відкриває плеєр програми
+      playBtn.addEventListener('click', function () {
+        var b = document.querySelector('#kp .k-tvplay, #knpl .k-seedplay');
+        if (b) b.click();
+      });
+      setTimeout(function () { playBtn.focus(); }, 60);
+    } else {
+      playBtn.addEventListener('click', function () {
+        show(true);
+        var g = document.getElementById('kswgo');          // роздача в браузері — свій плеєр «Разом»
+        if (g && !g.hidden) g.click();
+      });
+      if (back) back.addEventListener('click', function () {
+        var v = document.getElementById('kv');
+        if (v && !v.paused) v.pause();
+        stage.classList.remove('playing');
+      });
+      if (/[?&]n=/.test(location.search) || location.hash === '#play') show(false);
+      var over = document.getElementById('kover');        // у кімнаті вже дивляться — одразу показати плеєр
+      if (over) {
+        if (!over.hidden) show(false);
+        new MutationObserver(function () { if (!over.hidden) show(false); })
+          .observe(over, { attributes: true, attributeFilter: ['hidden'] });
+      }
+    }
+  }
+  var tabs = document.querySelectorAll('.kn-tab');
+  if (tabs.length) {
+    document.body.classList.add('kn-js-tabs');
+    var pick = function (k, focus) {
+      tabs.forEach(function (t) {
+        var on = t.dataset.tab === k;
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+        if (on && focus) t.focus();
+      });
+      document.querySelectorAll('.kn-pane').forEach(function (p) { p.hidden = p.dataset.pane !== k; });
+    };
+    tabs.forEach(function (t, i) {
+      t.addEventListener('click', function () { pick(t.dataset.tab); });
+      t.addEventListener('keydown', function (e) {
+        var d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+        if (!d) return;
+        e.preventDefault();
+        pick(tabs[(i + d + tabs.length) % tabs.length].dataset.tab, true);
+      });
+    });
+    pick(tabs[0].dataset.tab);
+  }
+  var dots = document.querySelectorAll('details.kn-dots');
+  if (dots.length) document.addEventListener('click', function (e) {
+    dots.forEach(function (d) { if (d.open && !d.contains(e.target)) d.open = false; });
+  });
+})();

@@ -239,3 +239,65 @@ html.tv .kn-card:focus .k-poster { outline: 4px solid #fff; transform: scale(1.0
   .kn-q [role=tooltip] { width: 260px; }
 }
 @media (prefers-reduced-motion: reduce) { .kn-rin, .kn-l, .kn-box, .kn-sbox { transition: none; animation: none; } }
+
+/* ── сторінка фільму: банер → плеєр на його місці, вкладки ── */
+.kn-stage { margin: 0 -48px; position: relative; }
+.kn-fhero { position: relative; min-height: 560px; overflow: hidden; background: var(--tint, #1c1e22); color: #fff; display: flex; align-items: flex-end; }
+.kn-fhero .kn-bd { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.kn-fhero .kn-bdp { filter: blur(24px) brightness(.6); transform: scale(1.1); }
+.kn-fhero h1 { margin: 0; font-family: var(--display, serif); font-size: 56px; font-weight: 800; line-height: 1; }
+.kn-ffacts p { margin: 0 0 4px; color: rgba(255, 255, 255, .85); font-size: 15px; }
+.kn-ffacts a { color: rgba(255, 255, 255, .85); }
+.kn-ffacts .k-tagline { font-style: italic; }
+.kn-ffacts .k-rate, .kn-ffacts .k-cert { color: #fff; }
+.kn-pl { padding: 0 48px; }
+.kn-plx { display: none; margin: 16px 0 12px; height: 40px; font-size: 14px; }
+/* лише з JS: плеєр схований, поки не натиснули ▶ (без JS видно все) */
+.kn-stage.kn-js .kn-pl { display: none; }
+.kn-stage.kn-js.playing .kn-pl { display: block; }
+.kn-stage.kn-js.playing .kn-fhero { display: none; }
+.kn-stage.kn-js.playing .kn-plx { display: inline-flex; }
+html.app .kn-stage.kn-js:not(.kn-seedst) .kn-pl { display: none !important; }   /* у програмі грає її власний плеєр */
+html.app .kn-seedst.kn-js .kn-pl { display: block; padding-top: 16px; }               /* роздача: кнопки серій програми */
+.kn-round { width: 48px; padding: 0; justify-content: center; font-size: 22px; list-style: none; }
+.kn-round::-webkit-details-marker { display: none; }
+.kn-dots { position: relative; }
+.kn-menu { position: absolute; left: 0; bottom: 58px; width: 300px; background: var(--kn-rail); color: var(--kn-on);
+  border: 1px solid var(--line); border-radius: 16px; padding: 8px; display: flex; flex-direction: column; gap: 2px;
+  box-shadow: 0 14px 44px rgba(0, 0, 0, .55); z-index: 20; }
+.kn-mi { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 0;
+  background: none; color: inherit; font: inherit; font-size: 15px; text-decoration: none; text-align: left; width: 100%; cursor: pointer; }
+.kn-mi:hover, .kn-mi:focus-visible { background: var(--kn-hover); text-decoration: none; }
+.kn-danger { color: #ff9b8f; }
+.kn-menu .k-del { margin: 0; border-top: 1px solid var(--line); padding-top: 4px; }
+.kn-later { padding: 2px 0; }
+.kn-later form { margin: 0; }
+.kn-later button { width: 100%; text-align: left; background: none; border: 0; color: inherit; font: inherit; font-size: 15px;
+  min-height: 44px; padding: 0 12px; border-radius: 10px; cursor: pointer; }
+.kn-later button:hover { background: var(--kn-hover); }
+.kn-later > a { display: none; }
+.kn-tabs { display: flex; gap: 28px; border-bottom: 1px solid var(--line); margin-top: 26px; overflow-x: auto; }
+.kn-tab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--text-3); font: inherit; font-size: 16px;
+  padding: 0 0 12px; cursor: pointer; white-space: nowrap; }
+.kn-tab[aria-selected=true] { color: var(--text); border-bottom-color: var(--text); font-weight: 700; }
+.kn-tab:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+.kn-panes { padding-top: 22px; }
+.kn-pane > .card, .kn-pane > section { max-width: 980px; }
+.kn-pane + .kn-pane { margin-top: 22px; }
+.kn-js-tabs .kn-pane[hidden] { display: none; }
+@media (max-width: 760px) {
+  .kn-stage { margin: 0 -14px; }
+  .kn-fhero { min-height: 460px; }
+  .kn-fhero h1 { font-size: 34px; }
+  .kn-pl { padding: 0; }
+  .kn-plx { margin-left: 14px; }
+  .kn-menu { width: min(300px, 86vw); }
+  .kn-tabs { gap: 18px; }
+}
+
+.kn-pseed { color: #e2ff9a; }
+.kn-vars { margin-top: 20px; }
+.kn-vars .card { background: none; border: 0; padding: 0; }
+.kn-kv { display: flex; gap: 32px; flex-wrap: wrap; padding: 16px 20px; border: 1px solid var(--line); border-radius: 14px; margin-bottom: 14px; max-width: 980px; }
+.kn-kv span { display: flex; flex-direction: column; gap: 2px; font-size: 16px; font-weight: 600; }
+.kn-kv small { color: var(--text-3); font-size: 13px; font-weight: 400; }

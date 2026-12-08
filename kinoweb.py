@@ -857,6 +857,12 @@ async def kino_seed_page(request: Request, h: str):
     if not extra:
         extra = '<section class="card"><p class="muted">Про цей реліз TMDB нічого не знає — глянь опис на Толоці.</p></section>'
     qual = await seed_quality(x)
+    if kinonew.is_new(user["id"]):
+        body = kinonew.seed_page(request, x, it, lst, name=name, tm=tm, sub=sub, until=until, good=good, gone=gone,
+                                 pct=pct, player=player, qual=qual, extra=extra, voices=voices, warn4k=warn4k, up=up,
+                                 vids=vids, color=color, tok=tok, vlc=seed_vlc_url(user["id"], h) if pct >= 100 else "",
+                                 can_drop=not kino_limited(user["id"]))
+        return kpage(name, body, user)
     body = (f'{hero}{take_flash(request)}'
             f'<div class="k-watch"><div class="k-main">{player}{temp}{qual}{extra}</div>{side}</div>')
     return kpage(name, body, user)
@@ -1369,6 +1375,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         else:
             rtm = tm.get("rating") or None
     rate = kinofun.rate_section(it, n, uid, rtm)
+    rate0, card0 = rate, ""
     # наступна серія — першою праворуч від плеєра: на телевізорі з відео ▶ на пульті одразу сюди
     if nx:
         ne = next((e for e in every if e["iid"] == nx[0] and e["n"] == nx[1]), None)
@@ -1377,7 +1384,8 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         card = (f'<a class="card k-nextcard" href="{esc(next_href)}"@ID@>'
                 f'<span class="k-nc-t">⏭ Наступна серія</span>'
                 f'<span class="k-nc-s">{esc(nlabel)}{" · " + esc(nname) if nname else ""}</span></a>')
-        rate = card.replace("@ID@", ' id="knextcard"') + rate
+        card0 = card.replace("@ID@", ' id="knextcard"')
+        rate = card0 + rate
         # на телефоні бокова колонка опиняється в самому низу — копія одразу під плеєром
         player += '<div class="k-nextm">' + card.replace("@ID@", "") + '</div>'
     rate += kinofun.later_button(uid, it, csrf_token(request))
@@ -1416,6 +1424,11 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     if hold:
         rate += (f'<a class="card k-nextcard" href="/kino/seed/{esc(it["hash"])}"><span class="k-nc-t">🌱 Ще й на роздачі</span>'
                  '<span class="k-nc-s">Сторінка роздачі лишається окремо — видалення звідси роздачу не чіпає</span></a>')
+    if kinonew.is_new(uid):                          # новий вигляд: банер → плеєр на його місці, решта — вкладки
+        body = kinonew.film_page(request, it, name=name, tm=tm, f=f, n=n, sub=sub, player=player, ep_html=ep_html,
+                                 eps=eps, qual=qual, heat=heat, who=who, rate=rate0, next_card=card0, resume=resume,
+                                 color=color, extra=extra, hold=bool(hold), note=note, next_href=next_href, every=every)
+        return kpage(name, body, user, player=True)
     body = (f'{hero}{take_flash(request)}{note}<div class="k-watch"><div class="k-main">{player}{ep_html}'
             f'{qual}{heat}{eps}{extra}</div>{side}</div>')
     return kpage(name, body, user, player=True)
