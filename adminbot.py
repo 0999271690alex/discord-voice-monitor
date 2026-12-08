@@ -839,7 +839,8 @@ async def on_audit_log_entry_create(e: discord.AuditLogEntry):
 # а кличе музичного бота YTBMSC, і той вмикає моторошну пісню (TRAP_SONG у /etc/adminbot.env).
 TRAP_NAME = os.getenv("TRAP_CHANNEL", "10й")
 TRAP_TRIES = int(os.getenv("TRAP_TRIES", "6"))
-TRAP_SONG = os.getenv("TRAP_SONG", "creepy music box lullaby")
+TRAP_SONG = os.getenv("TRAP_SONG", "https://youtu.be/SXzesmRa8y0")          # «Страшный крик звук», 17 с
+TRAP_VOLUME = int(os.getenv("TRAP_VOLUME", "100"))                               # % для музичного бота
 TRAP_WINDOW = 3600                       # спроби рахуються за останню годину
 MUSIC_CTL = os.getenv("MUSIC_CTL_URL", "http://127.0.0.1:8765")
 _trap_tries: dict[int, list[float]] = defaultdict(list)
@@ -890,7 +891,7 @@ def is_trap(ch) -> bool:
 async def trap_song(ch: discord.VoiceChannel) -> bool:
     try:
         async with httpx.AsyncClient(timeout=20) as c:
-            r = await c.post(f"{MUSIC_CTL}/trap", json={"guild": ch.guild.id, "channel": ch.id, "query": TRAP_SONG})
+            r = await c.post(f"{MUSIC_CTL}/trap", json={"guild": ch.guild.id, "channel": ch.id, "query": TRAP_SONG, "volume": TRAP_VOLUME})
         return r.status_code == 200
     except httpx.HTTPError as e:
         log.warning("10й: музичний бот не відповів: %s", e)
