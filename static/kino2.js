@@ -184,3 +184,36 @@
   });
   v.addEventListener('ended', function () { nb.hidden = false; });   // кінець серії — кнопка лишається
 })();
+
+/* «⚠️ Повідомити про проблему» з меню ⋯: вікно з вибором, що не так; власник отримає ЛС від бота з хвилиною. */
+(function () {
+  'use strict';
+  var dlg = document.getElementById('knrep');
+  if (!dlg || typeof dlg.showModal !== 'function') return;
+  var form = document.getElementById('knrepf'), msg = document.getElementById('knrepmsg'), goBtn = document.getElementById('knrepgo');
+  document.querySelectorAll('[data-kn=report]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var d = b.closest('details'); if (d) d.open = false;
+      msg.hidden = true; goBtn.disabled = false; goBtn.hidden = false;
+      dlg.showModal();
+    });
+  });
+  document.getElementById('knrepx').addEventListener('click', function () { dlg.close(); });
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = document.getElementById('kv');
+    var kind = form.querySelector('input[name=kind]:checked');
+    goBtn.disabled = true;
+    fetch('/kino/api/report', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: kind ? kind.value : 'other', text: form.elements.text.value,
+        path: location.pathname + location.search, title: dlg.dataset.title, pos: v ? Math.floor(v.currentTime || 0) : 0 }) })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        msg.textContent = j.msg || (j.ok ? 'Надіслано.' : 'Не вийшло — спробуй ще раз.');
+        msg.hidden = false;
+        if (j.ok) { goBtn.hidden = true; form.elements.text.value = ''; setTimeout(function () { if (dlg.open) dlg.close(); }, 2500); }
+        else goBtn.disabled = false;
+      })
+      .catch(function () { msg.textContent = 'Нема звʼязку з сайтом — спробуй ще раз.'; msg.hidden = false; goBtn.disabled = false; });
+  });
+})();

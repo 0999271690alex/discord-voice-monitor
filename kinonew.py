@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import time
 
@@ -25,6 +26,8 @@ from web import app, core, esc
 
 core.db.c.executescript("""
 CREATE TABLE IF NOT EXISTS kino_ui(uid INTEGER PRIMARY KEY, v TEXT, light INTEGER DEFAULT 0, offer INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS kino_report(id INTEGER PRIMARY KEY, uid INTEGER, ts INTEGER, path TEXT, title TEXT,
+  kind TEXT, text TEXT, pos INTEGER, sent INTEGER DEFAULT 0);
 """)
 OFFER_AGAIN = 7 * 86400          # «Пізніше» / повернувся на старий — знову запропонуємо через тиждень
 
@@ -731,6 +734,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
             + auto
             + (f'<a class="kn-mi" href="/kino/seed/{esc(it["hash"])}">🌱 Сторінка роздачі</a>' if hold else "")
             + '<a class="kn-mi" href="/kino/quality">❔ Що означає якість</a>'
+            + REPORT_BTN
             + K.del_form(it, tok, "/kino", "kn-mi kn-danger", "🗑️ Видалити з кінозалу"))
     pill = ('<span class="kn-pill kn-pills2">🌱 Ще й на роздачі</span>' if hold else "")
     facts = kinotmdb.facts(tm) if tm else ""
@@ -764,7 +768,87 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
         for k, v in tabs) + '</nav>')
     pane_html = "".join(f'<section class="kn-pane" role="tabpanel" id="knpane-{k}" data-pane="{k}" aria-labelledby="kntab-{k}">'
                         f'{v}</section>' for k, v in panes)
-    return f'{K.take_flash(request)}{note}{stage}{tab_html}<div class="kn-panes">{pane_html}</div>'
+    return f'{K.take_flash(request)}{note}{stage}{tab_html}<div class="kn-panes">{pane_html}</div>{report_dialog(name + (" · " + html.unescape(sub[0]) if series and sub else ""))}'
+
+
+# ─── «Повідомити про проблему» → ЛС власнику від бота ──────────────────────
+
+REPORT_KINDS = {
+    "sound": "🔇 Нема звуку або не та озвучка",
+    "lag": "🐢 Гальмує, зависає, не вантажиться",
+    "subs": "💬 Субтитри не ті або не в такт",
+    "video": "🖼️ Картинка: чорний екран, квадратики",
+    "wrong": "🎞️ Не та серія чи не той фільм",
+    "other": "✏️ Інше",
+}
+REPORT_BTN = '<button type="button" class="kn-mi" data-kn="report">⚠️ Повідомити про проблему</button>'
+REPORT_LIMIT = (3, 600)          # не більше 3 скарг за 10 хв від людини
+
+
+def report_dialog(title: str) -> str:
+    kinds = "".join(f'<label class="kn-rk"><input type="radio" name="kind" value="{k}"{" checked" if i == 0 else ""}>'
+                    f'<span>{esc(v)}</span></label>' for i, (k, v) in enumerate(REPORT_KINDS.items()))
+    return (f'<dialog class="kn-dlg" id="knrep" data-title="{esc(title)}" aria-labelledby="knrep-h">'
+            f'<form method="dialog" id="knrepf"><h2 id="knrep-h">Що не так?</h2>'
+            f'<p class="kn-hint">{esc(title)} — власник отримає це в Discord разом з хвилиною, де ти зараз.</p>'
+            f'<fieldset class="kn-rks"><legend class="kn-sr">Що сталося</legend>{kinds}</fieldset>'
+            f'<label class="kn-rt"><span>Деталі (можна не писати)</span>'
+            f'<textarea name="text" maxlength="300" rows="3" placeholder="Напр.: з 20-ї хвилини звук відстає"></textarea></label>'
+            f'<p class="kn-repmsg" id="knrepmsg" role="status" hidden></p>'
+            f'<div class="kn-dlgb"><button type="submit" class="kn-btn kn-pri" value="send" id="knrepgo">Надіслати</button>'
+            f'<button type="button" class="kn-btn kn-ghost" id="knrepx">Скасувати</button></div></form></dialog>')
+
+
+async def _dm_owner(text: str) -> bool:
+    owner = W.dirs.owner
+    if not owner or not core.TOKEN:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=10, headers={"Authorization": f"Bot {core.TOKEN}"}) as c:
+            ch = (await c.post(f"{W.API}/users/@me/channels", json={"recipient_id": str(owner)})).json()
+            if "id" not in ch:
+                return False
+            r = await c.post(f"{W.API}/channels/{ch['id']}/messages",
+                             json={"content": text[:1900], "allowed_mentions": {"parse": []}})
+            return r.status_code == 200
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
+@app.post("/kino/api/report")
+async def kino_report(request: Request):
+    uid = request.session.get("uid")
+    if not uid or not K.same_origin(request) or not K.kino_ok(int(uid)):
+        return JSONResponse({"ok": False, "msg": "Увійди в кінозал ще раз."}, status_code=403)
+    uid = int(uid)
+    try:
+        d = json.loads(await request.body())
+        kind = str(d.get("kind") or "other")
+        text = " ".join(str(d.get("text") or "").split())[:300]
+        path = str(d.get("path") or "")[:200]
+        title = " ".join(str(d.get("title") or "").split())[:150]
+        pos = max(0, min(int(float(d.get("pos") or 0)), 10 ** 6))
+    except (ValueError, TypeError):
+        return JSONResponse({"ok": False, "msg": "Щось не те з формою — онови сторінку."}, status_code=400)
+    if kind not in REPORT_KINDS or not path.startswith("/kino/") or "//" in path:
+        return JSONResponse({"ok": False, "msg": "Щось не те з формою — онови сторінку."}, status_code=400)
+    now = int(time.time())
+    n_recent = core.db.q("SELECT COUNT(*) AS c FROM kino_report WHERE uid=? AND ts>?", (uid, now - REPORT_LIMIT[1]))[0]["c"]
+    if n_recent >= REPORT_LIMIT[0]:
+        return JSONResponse({"ok": False, "msg": "Ти вже кілька разів писав(-ла) щойно — власник побачить. Спробуй пізніше."})
+    rid = core.db.x("INSERT INTO kino_report(uid, ts, path, title, kind, text, pos) VALUES(?,?,?,?,?,?,?)",
+                    (uid, now, path, title, kind, text, pos))
+    ua = request.headers.get("user-agent", "")
+    dev = "ТВ" if "kinotv" in ua.lower() else ("телефон" if "Mobile" in ua else "ПК")
+    at = f" · на {K.fmt_time(pos)}" if pos else ""
+    msg = (f"⚠️ **{W.dirs.name(uid)}** повідомляє про проблему в кінозалі ({dev})\n"
+           f"🎞️ {title or path}{at}\n{REPORT_KINDS[kind]}"
+           + (f"\n> {text}" if text else "") + f"\n{W.WEB_URL}{path}")
+    ok = await _dm_owner(msg)
+    if ok:
+        core.db.x("UPDATE kino_report SET sent=1 WHERE id=?", (rid,))
+    return JSONResponse({"ok": True, "msg": "Дякую! Власник отримав повідомлення." if ok
+                         else "Записав. Discord зараз не відповідає — власник побачить пізніше."})
 
 
 # ─── Сторінка роздачі ───────────────────────────────────────────────────────
@@ -809,7 +893,7 @@ def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: 
         menu += f'<a class="kn-mi" href="{esc(vlc)}" download="rozdacha.m3u">📺 Відкрити у VLC (оригінал, 4K, DTS)</a>'
     if x.get("tid"):
         menu += f'<a class="kn-mi" href="https://toloka.to/t{esc(x["tid"])}" target="_blank" rel="noopener">🔗 Сторінка на Толоці ↗</a>'
-    menu += '<a class="kn-mi" href="/kino/quality#seedwatch">❔ Що де працює</a>'
+    menu += '<a class="kn-mi" href="/kino/quality#seedwatch">❔ Що де працює</a>' + REPORT_BTN
     if can_drop:
         menu += (f'<form method="post" action="/kino/seed/{esc(h)}/drop" class="k-del k-seeddrop" data-confirm="'
                  + ("Прибрати з роздачі? У кінозалі фільм лишиться." if x.get("iid") else "Прибрати з роздачі? Файли зітруться.")
@@ -846,4 +930,4 @@ def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: 
     pane_html = "".join(f'<section class="kn-pane" role="tabpanel" id="knpane-{k}" data-pane="{k}" aria-labelledby="kntab-{k}">'
                         f'{panes[k]}</section>' for k, _ in tabs)
     return (f'{K.take_flash(request)}{stage}' + (f'<div class="kn-vars">{variants}</div>' if variants else "")
-            + f'{tab_html}<div class="kn-panes">{pane_html}</div>')
+            + f'{tab_html}<div class="kn-panes">{pane_html}</div>{report_dialog(name + " · роздача")}')

@@ -136,6 +136,21 @@ def main() -> None:
             st = get(sm.group(1))
             if "knstage" not in st or "kn-tabs" not in st:
                 fails.append(f"{sm.group(1)}: нова сторінка роздачі без банера чи вкладок")
+        import kinonew                                   # скарга: без справжньої ЛС власнику
+        sent = []
+
+        async def fake_dm(text):
+            sent.append(text)
+            return True
+        kinonew._dm_owner = fake_dm
+        if iid:
+            if 'data-kn="report"' not in get(f"/kino/{iid}"):
+                fails.append(f"/kino/{iid}: нема «Повідомити про проблему» в ⋯")
+            r = cl.post("/kino/api/report", json={"kind": "sound", "text": "тест", "path": f"/kino/{iid}", "title": "Т", "pos": 75},
+                        headers={"origin": HOST})
+            if r.status_code != 200 or not r.json().get("ok") or not sent or "1:15" not in sent[0]:
+                fails.append(f"POST /kino/api/report: {r.status_code} {r.text[:120]} {sent[:1]}")
+            print("  скарга:", (sent or ["—"])[0].replace(chr(10), " | ")[:140])
         m2 = re.search(r'name="csrf" value="([^"]+)"', get("/kino"))
         if m2:
             r = cl.post("/kino/ui", data={"csrf": m2.group(1), "v": "theme", "next": "/kino"}, headers={"origin": HOST},

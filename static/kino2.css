@@ -306,3 +306,23 @@ html.app .kn-seedst.kn-js .kn-pl { display: block; padding-top: 16px; }         
 .k-skipintro.kn-nextbtn { background: #c6ef5f; color: #10130a; font-weight: 700; border-radius: 999px; padding: 12px 22px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, .45); }
 .k-skipintro.kn-nextbtn:hover, .k-skipintro.kn-nextbtn:focus-visible { background: #d8ff7a; color: #10130a; }
+
+/* ── «Повідомити про проблему» ── */
+.kn-dlg { border: 0; border-radius: 18px; padding: 22px 24px; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
+  background: var(--k-card, #1b1e24); color: inherit; box-shadow: 0 20px 60px rgba(0, 0, 0, .55); }
+body.kn-body .kn-dlg { background: #1b1e24; color: #eef0f3; }
+body.kn-body.kn-light .kn-dlg { background: #fff; color: #15171b; }
+.kn-dlg::backdrop { background: rgba(0, 0, 0, .6); }
+.kn-dlg h2 { margin: 0 0 4px; font-size: 1.3rem; }
+.kn-dlg .kn-hint { margin: 0 0 14px; }
+.kn-rks { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; }
+.kn-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.kn-rk { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; cursor: pointer;
+  background: rgba(128, 128, 128, .12); }
+.kn-rk:has(input:checked) { background: rgba(198, 239, 95, .18); outline: 2px solid #c6ef5f; outline-offset: -2px; }
+.kn-rk input { accent-color: #c6ef5f; width: 18px; height: 18px; margin: 0; }
+.kn-rt { display: grid; gap: 6px; margin-top: 14px; font-size: .92rem; }
+.kn-rt textarea { font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(128, 128, 128, .35);
+  background: transparent; color: inherit; resize: vertical; }
+.kn-repmsg { margin: 12px 0 0; font-weight: 600; }
+.kn-dlgb { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
