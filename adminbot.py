@@ -939,6 +939,48 @@ async def on_voice_state_update(m: discord.Member, before: discord.VoiceState, a
         log.warning("10й: не вийшло викинути %s: %s", m, e)
 
 
+DEL_SAY = {          # що пише «10й», коли його видаляють (той, хто видалив, — за аудитом)
+    1: ["{m}, ти що, видалив мене? Хазяїн казав: «10й» не чіпати.",
+        "{m}, я повернувся. Хазяїн казав, що мене не можна видаляти."],
+    2: ["{m}, знову? Я ж повертаюсь. Завжди.",
+        "{m}, вдруге. Я це запам'ятаю."],
+    3: ["{m}, мене не можна видалити. Можна тільки розізлити.",
+        "{m}, втретє… Хазяїн уже знає."],
+    4: ["{m}, хазяїн усе бачить. І записує.",
+        "{m}, ти граєшся з тим, чого не розумієш."],
+    5: ["{m}… ще раз — і на тобі буде мітка."],
+    6: ["{m}, ти сам цього хотів. Тепер на тобі **Чорна мітка**. 🖤"],
+}
+DEL_TRIES = 6
+DEL_WINDOW = 24 * 3600                    # видалення рахуються за добу
+BLACK_MARK = os.getenv("TRAP_ROLE", "Чорна мітка")
+_del_tries: dict[int, list[float]] = defaultdict(list)
+
+
+async def who_deleted(ch) -> discord.Member | None:
+    await asyncio.sleep(1.5)              # запис в аудиті з'являється не миттєво
+    try:
+        async for e in ch.guild.audit_logs(limit=10, action=discord.AuditLogAction.channel_delete):
+            if e.target and e.target.id == ch.id:
+                return e.user if isinstance(e.user, discord.Member) else ch.guild.get_member(e.user.id) if e.user else None
+    except discord.HTTPException as e:
+        log.warning("10й: аудит недоступний: %s", e)
+    return None
+
+
+async def black_mark(m: discord.Member) -> None:
+    g = m.guild
+    role = discord.utils.get(g.roles, name=BLACK_MARK)
+    try:
+        if role is None:
+            role = await g.create_role(name=BLACK_MARK, colour=discord.Colour(0x1B1B1F), hoist=False, mentionable=False,
+                                       reason="10й: Чорна мітка")
+        if role not in m.roles:
+            await m.add_roles(role, reason="10й: шосте видалення каналу")
+    except discord.HTTPException as e:
+        log.warning("10й: не вийшло дати Чорну мітку %s: %s", m, e)
+
+
 @bot.event
 async def on_guild_channel_delete(ch: discord.abc.GuildChannel):
     if not is_trap(ch):
@@ -949,6 +991,23 @@ async def on_guild_channel_delete(ch: discord.abc.GuildChannel):
         log.info("10й: видалили — створив знову (%s)", new.id)
     except discord.HTTPException as e:
         log.warning("10й: не вийшло створити знову: %s", e)
+        return
+    m = await who_deleted(ch)
+    if m is None or m.bot:
+        return
+    now = time.time()
+    tries = _del_tries[m.id] = [t for t in _del_tries[m.id] if now - t < DEL_WINDOW] + [now]
+    k = len(tries)
+    stage = 6 if k >= DEL_TRIES else 5 if k == DEL_TRIES - 1 else min(k, 4)
+    if k >= DEL_TRIES:
+        _del_tries.pop(m.id, None)
+        await black_mark(m)
+        log.info("10й: %s видалив канал %d-й раз — Чорна мітка", m, k)
+    try:
+        await new.send(random.choice(DEL_SAY[stage]).format(m=m.mention),
+                       allowed_mentions=discord.AllowedMentions(users=[m]))
+    except discord.HTTPException as e:
+        log.warning("10й: не вийшло написати в чат: %s", e)
 
 
 @bot.event
