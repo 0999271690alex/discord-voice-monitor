@@ -160,55 +160,27 @@
   });
 })();
 
-/* Кінець серії: на титрах замість кнопки «Наступна серія ➜» — картка «Далі» (без відліку) до самого кінця серії.
-   Коли починаються титри, вирішує kino.js (показує #knext); картка йде за ним, а після кінця серії лишається.
-   У кімнаті «Наступна серія» перемикає всіх разом. */
+/* Кінець серії: кнопка «Дивитись наступну серію ➜» з'являється на титрах (коли — вирішує kino.js) і лишається
+   до самого кінця серії. У кімнаті натискання перемикає всіх разом. */
 (function () {
   'use strict';
   var nb = document.getElementById('knext'), kp = document.getElementById('kp'), v = document.getElementById('kv');
   if (!nb || !kp || !v || window.KinoTV) return;
-  document.body.classList.add('kn-endcard');
-  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
-  var card = el('div', 'kn-end');
-  card.hidden = true;
-  card.setAttribute('role', 'group');
-  card.setAttribute('aria-label', 'Наступна серія');
-  card.appendChild(el('p', 'kn-end-k', 'Далі'));
-  card.appendChild(el('p', 'kn-end-t', nb.dataset.label || 'Наступна серія'));
-  var sub = [nb.dataset.name, nb.dataset.dur].filter(Boolean).join(' · ');
-  if (sub) card.appendChild(el('p', 'kn-end-s', sub));
-  var note = el('p', 'kn-end-who'); note.hidden = true; note.setAttribute('aria-live', 'polite');
-  card.appendChild(note);
-  var row = el('div', 'kn-end-b');
-  var go = el('button', 'kn-btn kn-pri', '▶ Наступна серія'); go.type = 'button';
-  var stay = el('button', 'kn-btn kn-ghost', 'Дивитись титри'); stay.type = 'button';
-  row.appendChild(go); row.appendChild(stay); card.appendChild(row);
-  kp.appendChild(card);
-
-  var dismissed = false, leaving = false;
-  function leave(tellRoom) {
-    if (leaving) return;
+  nb.classList.add('kn-nextbtn');
+  nb.textContent = 'Дивитись наступну серію ➜';
+  if (nb.dataset.label) nb.title = nb.dataset.label + (nb.dataset.name ? ' · ' + nb.dataset.name : '');
+  var leaving = false;
+  nb.addEventListener('click', function () {
+    if (!leaving && window.knRoomSend) window.knRoomSend({ t: 'end', a: 'next' });
     leaving = true;
-    if (tellRoom && window.knRoomSend) window.knRoomSend({ t: 'end', a: 'next' });
-    nb.click();                                      // kino.js зберігає позицію і переходить
-  }
-  go.addEventListener('click', function () { leave(true); });
-  stay.addEventListener('click', function () { dismissed = true; card.hidden = true; });
+  });
   document.addEventListener('kn-end', function (e) {
     var d = e.detail || {};
     if (d.by === kp.dataset.me || d.a !== 'next' || leaving) return;
-    card.hidden = false;
-    note.textContent = (d.name || 'Хтось') + ' вмикає наступну серію…';
-    note.hidden = false;
-    setTimeout(function () { leave(false); }, 600);
+    leaving = true;
+    nb.hidden = false;
+    nb.textContent = (d.name || 'Хтось') + ' вмикає наступну серію…';
+    setTimeout(function () { nb.click(); }, 600);
   });
-  v.addEventListener('ended', function () { if (!leaving) card.hidden = false; });   // кінець — картка лишається
-  // kino.js на кожному timeupdate вирішує, чи вже титри (показує/ховає #knext) — картка йде слідом
-  v.addEventListener('timeupdate', function () {
-    if (leaving) return;
-    if (!nb.hidden) { if (!dismissed) card.hidden = false; return; }
-    if (v.ended) return;
-    card.hidden = true;                              // перемотав назад, до титрів
-    if (v.currentTime < (+kp.dataset.outro || v.duration - 120)) dismissed = false;
-  });
+  v.addEventListener('ended', function () { nb.hidden = false; });   // кінець серії — кнопка лишається
 })();
