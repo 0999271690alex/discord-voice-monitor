@@ -3371,10 +3371,12 @@ async def birthday_facts(inter: discord.Interaction, day: app_commands.Range[int
 # ─── Хорори: хто у войсі грає в жахастик — музичний бот підкрадається з криком ────────────
 # Раз на хвилину: хто з людей у голосовому каналі зараз грає (Discord «Грає в …» або Steam) у хорор.
 # Через випадкові 15–30 хв від початку гри (якщо людина ще грає і ще у войсі) — музичний бот YTBMSC
-# заходить у її канал, грає HORROR_SOUND 15 с на 80% і виходить. Раз на гру за сесію, канал — не частіше ніж раз на 45 хв.
-HORROR_SOUND = os.getenv("HORROR_SOUND", "https://youtu.be/oDUHqYdrCqg")
+# заходить у її канал, грає випадковий звук з HORROR_SOUNDS на 80% і виходить. Раз на гру за сесію, канал — не частіше ніж раз на 45 хв.
+HORROR_SOUNDS = [                                       # (звук, скільки секунд грати) — щоразу випадковий
+    ("https://youtu.be/oDUHqYdrCqg", 15),               # «Крик ужаса», 63 с → перші 15
+    ("https://youtu.be/2Uhvnix_qJc", 100),              # «Очень страшные звуки», 113 с → майже повністю
+]
 HORROR_VOLUME = int(os.getenv("HORROR_VOLUME", "80"))
-HORROR_SECONDS = int(os.getenv("HORROR_SECONDS", "15"))
 HORROR_CH_COOLDOWN = 45 * 60
 HORROR_TAGS = {"Horror", "Survival Horror", "Psychological Horror", "Lovecraftian"}
 HORROR_NAMES = ("phasmophobia", "lethal company", "content warning", "r.e.p.o", "dead by daylight", "outlast",
@@ -3461,10 +3463,11 @@ async def horror_loop():
                             continue
                         st["done"] = True
                         horror_last[ch.id] = now
+                        sound, secs = random.choice(HORROR_SOUNDS)
                         try:
                             r = await client.post(f"{MUSIC_CTL}/trap", timeout=20, json={
-                                "guild": g.id, "channel": ch.id, "query": HORROR_SOUND,
-                                "volume": HORROR_VOLUME, "seconds": HORROR_SECONDS})
+                                "guild": g.id, "channel": ch.id, "query": sound,
+                                "volume": HORROR_VOLUME, "seconds": secs})
                             log.info("horror: %s грає в %s у %s → музичний бот %s", m, name, ch.name, r.status_code)
                         except httpx.HTTPError as e:
                             log.info("horror: музичний бот не відповів: %s", e)
