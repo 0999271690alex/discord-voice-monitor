@@ -408,3 +408,13 @@ body.kn-body.kn-light .kn-main .card .card { background: rgba(0, 0, 0, .03); }
   background: linear-gradient(transparent, rgba(0, 0, 0, .85)); border-radius: 0 0 12px 12px; }
 .kn-btn.kn-on { background: rgba(198, 239, 95, .22); }
 .kn-hero .kn-btn.kn-on { background: rgba(198, 239, 95, .35); color: #fff; }
+/* рейтинг роздач: рядки з постерами */
+.kn-rl { margin-top: 8px; }
+.kn-rpo { position: relative; display: block; }
+.kn-rk1 { position: absolute; left: -6px; top: -6px; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 999px;
+  background: var(--text); color: var(--bg); font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+.kn-ry { color: var(--text-3); font-weight: 500; }
+.kn-hw b { color: var(--text-2); }
+.kn-rst { font-size: 14px; color: var(--text-2); white-space: nowrap; }
+@media (max-width: 640px) { .kn-rst { grid-column: 2; justify-self: start; } }
+@media (max-width: 640px) { .kn-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; padding: 14px 16px; } }

@@ -552,7 +552,7 @@ async def kino_rating(request: Request, p: str = "week"):
     if not st:
         note += '<p class="kn-hint">qBittorrent зараз не відповідає — показую лише журнал.</p>'
     peak = max((u for u, *_ in rows), default=0) or 1
-    trs = []
+    items = []
     for i, (u, h, r) in enumerate(rows[:60], 1):
         if h in adopted:
             href, state = f"/kino/{adopted[h]}", "✓ у кінозалі"
@@ -561,16 +561,20 @@ async def kino_rating(request: Request, p: str = "week"):
             href, state = f"/kino/seed/{h}", ("🌱 роздаємо" if pct >= 100 else f"⬇ {pct}%")
         else:
             href, state = "", "прибрали " + time.strftime("%d.%m", time.localtime(r["gone"]))
-        name = esc(kino_engine.guess_title(r.get("name") or "?")[0] or r.get("name") or "?")
-        title = f'<a href="{href}">{name}</a>' if href else name
-        trs.append(f'<tr><td class="kn-rn">{i}</td><td>{title}{W.bar(u, peak)}</td>'
-                   f'<td class="kn-num">{kino.gb(r["per"])}</td><td class="kn-num">{kino.gb(r.get("up") or 0)}</td>'
-                   f'<td class="kn-num">{kino.gb(r.get("size") or 0)}</td><td>{state}</td></tr>')
-    table = ('<div class="kn-tw"><table class="kn-tbl"><caption class="kn-sr">Роздачі за «роздали»</caption><thead><tr>'
-             '<th scope="col">#</th><th scope="col">Роздача</th><th scope="col" class="kn-num">За період</th>'
-             '<th scope="col" class="kn-num">Усього</th><th scope="col" class="kn-num">Розмір</th><th scope="col">Стан</th>'
-             f'</tr></thead><tbody>{"".join(trs)}</tbody></table></div>') if trs else \
-        '<p class="muted">Поки порожньо — роздач ще не було.</p>'
+        try:                                     # постер і назва — з того самого кешу, що й сторінка роздачі
+            meta = json.loads(core.db.meta(f"autoseed_tmdb3:{r.get('tid')}") or "{}") if r.get("tid") else {}
+        except ValueError:
+            meta = {}
+        it, _ = K.seed_item({"hash": h, "name": r.get("name") or "?", "meta": meta})
+        title = esc(it["title"]) + (f' <span class="kn-ry">{it["year"]}</span>' if it.get("year") else "")
+        link = f'<a href="{href}">{title}</a>' if href else title
+        per = (f'за {PERIODS[[k for k, *_ in PERIODS].index(p)][1].lower()} <b>{kino.gb(r["per"])}</b> · ' if days else "")
+        items.append(f'<li class="kn-hi kn-ri"><span class="kn-rpo">{K.poster_html(it, "kn-hpo")}<span class="kn-rk1">{i}</span></span>'
+                     f'<div class="kn-hb"><div class="kn-ht">{link}</div>'
+                     f'<div class="kn-hw">{per}усього <b>{kino.gb(r.get("up") or 0)}</b> · розмір {kino.gb(r.get("size") or 0)}</div>'
+                     f'{W.bar(u, peak)}</div><span class="kn-rst">{state}</span></li>')
+    table = (f'<ul class="kn-hl kn-rl">{"".join(items)}</ul>' if items else
+             '<p class="muted">Поки порожньо — роздач ще не було.</p>')
     body = (_head("Рейтинг роздач", "що роздаємо й скільки віддали", '<a class="kn-btn kn-ghost" href="/kino/torrents">'
                   'Детально (qBittorrent)</a>')
             + f'<div class="kn-sh">{_pills("/kino/rating", p, [(k, v) for k, v, _ in PERIODS], "p")}</div>'
