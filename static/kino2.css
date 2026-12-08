@@ -259,6 +259,8 @@ html.tv .kn-card:focus .k-poster { outline: 4px solid #fff; transform: scale(1.0
 .kn-stage.kn-js.playing .kn-plx { display: inline-flex; }
 html.app .kn-stage.kn-js:not(.kn-seedst) .kn-pl { display: none !important; }   /* у програмі грає її власний плеєр */
 html.app .kn-seedst.kn-js .kn-pl { display: block; padding-top: 16px; }               /* роздача: кнопки серій програми */
+html.app .kn-seedst.kn-js .kn-pl:has(.k-seed1) { display: none; }                   /* фільм одним файлом — ▶ у банері, дубль не треба */
+html.app .kn-seedst .k-seed1 { display: none; }
 .kn-round { width: 48px; padding: 0; justify-content: center; font-size: 22px; list-style: none; }
 .kn-round::-webkit-details-marker { display: none; }
 .kn-dots { position: relative; }

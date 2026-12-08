@@ -778,7 +778,8 @@ async def kino_seed_page(request: Request, h: str):
     elif ver is not None and ver >= APP_SEED:          # програма: рідний програвач грає оригінал + «Разом»
         btns = "".join(f'<button type="button" class="k-tvplay k-seedplay" data-h="{esc(h)}" data-i="{v["i"]}">'
                        f'▶ {esc(seed_ep(v["name"]) or "Дивитись — разом")}</button>' for v in vids[:60])
-        player = (f'<section class="card k-sw"><div class="k-seedplays">{btns}</div>'
+        one = " k-seed1" if len(vids) == 1 else ""      # один файл — у новому вигляді вистачає кнопки в банері
+        player = (f'<section class="card k-sw{one}"><div class="k-seedplays">{btns}</div>'
                   '<p class="muted small">Грає оригінал одразу. Хто відкриє цю ж роздачу (ТВ, телефон, комп) — '
                   'дивиться разом: пауза й перемотка спільні.</p></section>')
     elif ver is not None:
