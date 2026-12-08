@@ -438,6 +438,7 @@ class MonitorBot(commands.Bot):
         cs_poll.start()
         steam_ach_poll.start()
         steam_cats_poll.start()
+        horror_loop.start()
         birthday_loop.start()
         kino_loop.start()
         autoseed_loop.start()
@@ -3365,6 +3366,116 @@ async def birthday_facts(inter: discord.Interaction, day: app_commands.Range[int
         e.description = (e.description or "") + "\nВікіпедія зараз не відповідає — спробуй трохи пізніше."
     e.set_footer(text="Факти з української Вікіпедії")
     await inter.followup.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
+# ─── Хорори: хто у войсі грає в жахастик — музичний бот підкрадається з криком ────────────
+# Раз на хвилину: хто з людей у голосовому каналі зараз грає (Discord «Грає в …» або Steam) у хорор.
+# Через випадкові 15–30 хв від початку гри (якщо людина ще грає і ще у войсі) — музичний бот YTBMSC
+# заходить у її канал, грає HORROR_SOUND 15 с на 80% і виходить. Раз на гру за сесію, канал — не частіше ніж раз на 45 хв.
+HORROR_SOUND = os.getenv("HORROR_SOUND", "https://youtu.be/oDUHqYdrCqg")
+HORROR_VOLUME = int(os.getenv("HORROR_VOLUME", "80"))
+HORROR_SECONDS = int(os.getenv("HORROR_SECONDS", "15"))
+HORROR_CH_COOLDOWN = 45 * 60
+HORROR_TAGS = {"Horror", "Survival Horror", "Psychological Horror", "Lovecraftian"}
+HORROR_NAMES = ("phasmophobia", "lethal company", "content warning", "r.e.p.o", "dead by daylight", "outlast",
+                "amnesia", "resident evil", "silent hill", "five nights at freddy", "alien: isolation", "alien isolation",
+                "the forest", "sons of the forest", "devour", "little nightmares", "layers of fear", "dead space",
+                "until dawn", "visage", "pacify", "labyrinthine", "mortuary assistant", "poppy playtime", "granny",
+                "backrooms", "fears to fathom", "miside", "scp", "the quarry", "evil dead", "dying light", "white noise",
+                "ghost watchers", "demonologist", "forewarned", "in silence", "the texas chain saw", "friday the 13th",
+                "bendy and the ink machine", "hello neighbor", "madison", "signalis", "the evil within", "dredge")
+MUSIC_CTL = os.getenv("MUSIC_CTL_URL", "http://127.0.0.1:8765")
+horror_cache: dict[str, bool] = {}                       # «appid:123» / «n:назва» → хорор?
+horror_seen: dict[tuple[int, int, str], dict] = {}       # (guild, user, гра) → {at, delay, done}
+horror_last: dict[int, int] = {}                         # канал → коли востаннє лякали
+
+
+def _norm_game(name: str) -> str:
+    return re.sub(r"[^\w:.]+", " ", name.casefold()).strip()
+
+
+async def is_horror(client: httpx.AsyncClient, name: str, appid: int | None) -> bool:
+    n = _norm_game(name)
+    if any(re.search(rf"(?<!\w){re.escape(h)}(?!\w)", n) for h in HORROR_NAMES):
+        return True
+    key = f"appid:{appid}" if appid else f"n:{n}"
+    if key in horror_cache:
+        return horror_cache[key]
+    saved = db.meta(f"horror:{key}")
+    if saved is not None:
+        horror_cache[key] = saved == "1"
+        return horror_cache[key]
+    verdict = False
+    try:
+        if not appid:   # гра з Discord — шукаємо її в Steam за назвою
+            r = await client.get("https://store.steampowered.com/api/storesearch/",
+                                 params={"term": name, "l": "english", "cc": "US"}, timeout=10)
+            items = r.json().get("items") or []
+            hit = next((i for i in items if _norm_game(i.get("name", "")) == n), None)
+            appid = hit["id"] if hit else None
+        if appid:
+            r = await client.get("https://steamspy.com/api.php", params={"request": "appdetails", "appid": appid}, timeout=15)
+            tags = set((r.json().get("tags") or {}).keys())
+            verdict = bool(tags & HORROR_TAGS)
+    except (httpx.HTTPError, ValueError, KeyError) as e:
+        log.info("horror check %r failed: %s", name, e)
+        return False                                     # не кешуємо — спробуємо наступного разу
+    horror_cache[key] = verdict
+    db.set_meta(f"horror:{key}", "1" if verdict else "0")
+    return verdict
+
+
+def playing_now(g: discord.Guild, m: discord.Member) -> list[tuple[str, int | None]]:
+    out = [(a.name, None) for a in m.activities
+           if a.type == discord.ActivityType.playing and getattr(a, "name", None)]
+    for (gid, uid, _sid), (rid, appid) in game_open.items():
+        if gid == g.id and uid == m.id:
+            row = db.q("SELECT name FROM games WHERE id=?", (rid,))
+            if row and row[0]["name"]:
+                out.append((row[0]["name"], appid))
+    return out
+
+
+@tasks.loop(seconds=60)
+async def horror_loop():
+    now = now_ts()
+    alive: set[tuple[int, int, str]] = set()
+    async with httpx.AsyncClient() as client:
+        for g in bot.guilds:
+            for ch in g.voice_channels:
+                if ch.name == TRAP_CHANNEL:
+                    continue
+                for m in ch.members:
+                    if m.bot:
+                        continue
+                    for name, appid in playing_now(g, m):
+                        if not await is_horror(client, name, appid):
+                            continue
+                        k = (g.id, m.id, _norm_game(name))
+                        alive.add(k)
+                        st = horror_seen.setdefault(k, {"at": now, "delay": random.randint(15 * 60, 30 * 60), "done": False})
+                        if st["done"] or now - st["at"] < st["delay"]:
+                            continue
+                        if now - horror_last.get(ch.id, 0) < HORROR_CH_COOLDOWN:
+                            st["done"] = True
+                            continue
+                        st["done"] = True
+                        horror_last[ch.id] = now
+                        try:
+                            r = await client.post(f"{MUSIC_CTL}/trap", timeout=20, json={
+                                "guild": g.id, "channel": ch.id, "query": HORROR_SOUND,
+                                "volume": HORROR_VOLUME, "seconds": HORROR_SECONDS})
+                            log.info("horror: %s грає в %s у %s → музичний бот %s", m, name, ch.name, r.status_code)
+                        except httpx.HTTPError as e:
+                            log.info("horror: музичний бот не відповів: %s", e)
+    for k in list(horror_seen):          # перестав грати або вийшов з войсу — наступного разу знову можна
+        if k not in alive:
+            horror_seen.pop(k, None)
+
+
+@horror_loop.before_loop
+async def _horror_wait():
+    await bot.wait_until_ready()
 
 
 # ─── Музика (дані пише музичний бот) ────────────────────────────────────────
