@@ -11,6 +11,7 @@ import asyncio
 import datetime as dt
 import html
 import json
+import re
 import time
 from urllib.parse import urlencode
 
@@ -146,7 +147,22 @@ def _active(path: str) -> str:
     return ""
 
 
+_RE_BACK = re.compile(r'<p>\s*<a class="(?:k-btn|btn)" href="/kino[^"]*">←[^<]*</a>\s*</p>|'
+                      r'<a(?: class="(?:k-btn|btn)")? href="/kino[^"]*">←[^<]*</a>(?:\s*·\s*)?')
+_RE_H1 = re.compile(r'<div class="head"><div><h1>(?:[^\w<&]{1,4}\s+)?')
+_RE_CARDH1 = re.compile(r'<section class="card"><h1(?: class="k-h1")?>(?:[^\w<&]{1,4}\s+)?(.*?)</h1>')
+
+
+def legacy(body: str) -> str:
+    """Старі сторінки всередині нового меню: заголовок без емодзі в стилі нового, без «← до кінозалу» (є меню зліва).
+    Решту (картки, кнопки, таблиці) підтягує kino2.css під .kn-main."""
+    body = _RE_BACK.sub("", body)
+    body = _RE_CARDH1.sub(r'<div class="head kn-lh"><div><h1>\1</h1></div></div><section class="card">', body, count=1)
+    return _RE_H1.sub('<div class="head kn-lh"><div><h1>', body)
+
+
 def shell(body: str, uid: int) -> str:
+    body = legacy(body)
     path = W._path.get().split("?")[0]
     if path in ("/kino/wish", "/kino/later"):         # старі сторінки — тепер вкладки «Улюбленого»
         body = fav_tabs("common" if path == "/kino/wish" else "mine") + body
@@ -791,6 +807,11 @@ async def kino_tmdb_page(request: Request, kind: str, tid: int):
     tr = info.get("trailer")
     tr_btn = (f'<button type="button" class="kn-btn kn-ghost" id="kntr" data-yt="{esc(tr)}">▶ Трейлер</button>' if tr else "")
     q_find = basic["title"] + (f" {basic['year']}" if basic.get("year") else "")
+    lkey = kinorecs.later_key(None, kind, tid)
+    later = kinofun.later_form(K.csrf_token(request), lkey, kinorecs.later_has(core.db, user["id"], lkey), f"/kino/t/{kind}/{tid}",
+                               kind=kind, tmdb_id=tid, title=basic["title"], year=basic.get("year"), poster=basic.get("poster")
+                               ).replace('class="k-btn k-later on"', 'class="kn-btn kn-ghost kn-on"').replace(
+                                   'class="k-btn k-later"', 'class="kn-btn kn-ghost"').replace('class="k-laterf"', 'class="kn-f"')
     hero = (f'<section class="kn-hero" id="knhero">{img}<div class="kn-hshade"></div>'
             f'<a class="kn-back" href="/kino/find">‹ Пошук</a>'
             f'<div class="kn-htx"><span class="kn-pill">З TMDB · у кінозалі ще нема'
@@ -799,7 +820,7 @@ async def kino_tmdb_page(request: Request, kind: str, tid: int):
             'і бот почне качати.</span></span></span>'
             f'<h1>{esc(basic["title"])}</h1><div class="kn-facts">{esc(facts_s)}</div>'
             + (f'<p class="kn-ov">{esc(basic["overview"])}</p>' if basic.get("overview") else "")
-            + f'<div class="kn-acts"><a class="kn-btn kn-pri" href="#get">⬇ Скачати нам</a>{tr_btn}</div></div>'
+            + f'<div class="kn-acts"><a class="kn-btn kn-pri" href="#get">⬇ Скачати нам</a>{tr_btn}{later}</div></div>'
             '<div class="kn-trbox" id="kntrbox" hidden><button type="button" class="kn-btn kn-ghost kn-trx" id="kntrx">✕ Закрити трейлер</button></div>'
             '</section>')
     get = (f'<section class="kn-sec" id="get"><h2>Скачати нам</h2>'
@@ -966,6 +987,53 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
     pane_html = "".join(f'<section class="kn-pane" role="tabpanel" id="knpane-{k}" data-pane="{k}" aria-labelledby="kntab-{k}">'
                         f'{v}</section>' for k, v in panes)
     return f'{K.take_flash(request)}{note}{stage}{tab_html}<div class="kn-panes">{pane_html}</div>{report_dialog(name + (" · " + html.unescape(sub[0]) if series and sub else ""))}'
+
+
+# ─── Що подивитись (поради) ─────────────────────────────────────────────────
+
+def _rec_card(kind: str, tid: int, title: str, year, poster, rating, because: list, rel) -> str:
+    it = {"id": tid, "title": title, "year": year, "poster": poster}
+    sub = " · ".join(b for b in (str(year or ""), "серіал" if kind == "series" else "",
+                                 "є з українською" if rel else "") if b)
+    extra = (f'<span class="kn-why">бо: {esc(", ".join(because[:2]))}</span>' if because else "")
+    return card(f"/kino/t/{kind}/{tid}", it, f"★ {str(rating).replace('.', ',')}" if rating else "", sub, extra)
+
+
+async def recs(request: Request, user: dict):
+    uid, gid = user["id"], W.guild_id()
+    last = kinorecs.last_refresh(core.db, gid)
+    if (not last or time.time() - last > 3 * 86400) and not kinofun.RECS_BUSY["on"] and kino.TMDB_TOKEN:
+        K.spawn(kinofun.recs_refresh_job())
+    try:
+        mine = await kinorecs.candidates(core.db, gid, uid, 18)
+    except (httpx.HTTPError, ValueError):
+        mine = []
+    club_rows = kinorecs.club(core.db, gid)
+    rel_of = {(r["kind"], r["tmdb_id"]): json.loads(r["rel"]) for r in club_rows if r["rel"]}
+    busy = kinofun.RECS_BUSY["on"]
+    tok = K.csrf_token(request)
+    refresh = (f'<form method="post" action="/kino/recs/refresh" class="kn-f"><input type="hidden" name="csrf" value="{esc(tok)}">'
+               f'<button type="submit" class="kn-btn kn-ghost"{" disabled" if busy else ""}>{"Оновлюю…" if busy else "↻ Оновити"}</button></form>')
+    parts = [K.take_flash(request), _head("Що подивитись", "за вашими оцінками ⭐ і переглядами", refresh)]
+    if mine:
+        cards = "".join(_rec_card(p_["kind"], p_["tmdb_id"], p_["title"], p_["year"], p_["poster"], p_["rating"], p_["because"],
+                                  rel_of.get((p_["kind"], p_["tmdb_id"]))) for p_ in mine)
+        parts.append(f'<section class="kn-sec"><div class="kn-sh"><h2>Для тебе</h2>'
+                     f'<span class="kn-hs">натисни — трейлер, опис і «Скачати нам»</span></div><div class="kn-grid">{cards}</div></section>')
+    else:
+        parts.append('<section class="kn-sec"><h2>Для тебе</h2><p class="kn-hint">Поки замало даних: оціни ⭐ кілька серій чи '
+                     'фільмів, які подивився(-лась), — і тут зʼявляться поради саме для тебе.</p></section>')
+    avail = [r for r in club_rows if r["rel"]][:18]
+    if avail:
+        cards = "".join(_rec_card(r["kind"], r["tmdb_id"], r["title"], r["year"], r["poster"], r["rating"],
+                                  json.loads(r["because"] or "[]"), json.loads(r["rel"])) for r in avail)
+        upd = time.strftime("%d.%m %H:%M", time.localtime(last)) if last else "—"
+        parts.append(f'<section class="kn-sec"><div class="kn-sh"><h2>Для всього клубу</h2>'
+                     f'<span class="kn-hs">є на Толоці з українською · перевірено {upd}</span></div>'
+                     f'<div class="kn-grid">{cards}</div></section>')
+    elif busy:
+        parts.append('<p class="kn-hint">Шукаю поради для клубу на Толоці — хвилинка, онови сторінку.</p>')
+    return K.kpage("Що подивитись", "".join(parts), user)
 
 
 # ─── Історія: по днях, «Моя / Усіх», «Продовжити» ──────────────────────────

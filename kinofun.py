@@ -487,6 +487,9 @@ async def later_page(request: Request):
     user, deny = await K.kgate(request)
     if deny:
         return deny
+    import kinonew
+    if kinonew.is_new(user["id"]):                      # у новому вигляді «Мій список» — вкладка «Улюблене»
+        return RedirectResponse("/kino/fav", status_code=303)
     tok = K.csrf_token(request)
     rows = kinorecs.later_list(core.db, W.guild_id(), user["id"])
     items = []
@@ -536,6 +539,9 @@ async def recs_page(request: Request):
     user, deny = await K.kgate(request)
     if deny:
         return deny
+    import kinonew                                     # новий вигляд — постерами (імпорт тут: kinonew імпортує kinofun)
+    if kinonew.is_new(user["id"]):
+        return await kinonew.recs(request, user)
     uid, gid = user["id"], W.guild_id()
     tok = K.csrf_token(request)
     last = kinorecs.last_refresh(core.db, gid)

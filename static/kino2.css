@@ -381,3 +381,30 @@ th.kn-num { text-align: right; }
   .kn-hgo { grid-column: 2; justify-self: start; }
 }
 .kn-hb .bar i, .kn-tbl .bar i { background: #c6ef5f; }
+
+/* ── старі сторінки всередині нового вигляду: ті самі деталі, новий стиль ── */
+.kn-main .head { display: flex; align-items: flex-end; gap: 12px 18px; padding: 34px 0 16px; margin-bottom: 24px;
+  border-bottom: 2px solid var(--text); flex-wrap: wrap; justify-content: flex-start; }
+.kn-main .head > div:first-child { flex: 1 1 320px; }
+.kn-main .head h1 { margin: 0; font-family: var(--display, serif); font-weight: 800; font-size: 40px; line-height: 1.05; }
+.kn-main .head p { color: var(--text-3); font-size: 15px; margin: 8px 0 0; max-width: 70ch; }
+.kn-main .head form { margin: 0; }
+.kn-main .card { background: none; border: 1px solid var(--line); border-radius: 16px; padding: 20px 22px; box-shadow: none; }
+.kn-main .card .card { background: rgba(128, 128, 128, .06); }
+.kn-main section.card > h2, .kn-main .card > h2 { font-family: var(--display, serif); font-size: 22px; font-weight: 800; margin: 0 0 12px; }
+.kn-main .k-btn, .kn-main .btn, .kn-main .k-later { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 18px;
+  border-radius: 999px; border: 0; background: rgba(128, 128, 128, .18); color: inherit; font: inherit; font-size: 14px;
+  font-weight: 700; text-decoration: none; cursor: pointer; white-space: nowrap; }
+.kn-main .k-btn:hover, .kn-main .btn:hover, .kn-main .k-later:hover { background: rgba(128, 128, 128, .3); text-decoration: none; }
+.kn-main .k-later.on { background: rgba(198, 239, 95, .2); color: inherit; }
+.kn-main button[type=submit]:not(.kn-btn):not(.kn-mi):not(.kn-mini):not(.k-btn):not(.btn):not(.kn-fi) { border-radius: 999px; }
+.kn-main input[type=search], .kn-main input[type=text], .kn-main input[name=q], .kn-main textarea, .kn-main select {
+  border-radius: 12px; }
+.kn-main .kpis .kpi { background: none; border: 1px solid var(--line); }
+.kn-main .empty { border: 1px dashed var(--line-2); border-radius: 16px; background: none; }
+.kn-main .tbl-wrap { border: 1px solid var(--line); border-radius: 14px; }
+body.kn-body.kn-light .kn-main .card .card { background: rgba(0, 0, 0, .03); }
+.kn-why { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 8px 7px; font-size: 12px; line-height: 1.25; color: #fff;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .85)); border-radius: 0 0 12px 12px; }
+.kn-btn.kn-on { background: rgba(198, 239, 95, .22); }
+.kn-hero .kn-btn.kn-on { background: rgba(198, 239, 95, .35); color: #fff; }

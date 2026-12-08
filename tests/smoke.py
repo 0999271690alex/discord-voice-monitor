@@ -85,7 +85,7 @@ def main() -> None:
     if iid:
         pages += [f"/kino/{iid}", f"/kino/api/play/{iid}"]
     for p in pages:
-        text = get(p)
+        text = get(p, want=(200, 303) if p == "/kino/later" else (200,))   # новий вигляд: «Мій список» → /kino/fav
         if p in ("/", "/kino") and "/logout" not in text:
             fails.append(f"GET {p}: сторінка не для залогіненого (нема «Вийти»)")
 
