@@ -107,6 +107,7 @@ def limit_gb(uid: int) -> float:
 
 kino_engine.limit_for = lambda uid: W.KINOLOH_GB if kino_limited(uid) else None
 VIEWER: "contextvars.ContextVar[int]" = contextvars.ContextVar("kino_viewer", default=0)
+REQ: "contextvars.ContextVar[Request | None]" = contextvars.ContextVar("kino_req", default=None)   # для CSRF у kinonew
 
 
 def can_delete(uid: int, it=None) -> bool:
@@ -167,6 +168,7 @@ async def kgate(request: Request):
 <p class="muted">Ти увійшов(-ла) як {esc(W.dirs.name(uid))}.</p>
 <p><a class="btn" href="/logout">Вийти</a></p></div>""", user, status=403)
     VIEWER.set(int(uid))
+    REQ.set(request)
     return user, None
 
 
@@ -459,6 +461,8 @@ async def kino_catalog(request: Request):
     if deny:
         return deny
     uid = user["id"]
+    if kinonew.is_new(uid):
+        return await kinonew.catalog(request, user)
     gid = W.guild_id()
     rows = core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND state!='removed' ORDER BY COALESCE(ready_ts, ts) DESC",
                      (gid,))
@@ -1115,8 +1119,15 @@ def dock_html(active: str) -> str:
 def kpage(title: str, body: str, user: dict | None, status: int = 200, player: bool = False,
           refresh: int = 0, dock: str = "") -> HTMLResponse:
     """Звичайна сторінка сайту + стилі й скрипти кінозалу. dock — шлях активного пункту нижнього меню (телефон)."""
-    if dock and user:
-        body += dock_html(dock)
+    uid = VIEWER.get() if user else 0
+    new = kinonew.is_new(uid)
+    if new:                                          # новий вигляд: меню зліва замість нижнього
+        body = kinonew.shell(body, uid)
+    else:
+        if dock and user:
+            body += dock_html(dock)
+        if kinonew.want_offer(uid) and REQ.get() is not None:
+            body = kinonew.offer(W._path.get()) + body
     resp = W.page(title, body, user, active="/kino", status=status)
     extra = f'<link rel="stylesheet" href="{W.asset("kino.css")}">'
     if refresh:
@@ -1125,6 +1136,8 @@ def kpage(title: str, body: str, user: dict | None, status: int = 200, player: b
         extra += f'<script src="{W.asset("hls.min.js")}" defer></script>'
     extra += f'<script src="{W.asset("kino.js")}" defer></script>'
     doc = resp.body.decode().replace("</head>", extra + "\n</head>", 1)
+    if uid:
+        doc = kinonew.wrap(doc, new, uid)
     return HTMLResponse(doc, status_code=status, headers={"Cache-Control": "no-store"})
 
 
@@ -2840,3 +2853,4 @@ import kinofun  # noqa: E402
 import kinoguide  # noqa: E402,F401 — довідник «Що означає якість»
 import seedweb  # noqa: E402,F401 — роздача в браузері «Разом» (звук на льоту)
 import kinotmdb  # noqa: E402 — реакції, бажане, рулетка, «хто дивиться» (маршрути реєструються при імпорті)
+import kinonew  # noqa: E402 — новий вигляд (макет F): меню зліва, Афіша, списки, пошук з TMDB

@@ -89,6 +89,7 @@ def _load_static() -> dict[str, tuple[bytes, str, str]]:
     for name, ctype in (("app.css", "text/css"), ("app2.css", "text/css"), ("app.js", "text/javascript"),
                         ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
                         ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript"),
+                        ("kino2.css", "text/css"), ("kino2.js", "text/javascript"),
                         ("nav.js", "text/javascript")):
         with open(os.path.join(STATIC, name), "rb") as f:
             data = f.read()

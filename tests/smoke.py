@@ -107,6 +107,40 @@ def main() -> None:
                 fails.append(f"POST /kino/later не перемикає ({states})")
             print("  later toggle:", states)
 
+    # Новий вигляд кінозалу (kinonew): пропозиція в старому → «Спробувати» → ті самі сторінки в новому.
+    old = get("/kino")
+    m = re.search(r'name="csrf" value="([^"]+)"', old)
+    if "kn-offer" not in old and "kino_ui" not in old:
+        print("  (пропозиції нема — людина вже вибирала вигляд)")
+    if m:
+        r = cl.post("/kino/ui", data={"csrf": m.group(1), "v": "new", "next": "/kino"}, headers={"origin": HOST},
+                    follow_redirects=True)
+        if r.status_code != 200 or "kn-rail" not in r.text:
+            fails.append(f"POST /kino/ui v=new: {r.status_code}, меню зліва {'є' if 'kn-rail' in r.text else 'нема'}")
+        new_pages = ["/kino", "/kino/series", "/kino/seeds", "/kino/seeds?s=soon", "/kino/find", "/kino/find?q=дюна",
+                     "/kino/api/find?q=дюна", "/kino/t/movie/693134", "/kino/history", "/kino/quality", "/kino/manage"]
+        if iid:
+            new_pages.append(f"/kino/{iid}")
+        for p in new_pages:
+            text = get(p, want=(200, 303))
+            if p.startswith("/kino/api/"):
+                continue
+            if text and "kn-rail" not in text and "Location" not in text:
+                fails.append(f"GET {p}: нема меню нового вигляду")
+            if "{{" in text or "None</" in text:
+                fails.append(f"GET {p}: невідрендерений шматок")
+        m2 = re.search(r'name="csrf" value="([^"]+)"', get("/kino"))
+        if m2:
+            r = cl.post("/kino/ui", data={"csrf": m2.group(1), "v": "theme", "next": "/kino"}, headers={"origin": HOST},
+                        follow_redirects=True)
+            if "kn-light" not in r.text:
+                fails.append("світла тема не вмикається")
+            r = cl.post("/kino/ui", data={"csrf": m2.group(1), "v": "old", "next": "/kino"}, headers={"origin": HOST},
+                        follow_redirects=True)
+            if "kn-rail" in r.text:
+                fails.append("«Повернути старий вигляд» не спрацював")
+        print("  новий вигляд: ок")
+
 
 try:
     main()
