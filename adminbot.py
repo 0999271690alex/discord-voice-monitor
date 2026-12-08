@@ -900,6 +900,12 @@ async def trap_song(ch: discord.VoiceChannel) -> bool:
 @bot.event
 async def on_voice_state_update(m: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
     if m.bot:
+        # у «10й» пісню мають чути всі: якщо бота заглушили на сервері — знімаємо (свій «заглушити для мене» не знімеш)
+        if is_trap(after.channel) and (after.mute or after.deaf):
+            try:
+                await m.edit(mute=False, deafen=False, reason="10й: пісню мають чути всі")
+            except discord.HTTPException as e:
+                log.warning("10й: не вийшло розглушити %s: %s", m, e)
         # музичний бот доспівав і вийшов з «10й» — хто там лишився (той, хто пройшов 6-й раз), теж геть
         if is_trap(before.channel) and before.channel != after.channel:
             for x in list(before.channel.members):
