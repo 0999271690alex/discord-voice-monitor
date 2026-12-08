@@ -579,6 +579,8 @@
     return st.pos + (st.playing ? (performance.now() - st.recv) / 1000 : 0);
   }
   function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+  // для нового вигляду (kino2.js): картка кінця серії шле подію всій кімнаті; false — дивишся сам
+  window.knRoomSend = function (o) { if (!room || !ws || ws.readyState !== 1) return false; send(o); return true; };
   // Діагностика для сервера: коли плеєр чекав завантаження або стрибав — щоб знайти, звідки підвисання
   var lastDiag = 0;
   function diag(kind, val, why) {
@@ -693,6 +695,7 @@
     try { d = JSON.parse(e.data); } catch (x) { return; }
     if (d.t === 'pong') { rtt = performance.now() - d.c; return; }
     if (d.t === 'react') { fly(d.e, d.by === me ? '' : d.name); bump(d.pos); return; }
+    if (d.t === 'end') { document.dispatchEvent(new CustomEvent('kn-end', { detail: d })); return; }
     if (d.t !== 'state') return;
     var pos = d.pos + (d.playing ? rtt / 2000 : 0);
     st = { playing: d.playing, pos: pos, recv: performance.now() };

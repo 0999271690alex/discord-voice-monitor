@@ -1385,6 +1385,9 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
                 f'<span class="k-nc-t">⏭ Наступна серія</span>'
                 f'<span class="k-nc-s">{esc(nlabel)}{" · " + esc(nname) if nname else ""}</span></a>')
         card0 = card.replace("@ID@", ' id="knextcard"')
+        ndur = fmt_time(ne["f"]["duration"]) if ne and ne["f"].get("duration") else ""
+        player = player.replace(' id="knext" ', f' id="knext" data-label="{esc(nlabel)}" data-name="{esc(nname or "")}"'
+                                f' data-dur="{esc(ndur)}" ', 1)
         rate = card0 + rate
         # на телефоні бокова колонка опиняється в самому низу — копія одразу під плеєром
         player += '<div class="k-nextm">' + card.replace("@ID@", "") + '</div>'
@@ -2109,6 +2112,14 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 if t != "seek":
                     if live:
                         kinofun.live_update(iid, n, room, force=True)
+            elif t == "end" and d.get("a") == "next":
+                # картка «Наступна серія» (новий вигляд): хтось натиснув — перемикаються всі в кімнаті
+                msg = {"t": "end", "a": d["a"], "by": str(uid), "name": W.dirs.name(uid)}
+                for peer in list(room.peers):
+                    try:
+                        await peer.send_json(msg)
+                    except Exception:  # noqa: BLE001
+                        pass
             elif live and t == "react" and d.get("e") in kinofun.REACTS:
                 pos = room.now_pos()
                 kinofun.save_react(iid, n, uid, pos, d["e"])

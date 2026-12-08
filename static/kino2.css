@@ -301,3 +301,23 @@ html.app .kn-seedst.kn-js .kn-pl { display: block; padding-top: 16px; }         
 .kn-kv { display: flex; gap: 32px; flex-wrap: wrap; padding: 16px 20px; border: 1px solid var(--line); border-radius: 14px; margin-bottom: 14px; max-width: 980px; }
 .kn-kv span { display: flex; flex-direction: column; gap: 2px; font-size: 16px; font-weight: 600; }
 .kn-kv small { color: var(--text-3); font-size: 13px; font-weight: 400; }
+
+/* ── кінець серії: картка «Далі» на титрах ── */
+body.kn-endcard #knext { display: none !important; }
+.kn-end { position: absolute; right: 24px; bottom: 72px; z-index: 5; width: min(340px, calc(100% - 48px));
+  padding: 16px 18px; border-radius: 14px; background: rgba(14, 16, 20, .92); color: #fff;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, .5); backdrop-filter: blur(6px); }
+.kn-end[hidden] { display: none; }
+.kn-end p { margin: 0; }
+.kn-end-k { font-size: .78rem; letter-spacing: .08em; text-transform: uppercase; opacity: .7; }
+.kn-end-t { font-weight: 700; font-size: 1.12rem; margin-top: 2px !important; }
+.kn-end-s { opacity: .75; font-size: .9rem; margin-top: 2px !important; }
+.kn-end-who { font-size: .88rem; margin-top: 8px !important; color: #c6ef5f; }
+.kn-end-b { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.kn-end-b button { flex: 1 1 auto; height: 42px; padding: 0 16px; font-size: 15px; }
+.kn-end .kn-ghost { color: #fff; background: rgba(255, 255, 255, .16); }
+.k-player:fullscreen .kn-end { bottom: 120px; right: 40px; }
+@media (max-width: 600px) {
+  .kn-end { right: 8px; bottom: 56px; width: calc(100% - 16px); padding: 12px; }
+  .kn-end-t { font-size: 1rem; }
+}
