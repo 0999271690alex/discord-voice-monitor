@@ -968,6 +968,96 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
     return f'{K.take_flash(request)}{note}{stage}{tab_html}<div class="kn-panes">{pane_html}</div>{report_dialog(name + (" · " + html.unescape(sub[0]) if series and sub else ""))}'
 
 
+# ─── Історія: по днях, «Моя / Усіх», «Продовжити» ──────────────────────────
+
+async def history(request: Request, user: dict):
+    uid = user["id"]
+    who_f = request.query_params.get("who", "me")
+    who_f = who_f if who_f in ("me", "all") else "me"
+    sql = ("SELECT w.uid, w.item_id, w.n, w.pos, w.dur, w.ts, k.id, k.title, k.year, k.kind, k.meta, k.state, k.poster "
+           "FROM kino_watch w JOIN kino_items k ON k.id=w.item_id WHERE k.guild_id=?")
+    args: tuple = (W.guild_id(),)
+    if who_f == "me":
+        sql += " AND w.uid=?"
+        args += (uid,)
+    rows = core.db.q(sql + " ORDER BY w.ts DESC", args)
+    pills = _pills("/kino/history", who_f, [("me", "Моя"), ("all", "Усіх")], "who")
+
+    def secs(r) -> float:
+        return max(0.0, min(r["pos"] or 0, r["dur"] or 0))
+
+    def done(r) -> bool:
+        return bool(r["dur"]) and r["pos"] >= r["dur"] * 0.93
+
+    head = _head("Історія", "що дивились і скільки часу")
+    if not rows:
+        return K.kpage("Історія", head + f'<div class="kn-sh">{pills}</div>'
+                       + '<p class="muted">Ще нічого не дивились — саме час почати.</p>', user)
+    total = sum(secs(r) for r in rows)
+    eps_done = {(r["item_id"], r["n"]) for r in rows if done(r)}
+    titles = {r["title"] for r in rows}
+    people: dict = {}
+    for r in rows:
+        p = people.setdefault(r["uid"], {"secs": 0.0, "done": 0, "last": 0})
+        p["secs"] += secs(r)
+        p["done"] += done(r)
+        p["last"] = max(p["last"], r["ts"])
+    kv = (f'<div class="kn-kv kn-rkv"><span><small>Переглянуто{"" if who_f == "me" else " разом"}</small>{K.fmt_hours(total)}</span>'
+          f'<span><small>Досмотрено</small>{plural(len(eps_done), "серія чи фільм", "серії чи фільми", "серій і фільмів")}</span>'
+          f'<span><small>Назв</small>{len(titles)}</span>'
+          + (f'<span><small>Глядачів</small>{len(people)}</span>' if who_f == "all" else "") + '</div>')
+    parts = [head, f'<div class="kn-sh">{pills}</div>', kv]
+    if who_f == "all":
+        peak = max(p["secs"] for p in people.values()) or 1
+        trs = "".join(
+            f'<tr><td class="kn-rn">{i}</td><td><b>{esc(W.dirs.name(u))}</b>{W.bar(p["secs"], peak)}</td>'
+            f'<td class="kn-num">{K.fmt_hours(p["secs"])}</td><td class="kn-num">{p["done"]}</td>'
+            f'<td class="kn-num">{W.when(p["last"])}</td></tr>'
+            for i, (u, p) in enumerate(sorted(people.items(), key=lambda kv: -kv[1]["secs"]), 1))
+        parts.append('<details class="kn-sec kn-who2"><summary><h2>Хто скільки дивився</h2></summary><div class="kn-tw">'
+                     '<table class="kn-tbl"><thead><tr><th scope="col">#</th><th scope="col">Хто</th>'
+                     '<th scope="col" class="kn-num">Годин</th><th scope="col" class="kn-num">Досмотрено</th>'
+                     f'<th scope="col" class="kn-num">Востаннє</th></tr></thead><tbody>{trs}</tbody></table></div></details>')
+    days: dict = {}
+    for r in rows:
+        day = W.when(r["ts"], "%Y-%m-%d")
+        g = days.setdefault(day, {}).setdefault((r["item_id"], r["n"]), {"r": r, "who": []})
+        g["who"].append(r)
+    today = dt.datetime.now(core.TZ).date()
+    for day in sorted(days, reverse=True)[:45]:
+        d = dt.datetime.strptime(day, "%Y-%m-%d").date()
+        label = "Сьогодні" if d == today else "Учора" if (today - d).days == 1 else f"{d.day} {MONTHS[d.month - 1]}"
+        day_secs = sum(secs(x) for g in days[day].values() for x in g["who"])
+        items = []
+        for (iid, n), g in sorted(days[day].items(), key=lambda kv: -max(x["ts"] for x in kv[1]["who"])):
+            r = g["r"]
+            ep = ""
+            if r["kind"] == "series":
+                f = next((x for x in K.meta_of(r).get("files", []) if x["n"] == n), {"src": ""})
+                ep = K.ep_label(f, n)
+            ready = r["state"] == "ready"
+            mine = next((x for x in g["who"] if x["uid"] == uid), None)
+            pct = int(100 * min(1.0, (mine["pos"] or 0) / mine["dur"])) if mine and mine["dur"] else 0
+            if ready and mine and not done(mine):
+                act = (f'<a class="kn-btn kn-pri kn-hgo" href="/kino/{iid}?n={n}">▶ Продовжити з {K.fmt_time(mine["pos"] or 0)}</a>')
+            elif ready:
+                act = f'<a class="kn-btn kn-ghost kn-hgo" href="/kino/{iid}?n={n}">Ще раз</a>'
+            else:
+                act = '<span class="kn-hint">уже прибрали</span>'
+            who = ", ".join(f'{esc(W.dirs.name(x["uid"]))} · {K.fmt_hours(secs(x))}{" ✓" if done(x) else ""}'
+                            for x in sorted(g["who"], key=lambda x: -secs(x)))
+            together = '<span class="kn-pill">👥 разом</span>' if len(g["who"]) > 1 else ""
+            title = esc(r["title"]) + (f" ({r['year']})" if r["year"] else "")
+            link = f'<a href="/kino/{iid}?n={n}">{title}</a>' if ready else title
+            bar = W.bar(pct, 100) if mine and pct else ""
+            items.append(f'<li class="kn-hi">{K.poster_html(r, "kn-hpo")}<div class="kn-hb"><div class="kn-ht">{link}{together}</div>'
+                         + (f'<div class="kn-he">{esc(ep)}</div>' if ep else "")
+                         + f'<div class="kn-hw">{who}</div>{bar}</div>{act}</li>')
+        parts.append(f'<section class="kn-sec"><h3 class="kn-logd">{label} · {K.fmt_hours(day_secs)}</h3>'
+                     f'<ul class="kn-hl">{"".join(items)}</ul></section>')
+    return K.kpage("Історія", "".join(parts), user)
+
+
 # ─── Журнал кімнати (вкладка на сторінці серії / фільму) ────────────────────
 
 MONTHS = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня",

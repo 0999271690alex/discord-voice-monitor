@@ -1161,6 +1161,8 @@ async def kino_history(request: Request):
     user, deny = await kgate(request)
     if deny:
         return deny
+    if kinonew.is_new(user["id"]):
+        return await kinonew.history(request, user)
     rows = core.db.q("SELECT w.uid, w.item_id, w.n, w.pos, w.dur, w.ts, k.title, k.year, k.kind, k.meta, k.state "
                      "FROM kino_watch w JOIN kino_items k ON k.id=w.item_id WHERE k.guild_id=? ORDER BY w.ts DESC",
                      (W.guild_id(),))

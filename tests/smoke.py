@@ -119,7 +119,7 @@ def main() -> None:
             fails.append(f"POST /kino/ui v=new: {r.status_code}, меню зліва {'є' if 'kn-rail' in r.text else 'нема'}")
         new_pages = ["/kino", "/kino/catalog", "/kino/catalog?t=series&s=az", "/kino/catalog?t=movie", "/kino/seeds", "/kino/seeds?s=soon", "/kino/find", "/kino/find?q=дюна",
                      "/kino/api/find?q=дюна", "/kino/t/movie/693134", "/kino/history", "/kino/quality", "/kino/manage",
-                     "/kino/fav", "/kino/fav?t=others", "/kino/rating", "/kino/rating?p=month", "/kino/rating?p=all", "/kino/wish", "/kino/later"]
+                     "/kino/fav", "/kino/fav?t=others", "/kino/rating", "/kino/rating?p=month", "/kino/rating?p=all", "/kino/history?who=all", "/kino/wish", "/kino/later"]
         if iid:
             new_pages.append(f"/kino/{iid}")
         for p in new_pages:
