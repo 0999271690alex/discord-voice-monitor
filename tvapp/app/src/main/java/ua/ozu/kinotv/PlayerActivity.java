@@ -1,6 +1,8 @@
 package ua.ozu.kinotv;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -16,16 +18,22 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.OptIn;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
 
@@ -60,11 +68,14 @@ public class PlayerActivity extends Activity {
     private Integer nextN;
     private int nextIid;
     private double resume, dur0;
+    private String src;                    // посилання на потік (з токеном) — його ж відкриває VLC
+    private Double keepAt;                 // після оновлення посилання — продовжити звідси, а не з «resume»
 
     // спільний перегляд
     private WebSocket ws;
     private int wsGen, retry;
     private boolean closed, firstState;
+    private boolean open;                  // з'єднання відкрилось і «hello» вже пішов — можна пінгувати
     private Room st;                       // останній відомий стан кімнати
     private long rttMs, ignoreUntil, lastSave;
     private final Set<String> who = new HashSet<>();
@@ -119,16 +130,12 @@ public class PlayerActivity extends Activity {
         root.addView(mute, mp);
         view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) vis ->
                 mute.setVisibility(vis == View.VISIBLE && !ffFirst ? View.VISIBLE : View.GONE));
+        root.addView(problemPanel(), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         makePlayer();
 
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> {
-                        if (skipMode != 0 && !view.isControllerFullyVisible()) {
-                            if (skipMode == 1) introDismissed = true; else nextDismissed = true;
-                            showSkip(0);
-                        } else finish();
-                    });
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
         }
         load(want >= 0 ? want : null);
         h.postDelayed(tick, 1000);
@@ -144,7 +151,9 @@ public class PlayerActivity extends Activity {
         androidx.media3.exoplayer.DefaultRenderersFactory rf = new androidx.media3.exoplayer.DefaultRenderersFactory(this)
                 .setExtensionRendererMode(ffFirst
                         ? androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                        : androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+                        : androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                // вбудований розкодовувач не запустився (слабкий ТВ, HEVC/HDR) — пробувати наступний, а не падати
+                .setEnableDecoderFallback(true);
         player = new ExoPlayer.Builder(this, rf)
                 .setSeekBackIncrementMs(10_000)
                 .setSeekForwardIncrementMs(10_000)
@@ -155,7 +164,10 @@ public class PlayerActivity extends Activity {
         player.addListener(listener);
         view.setPlayer(player);
         // кнопки ▶/⏸ у віконці поверх програм і на екрані блокування; пауза звідти йде в кімнату, як з пульта
-        session = new androidx.media3.session.MediaSession.Builder(this, player).build();
+        // id — унікальний: два програвачі одночасно (подвійне «Дивитись», «Нема звуку?») з однаковим id падали
+        session = new androidx.media3.session.MediaSession.Builder(this, player)
+                .setId("kino-" + SystemClock.uptimeMillis() + "-" + System.identityHashCode(player))
+                .build();
     }
 
     private void noSound() {
@@ -272,13 +284,18 @@ public class PlayerActivity extends Activity {
 
     // ── Завантаження серії ──────────────────────────────────────────────────
 
-    private void load(Integer which) {
-        String path = seed != null
+    private String apiPath(Integer which) {
+        return seed != null
                 ? "/kino/api/seedplay/" + seed + (which != null ? "?i=" + which : "")
                 : "/kino/api/play/" + iid + (which != null ? "?n=" + which : "");
-        Net.getJson(path, this::start, err -> {
+    }
+
+    private void load(Integer which) {
+        Net.getJson(apiPath(which), this::start, err -> {
             if (closed) return;
-            toast("login".equals(err) ? "Спершу увійди в кінозал" : "Не вийшло: " + err);
+            if ("login".equals(err)) { expired(); return; }
+            if (reloading) { backoff(err); return; }             // оновлювали посилання, а мережа впала — пробуємо ще
+            toast("Не вийшло: " + err);
             finish();
         });
     }
@@ -298,6 +315,11 @@ public class PlayerActivity extends Activity {
             outro = j.isNull("outro") ? 0 : j.optDouble("outro", 0);
             introDismissed = nextDismissed = switching = false;
             showSkip(0);
+            errTries = 0;
+            reloading = false;
+            videoChecked = false;
+            h.removeCallbacks(retryPrep);
+            if (problem) hideProblem();
             String title = j.getString("title");
             String ep = j.optString("episode", "");
 
@@ -311,15 +333,17 @@ public class PlayerActivity extends Activity {
                         .setLabel(s.optString("label", null))
                         .build());
             }
+            src = j.getString("src");
             MediaItem item = new MediaItem.Builder()
-                    .setUri(j.getString("src"))
+                    .setUri(src)
                     // роздача — сам файл (MKV/MP4), тип програвач визначить сам; кінозал — HLS
                     .setMimeType(j.optBoolean("raw") ? null : MimeTypes.APPLICATION_M3U8)
                     .setSubtitleConfigurations(subs)
                     .setMediaMetadata(new MediaMetadata.Builder().setTitle(title).setSubtitle(ep).build())
                     .build();
             ignore(1500);
-            player.setMediaItem(item, (long) (resume * 1000));
+            player.setMediaItem(item, (long) ((keepAt != null ? keepAt : resume) * 1000));
+            keepAt = null;
             player.setPlayWhenReady(false);
             player.prepare();
             toast(ep.isEmpty() ? title : title + " · " + ep);
@@ -327,6 +351,7 @@ public class PlayerActivity extends Activity {
             st = null;
             firstState = true;
             who.clear();
+            closeWs();                                           // двічі start() (повтор load) — без зайвого з'єднання
             connect();
         } catch (Exception e) {
             toast("Дивна відповідь сервера");
@@ -340,7 +365,15 @@ public class PlayerActivity extends Activity {
         @Override
         public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
             if (!playWhenReady) savePos(true);
+            if (!started && !closed) {                           // не на екрані: грає — живемо, стоїть 15 хв — виходимо
+                h.removeCallbacks(bgQuit);
+                if (!playWhenReady) h.postDelayed(bgQuit, BG_QUIT_MS);
+            }
             if (ignoring() || reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) return;
+            if (bg && playWhenReady) {                           // ▶ з екрана блокування — дивимось (слухаємо) далі
+                leaveBg();
+                if (st != null && who.size() <= 1) { local("play"); return; }   // сам: звідси, а не з «віртуальної» позиції кімнати
+            }
             if (st != null && playWhenReady != st.playing) local(playWhenReady ? "play" : "pause");
         }
 
@@ -360,6 +393,8 @@ public class PlayerActivity extends Activity {
                     if (w > 0.3) diag("stall", w, "buffer");
                 }
                 bufFrom = 0;
+                errTries = 0;
+                reauth = false;
                 apply("load");
             }
             if (state == Player.STATE_ENDED) {
@@ -374,8 +409,12 @@ public class PlayerActivity extends Activity {
 
         @Override
         public void onPlayerError(PlaybackException e) {
-            toast("Помилка відтворення (" + e.getErrorCodeName() + ") — пробую ще…");
-            h.postDelayed(() -> { if (!closed) player.prepare(); }, 3000);
+            if (!closed) failed(e);
+        }
+
+        @Override
+        public void onTracksChanged(Tracks tracks) {
+            if (!closed) checkVideo(tracks);
         }
     };
 
@@ -432,10 +471,10 @@ public class PlayerActivity extends Activity {
 
     /** Підігнати програвач під стан кімнати. why — що сталось: play/pause/seek (дія людини), join/leave, load. */
     private void apply(String why) {
-        if (st == null || player.getPlaybackState() == Player.STATE_IDLE) return;
+        if (st == null || player.getPlaybackState() == Player.STATE_IDLE || problem || bg) return;
         ignore(600);
         double exp = expected();
-        boolean act = "play".equals(why) || "pause".equals(why) || "seek".equals(why) || !st.playing;
+        boolean act = "play".equals(why) || "pause".equals(why) || "seek".equals(why) || "resume".equals(why) || !st.playing;
         if (Math.abs(pos() - exp) > (act ? 1.0 : FAR) && (act || !jumpedRecently())) {
             diag("jump", pos() - exp, why);
             jump(exp + (st.playing ? 1 : 0), false);   // +1 с на довантаження
@@ -451,6 +490,7 @@ public class PlayerActivity extends Activity {
             if (closed) return;
             h.postDelayed(this, 1000);
             if (player.isPlaying()) savePos(false);
+            if (problem) return;                                 // на екрані повідомлення — кімнату не доганяємо
             updateSkip();
             if (st == null || ws == null || player.getPlaybackState() != Player.STATE_READY) return;
             double d = pos() - expected();
@@ -496,9 +536,11 @@ public class PlayerActivity extends Activity {
                 h.post(() -> {
                     if (gen != wsGen) return;
                     retry = 0;
+                    open = true;
                     send(obj("t", "hello", "pos", pos() > 1 ? pos() : resume));
-                    ping();
                     h.removeCallbacks(pinger);
+                    if (bg) return;                              // у фоні не пінгуємо — повернемось, тоді й почнемо
+                    ping();
                     h.postDelayed(pinger, 10_000);
                 });
             }
@@ -528,7 +570,7 @@ public class PlayerActivity extends Activity {
     private final Runnable pinger = new Runnable() {
         @Override
         public void run() {
-            if (closed) return;
+            if (closed || bg) return;
             ping();
             h.postDelayed(this, 10_000);
         }
@@ -538,21 +580,36 @@ public class PlayerActivity extends Activity {
         if (gen != wsGen || closed) return;
         h.removeCallbacks(pinger);
         ws = null;
+        open = false;
         st = null;
         player.setPlaybackSpeed(1f);
         if (code == 4403) {
-            toast("Спільний перегляд недоступний — дивишся сам(-а)");
-            if (!player.getPlayWhenReady()) player.play();
+            // сервер так само (403, не 401) відповідає, коли вхід закінчився: перевіряємо, чи сесія ще жива
+            Net.getJson(apiPath(n), j -> {
+                if (gen == wsGen && !closed) alone();
+            }, err -> {
+                if (closed) return;
+                if ("login".equals(err)) expired();
+                else if (gen == wsGen) alone();
+            });
             return;
         }
         retry = Math.min(retry + 1, 6);
         h.postDelayed(() -> { if (gen == wsGen && !closed) connect(); }, 1000L * retry);
     }
 
+    private void alone() {
+        toast("Спільний перегляд недоступний — дивишся сам(-а)");
+        if (!problem && !bg && !player.getPlayWhenReady()) player.play();
+    }
+
     private void closeWs() {
+        keepAt = null;                                           // оновлення посилання, якщо було, вже не актуальне
+        reloading = false;
         wsGen++;
         if (ws != null) ws.close(1000, "bye");
         ws = null;
+        open = false;
         st = null;
     }
 
@@ -624,7 +681,7 @@ public class PlayerActivity extends Activity {
 
     private void diag(String kind, double val, String why) {
         long now = SystemClock.elapsedRealtime();
-        if (ws == null || now - lastDiag < 2000) return;
+        if (!open || now - lastDiag < 2000) return;          // до «hello» сервер прийняв би це за привітання
         lastDiag = now;
         send(obj("t", "diag", "k", kind, "v", Math.round(val * 10) / 10.0,
                 "w", why == null ? "" : why, "pos", Math.round(pos())));
@@ -639,7 +696,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void enterPip() {
-        if (!pipAllowed() || closed) return;
+        if (android.os.Build.VERSION.SDK_INT < 26 || !pipAllowed() || closed) return;
         try {
             androidx.media3.common.VideoSize vs = player.getVideoSize();
             int w = vs.width > 0 ? vs.width : 16, hh = vs.height > 0 ? vs.height : 9;
@@ -662,8 +719,15 @@ public class PlayerActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration c) {
         super.onPictureInPictureModeChanged(inPip, c);
-        view.setUseController(!inPip);                           // у віконці — лише відео й субтитри
-        if (inPip) { view.hideController(); showSkip(0); }
+        view.setUseController(!inPip && !problem);               // у віконці — лише відео й субтитри
+        if (inPip) { view.hideController(); showSkip(0); return; }
+        // віконце закрили хрестиком (а не розгорнули): Android зупиняє програвач — виходимо, як раніше
+        leftPipAt = SystemClock.elapsedRealtime();
+        if (!started && !closed) { shutdown(); finish(); }
+    }
+
+    private boolean inPip() {
+        return android.os.Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode();
     }
 
     // ── Пульт ───────────────────────────────────────────────────────────────
@@ -675,17 +739,11 @@ public class PlayerActivity extends Activity {
             if (e.getAction() == KeyEvent.ACTION_DOWN && nextN != null) goNext();
             return true;
         }
+        if (problem) return super.dispatchKeyEvent(e);          // повідомлення: стрілки й OK — по його кнопках
         if (skipMode != 0 && !view.isControllerFullyVisible()) {
-            // кнопка поверх відео: OK — натиснути, «Назад» — сховати до кінця серії
+            // кнопка поверх відео: OK — натиснути, «Назад» (goBack) — сховати до кінця серії
             if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) {
                 if (e.getAction() == KeyEvent.ACTION_UP) onSkip();
-                return true;
-            }
-            if (k == KeyEvent.KEYCODE_BACK) {
-                if (e.getAction() == KeyEvent.ACTION_UP) {
-                    if (skipMode == 1) introDismissed = true; else nextDismissed = true;
-                    showSkip(0);
-                }
                 return true;
             }
         }
@@ -711,21 +769,333 @@ public class PlayerActivity extends Activity {
         return view.dispatchKeyEvent(e) || super.dispatchKeyEvent(e);
     }
 
+    /** «Назад»: кнопка поверх відео — сховати її до кінця серії, інакше — вийти з програвача. */
+    private void goBack() {
+        if (skipMode != 0 && !view.isControllerFullyVisible()) {
+            if (skipMode == 1) introDismissed = true; else nextDismissed = true;
+            showSkip(0);
+        } else finish();
+    }
+
+    /**
+     * «Назад» на Android до 13 і там, де новий жест не ввімкнено: система кличе це на відпусканні кнопки
+     * (пульт ТВ, кнопка телефона). Android 13+ з новим жестом іде через OnBackInvokedCallback вище —
+     * androidx.activity тут нема, тож для старих систем інакше ніяк.
+     */
+    @SuppressLint("GestureBackNavigation")
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        goBack();
+    }
+
     private void toast(String text) {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    // ── Помилки відтворення ─────────────────────────────────────────────────
+
+    // Мережа: пробуємо ще через 3, 6, 12, 24, 30 с, потім — повідомлення з «Спробувати ще»
+    private static final int[] BACKOFF = {3, 6, 12, 24, 30};
+    private int errTries;
+    private boolean reauth;                // уже оновлювали посилання на потік (токен) після 401/403
+    private boolean videoChecked;          // доріжку з картинкою для цієї серії вже перевірили
+    private boolean reloading;             // чекаємо нове посилання (load після 401/403)
+    private final Runnable retryPrep = () -> { if (!closed && !this.problem) retryNow(); };
+
+    private void retryNow() {
+        if (reloading) load(n); else player.prepare();
+    }
+
+    private void failed(PlaybackException e) {
+        int c = e.errorCode;
+        if (isCodecError(c)) {
+            Format f = e instanceof ExoPlaybackException && ((ExoPlaybackException) e).type == ExoPlaybackException.TYPE_RENDERER
+                    ? ((ExoPlaybackException) e).rendererFormat : null;
+            if (f != null && MimeTypes.isAudio(f.sampleMimeType) && !ffFirst) {
+                h.post(this::noSound);                           // звук не розкодувався — хай спробує FFmpeg у програмі
+                return;
+            }
+            if (f == null) f = player.getVideoFormat();
+            diag("cant", c, e.getErrorCodeName());
+            cantPlay(describe(f), false);
+            return;
+        }
+        int http = httpCode(e);
+        if (c == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && (http == 401 || http == 403)) {
+            if (reauth) { expired(); return; }                   // свіже посилання теж не пускають — вхід закінчився
+            reauth = true;
+            h.removeCallbacks(retryPrep);
+            closeWs();
+            keepAt = pos();                                      // після closeWs: він скидає keepAt
+            reloading = true;
+            load(n);                                             // той самий шлях, що й на старті: новий токен
+            return;
+        }
+        backoff(e.getErrorCodeName());
+    }
+
+    private void backoff(String why) {
+        if (errTries < BACKOFF.length) {
+            int sec = BACKOFF[errTries++];
+            toast("Помилка відтворення (" + why + ") — пробую ще через " + sec + " с…");
+            h.removeCallbacks(retryPrep);
+            h.postDelayed(retryPrep, sec * 1000L);
+            return;
+        }
+        showProblem("Не вдається завантажити відео (" + why + ").\nПеревір інтернет і Tailscale.",
+                "🔄 Спробувати ще", () -> {
+                    hideProblem();
+                    errTries = 0;
+                    retryNow();
+                    resync(true);
+                }, null, null);
+    }
+
+    private static boolean isCodecError(int c) {
+        return c == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+                || c == PlaybackException.ERROR_CODE_DECODING_FAILED
+                || c == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+                || c == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+                || c == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                || c == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+                || c == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                || c == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED;
+    }
+
+    private static int httpCode(Throwable t) {
+        for (int i = 0; t != null && i < 6; i++, t = t.getCause())
+            if (t instanceof HttpDataSource.InvalidResponseCodeException)
+                return ((HttpDataSource.InvalidResponseCodeException) t).responseCode;
+        return 0;
+    }
+
+    /** Є доріжка з картинкою, але жодна не грає (пристрій не вміє кодек) — звук ішов би по чорному екрану. */
+    private void checkVideo(Tracks tracks) {
+        if (videoChecked || problem || tracks.isEmpty()) return;
+        Format vf = null;
+        boolean ok = false;
+        for (Tracks.Group g : tracks.getGroups()) {
+            if (g.getType() != C.TRACK_TYPE_VIDEO) continue;
+            if (vf == null && g.length > 0) vf = g.getTrackFormat(0);
+            if (g.isSelected()) ok = true;
+        }
+        if (vf == null) return;                                  // картинки в цьому файлі нема взагалі
+        videoChecked = true;
+        if (ok) return;
+        diag("cant", 0, "novideo");
+        cantPlay(describe(vf), true);
+    }
+
+    private void cantPlay(String what, boolean audioOk) {
+        showProblem("Цей пристрій не тягне це відео" + (what.isEmpty() ? "" : " (" + what + ")") + ".",
+                "📺 Відкрити у VLC", () -> { if (src != null) MainActivity.openVlc(this, src); },
+                audioOk ? "🎧 Слухати без картинки" : null, () -> {
+                    hideProblem();
+                    resync(true);
+                });
+    }
+
+    /** «H.265, 3840×2160, HDR10» — що саме не тягне. */
+    private static String describe(Format f) {
+        if (f == null) return "";
+        List<String> p = new ArrayList<>();
+        String m = f.sampleMimeType == null ? "" : f.sampleMimeType;
+        String name;
+        switch (m) {
+            case MimeTypes.VIDEO_H265: name = "H.265"; break;
+            case MimeTypes.VIDEO_H264: name = "H.264"; break;
+            case MimeTypes.VIDEO_AV1: name = "AV1"; break;
+            case MimeTypes.VIDEO_VP9: name = "VP9"; break;
+            case MimeTypes.VIDEO_DOLBY_VISION: name = "Dolby Vision"; break;
+            case MimeTypes.VIDEO_MPEG2: name = "MPEG-2"; break;
+            case MimeTypes.VIDEO_VC1: name = "VC-1"; break;
+            case MimeTypes.AUDIO_AC3: name = "AC3"; break;
+            case MimeTypes.AUDIO_E_AC3: name = "E-AC3"; break;
+            case MimeTypes.AUDIO_DTS: name = "DTS"; break;
+            case MimeTypes.AUDIO_DTS_HD: name = "DTS-HD"; break;
+            case MimeTypes.AUDIO_TRUEHD: name = "TrueHD"; break;
+            default: name = m.replaceFirst("^(video|audio)/", "");
+        }
+        if (!name.isEmpty()) p.add(name);
+        if (f.width > 0 && f.height > 0) p.add(f.width + "×" + f.height);
+        if (f.colorInfo != null && f.colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084) p.add("HDR10");
+        else if (f.colorInfo != null && f.colorInfo.colorTransfer == C.COLOR_TRANSFER_HLG) p.add("HLG");
+        return android.text.TextUtils.join(", ", p);
+    }
+
+    // ── Повідомлення посеред екрана (з кнопками для пульта) ──────────────────
+
+    private LinearLayout problemBox;
+    private TextView problemText;
+    private Button problemA, problemB;
+    private boolean problem;               // показане повідомлення: у себе пауза, кімнату не доганяємо
+
+    private View problemPanel() {
+        problemBox = new LinearLayout(this);
+        problemBox.setOrientation(LinearLayout.VERTICAL);
+        problemBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        GradientDrawable bgd = new GradientDrawable();
+        bgd.setCornerRadius(dp(16));
+        bgd.setColor(0xEE16161C);
+        problemBox.setBackground(bgd);
+        problemBox.setPadding(dp(36), dp(28), dp(36), dp(28));
+        problemText = new TextView(this);
+        problemText.setTextColor(Color.WHITE);
+        problemText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        problemText.setGravity(Gravity.CENTER);
+        problemText.setMaxWidth(dp(560));
+        problemBox.addView(problemText);
+        problemA = overlayButton();
+        problemB = overlayButton();
+        problemA.setId(View.generateViewId());
+        problemB.setId(View.generateViewId());
+        problemA.setNextFocusUpId(problemA.getId());            // фокус не тікає з повідомлення
+        problemB.setNextFocusDownId(problemB.getId());
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-2, -2);
+        bl.topMargin = dp(20);
+        problemBox.addView(problemA, bl);
+        LinearLayout.LayoutParams bl2 = new LinearLayout.LayoutParams(-2, -2);
+        bl2.topMargin = dp(12);
+        problemBox.addView(problemB, bl2);
+        TextView hint = new TextView(this);
+        hint.setText("«Назад» — вийти з програвача");
+        hint.setTextColor(0xFF9A9AA6);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-2, -2);
+        hl.topMargin = dp(18);
+        problemBox.addView(hint, hl);
+        problemBox.setVisibility(View.GONE);
+        return problemBox;
+    }
+
+    private void showProblem(String msg, String aText, Runnable a, String bText, Runnable b) {
+        if (closed) return;
+        problem = true;
+        h.removeCallbacks(retryPrep);
+        showSkip(0);
+        ignore(1000);                                            // пауза лише в себе — у кімнату не шлемо
+        player.setPlayWhenReady(false);
+        player.setPlaybackSpeed(1f);
+        view.hideController();
+        view.setUseController(false);
+        problemText.setText(msg);
+        problemA.setText(aText);
+        problemA.setVisibility(View.VISIBLE);
+        problemA.setOnClickListener(v -> a.run());
+        problemB.setVisibility(bText != null ? View.VISIBLE : View.GONE);
+        if (bText != null) {
+            problemB.setText(bText);
+            problemB.setOnClickListener(v -> b.run());
+        }
+        problemBox.setVisibility(View.VISIBLE);
+        problemA.requestFocus();
+    }
+
+    private void hideProblem() {
+        problem = false;
+        problemBox.setVisibility(View.GONE);
+        view.setUseController(!inPip());
+        view.requestFocus();
+    }
+
+    /** Знову як у кімнаті (після повідомлення чи повернення); сам(-а) — play лише якщо так просили. */
+    private void resync(boolean playAlone) {
+        if (closed || problem || bg) return;
+        if (st != null) apply("resume");
+        else if (ws == null && playAlone) player.play();
+    }
+
+    // ── Вхід закінчився ─────────────────────────────────────────────────────
+
+    private void expired() {
+        if (closed) return;
+        Toast.makeText(getApplicationContext(), "Вхід закінчився — увійди ще раз", Toast.LENGTH_LONG).show();
+        shutdown();
+        startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.EXTRA_RELOGIN, true)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
+    }
+
+    // ── Життєвий цикл ───────────────────────────────────────────────────────
+    // Екран заблокували / вийшли на хвилинку: лише в себе пауза, кімната й з'єднання лишаються,
+    // а коли повернулись — доганяємо кімнату. Іншим паузу не шлемо. Закрили програвач — усе звільняємо.
+
+    private boolean bg, started;
+    private long leftPipAt;
+    private static final long BG_QUIT_MS = 15 * 60_000L;   // довго не повертались і не грає — виходимо з кімнати
+    private final Runnable bgQuit = () -> { if (!closed) { shutdown(); finish(); } };
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        started = true;
+        h.removeCallbacks(bgQuit);
+        if (!bg || closed) return;
+        leaveBg();
+        hideBars();
+        // поки нас не було, повтор після помилки мережі скасували — пробуємо одразу
+        if (!problem && (reloading || player.getPlaybackState() == Player.STATE_IDLE && player.getMediaItemCount() > 0))
+            retryNow();
+        if (problem) return;
+        if (st != null && who.size() <= 1) {
+            // у кімнаті сам: сервер «грав» без нас — не перескакуємо вперед, а лишаємось на паузі там, де були,
+            // і кажемо це серверу; ▶ — і далі звідси
+            if (st.playing) local("pause");
+            else if (Math.abs(pos() - expected()) > 1) local("seek");
+            return;
+        }
+        resync(false);                                           // є інші — доганяємо їх
+    }
+
+    /**
+     * Знову на екрані (або ▶ з екрана блокування): синхронізація й пінг. Автовихід (bgQuit) тут не чіпаємо:
+     * поки екран не видно, його ставить/знімає onPlayWhenReadyChanged, а знімає остаточно onStart.
+     */
+    private void leaveBg() {
+        bg = false;
+        h.removeCallbacks(tick);
+        h.postDelayed(tick, 1000);
+        h.removeCallbacks(pinger);
+        if (open) h.post(pinger);                                // ще не відкрилось — onOpen почне сам, після «hello»
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        if (!closed) {                                           // вийшли з програвача — не ставимо паузу іншим
-            savePos(true);
-            closed = true;
-            h.removeCallbacksAndMessages(null);
-            closeWs();
-            if (session != null) session.release();
-            player.release();
-            finish();
+        started = false;
+        if (closed) return;
+        if (isFinishing() || SystemClock.elapsedRealtime() - leftPipAt < 1500) {   // вийшли / закрили віконце
+            shutdown();
+            if (!isFinishing()) finish();
+            return;
         }
+        if (inPip()) return;                                     // віконце на заблокованому екрані — хай грає
+        savePos(true);
+        bg = true;
+        ignore(1000);
+        player.setPlayWhenReady(false);
+        player.setPlaybackSpeed(1f);
+        h.removeCallbacks(tick);
+        h.removeCallbacks(pinger);                               // не «дивиться» для сервера, телефон не будимо
+        h.removeCallbacks(retryPrep);
+        h.removeCallbacks(bgQuit);
+        h.postDelayed(bgQuit, BG_QUIT_MS);
+    }
+
+    @Override
+    protected void onDestroy() {
+        shutdown();
+        super.onDestroy();
+    }
+
+    private void shutdown() {
+        if (closed) return;
+        savePos(true);
+        closed = true;
+        h.removeCallbacksAndMessages(null);
+        closeWs();
+        if (session != null) session.release();
+        player.release();
     }
 }

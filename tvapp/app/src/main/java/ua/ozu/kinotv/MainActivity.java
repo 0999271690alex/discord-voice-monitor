@@ -10,7 +10,6 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
-import android.view.KeyEvent;
 import android.view.WindowInsets;
 import android.content.pm.ActivityInfo;
 import android.view.View;
@@ -36,6 +35,8 @@ public class MainActivity extends Activity {
     private View fullView;                                       // відео сайту на весь екран
     private WebChromeClient.CustomViewCallback fullCb;
     private boolean reloadOnResume;
+    private long lastPlay;                                       // коли востаннє відкривали програвач
+    static final String EXTRA_RELOGIN = "relogin";               // програвач: вхід закінчився — на сторінку входу
 
     static boolean isTv(Context c) {
         UiModeManager m = (UiModeManager) c.getSystemService(Context.UI_MODE_SERVICE);
@@ -144,7 +145,8 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Нема браузера — скористайся Downloader", Toast.LENGTH_LONG).show();
             }
         });
-        if (state == null) web.loadUrl(Net.BASE + BuildConfig.START_PATH);
+        if (state == null) web.loadUrl(Net.BASE + (getIntent().getBooleanExtra(EXTRA_RELOGIN, false)
+                ? "/kino/login" : BuildConfig.START_PATH));
         else web.restoreState(state);
     }
 
@@ -165,17 +167,21 @@ public class MainActivity extends Activity {
         return Net.HOST.equals(Uri.parse(t).getHost()) ? t : null;
     }
 
-    /** Відкрити у VLC; нема VLC — Play Маркет на його сторінці. */
     void openVlc(String url) {
+        openVlc(this, url);
+    }
+
+    /** Відкрити у VLC; нема VLC — Play Маркет на його сторінці. Кличе і програвач («не тягне це відео»). */
+    static void openVlc(Activity a, String url) {
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(url), "video/*").setPackage(VLC));
+            a.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(url), "video/*").setPackage(VLC));
         } catch (android.content.ActivityNotFoundException e) {
-            Toast.makeText(this, "Спершу встанови VLC — відкриваю Play Маркет", Toast.LENGTH_LONG).show();
+            Toast.makeText(a, "Спершу встанови VLC — відкриваю Play Маркет", Toast.LENGTH_LONG).show();
             try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + VLC)));
+                a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + VLC)));
             } catch (android.content.ActivityNotFoundException e2) {
                 try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + VLC)));
+                    a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + VLC)));
                 } catch (android.content.ActivityNotFoundException ignored) {
                 }
             }
@@ -207,6 +213,18 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         web.saveState(out);
+    }
+
+    /** Програвач побачив, що вхід закінчився: показати сторінку входу. */
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        if (i.getBooleanExtra(EXTRA_RELOGIN, false)) {
+            reloadOnResume = false;                              // інакше reload() перебив би завантаження входу
+            exitFull();
+            web.loadUrl(Net.BASE + "/kino/login");
+        }
     }
 
     @Override
@@ -257,13 +275,16 @@ public class MainActivity extends Activity {
         web.loadUrl(Net.BASE + "/kino");
     }
 
+    /**
+     * «Назад» на Android до 13 і там, де новий жест не ввімкнено: система кличе це на відпусканні кнопки
+     * (пульт ТВ, кнопка телефона). Android 13+ з новим жестом іде через OnBackInvokedCallback вище —
+     * androidx.activity тут нема, тож для старих систем інакше ніяк.
+     */
+    @SuppressLint("GestureBackNavigation")
+    @SuppressWarnings("deprecation")
     @Override
-    public boolean dispatchKeyEvent(KeyEvent e) {
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {               // натискання ловимо, дію робимо на відпусканні
-            if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) goBack();
-            return true;
-        }
-        return super.dispatchKeyEvent(e);
+    public void onBackPressed() {
+        goBack();
     }
 
     /** Як іде оновлення — у рядок стану на сторінці /kino/app. */
@@ -280,11 +301,19 @@ public class MainActivity extends Activity {
 
     /** Те, що сайт може викликати зі сторінки. */
     private class Bridge {
+        /** Подвійне натискання «Дивитись» відкривало два програвачі — другий падав. Повтор за 1,5 с ігноруємо. */
+        private boolean tooSoon() {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - lastPlay < 1500) return true;
+            lastPlay = now;
+            return false;
+        }
+
         @JavascriptInterface
         public void play(int iid, int n) {
             runOnUiThread(() -> {
                 String cur = web.getUrl();
-                if (cur == null || !Net.HOST.equals(Uri.parse(cur).getHost())) return;
+                if (cur == null || !Net.HOST.equals(Uri.parse(cur).getHost()) || tooSoon()) return;
                 reloadOnResume = true;
                 startActivity(new Intent(MainActivity.this, PlayerActivity.class)
                         .putExtra(PlayerActivity.EXTRA_IID, iid).putExtra(PlayerActivity.EXTRA_N, n));
@@ -295,7 +324,7 @@ public class MainActivity extends Activity {
         public void playSeed(String h, int i) {
             runOnUiThread(() -> {
                 String cur = web.getUrl();
-                if (cur == null || !Net.HOST.equals(Uri.parse(cur).getHost()) || h == null || !h.matches("[0-9a-f]{40}")) return;
+                if (cur == null || !Net.HOST.equals(Uri.parse(cur).getHost()) || h == null || !h.matches("[0-9a-f]{40}") || tooSoon()) return;
                 startActivity(new Intent(MainActivity.this, PlayerActivity.class)
                         .putExtra(PlayerActivity.EXTRA_SEED, h).putExtra(PlayerActivity.EXTRA_N, i));
             });
