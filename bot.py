@@ -3495,7 +3495,7 @@ async def is_horror(client: httpx.AsyncClient, name: str, appid: int | None) -> 
     return verdict
 
 
-def playing_now(g: discord.Guild, m: discord.Member) -> list[tuple[str, int | None]]:
+def horror_playing(g: discord.Guild, m: discord.Member) -> list[tuple[str, int | None]]:
     out = [(a.name, None) for a in m.activities
            if a.type == discord.ActivityType.playing and getattr(a, "name", None)]
     for (gid, uid, _sid), (rid, appid) in game_open.items():
@@ -3518,7 +3518,7 @@ async def horror_loop():
                 for m in ch.members:
                     if m.bot:
                         continue
-                    for name, appid in playing_now(g, m):
+                    for name, appid in horror_playing(g, m):
                         if not await is_horror(client, name, appid):
                             continue
                         k = (g.id, m.id, _norm_game(name))
