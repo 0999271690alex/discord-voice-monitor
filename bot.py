@@ -399,6 +399,7 @@ class MonitorBot(commands.Bot):
         self.first_seen: dict[tuple[int, int], int | None] = {}  # (guild, user) → канал на момент першої події після старту
         self.announce: dict[int, list[str]] = {}           # guild → оголошення (досягнення, рекорди)
         self.last_left: dict[tuple[int, int], int] = {}    # (guild, user) → коли вийшов з войсу
+        self.trap_joins: dict[tuple[int, int], list[int]] = {}   # (guild, user) → коли заходив у «10й» (ачівка 😈 666)
         self.audit_seen: dict[int, dict[int, int]] = {}    # guild → {id запису аудиту: врахована к-сть}
         self.audit_lock: dict[int, asyncio.Lock] = {}
 
@@ -2359,6 +2360,8 @@ _SHAME = [
         lambda p: p["furniture"]),
     Ach("owl5", "🦉 Сова-алкоголік", "сидіти у войсі о 5 ранку в будній день", lambda p: p["owl5"]),
     Ach("doors", "🚪 Двері", "зайти у войс 10 разів за годину", lambda p: p["doors"], secret=True),
+    Ach("666", "😈 666", "пройти «10й» до кінця: зайти туди 6 разів за годину, хоч тебе й попереджали",
+        lambda p: p.get("trap666", False), secret=True, tier="shame"),
     Ach("ghost", "👻 Привид", "годину сидіти в каналі самому — і ніхто не прийшов", lambda p: p["ghost"]),
     Ach("alone2h", "🧍 Одинокий підар", "понад 2 години сидіти в каналі самому", lambda p: p["alone2h"],
         secret=True),
@@ -2858,6 +2861,11 @@ def after_voice_change(g: discord.Guild, uid: int, before_ch, after_ch, dur: int
             flags["dawn"] = lt.hour == 5
             left = bot.last_left.get(key)
             flags["boomerang"] = left is not None and ts - left <= 30
+        if after_ch.name == TRAP_CHANNEL and (before_ch is None or before_ch.id != after_ch.id):
+            tries = bot.trap_joins[key] = [t for t in bot.trap_joins.get(key, []) if ts - t < HOUR] + [ts]
+            if len(tries) >= 6:
+                bot.trap_joins.pop(key, None)
+                flags["trap666"] = True
         in_guild = [(u, seg) for (gid, u), seg in tracker.open.items() if gid == g.id]
         update_record(g, "max_concurrent", len(in_guild), None, ts)
         here = [u for u, seg in in_guild if seg.channel_id == after_ch.id]
@@ -2866,7 +2874,19 @@ def after_voice_change(g: discord.Guild, uid: int, before_ch, after_ch, dur: int
             for u in here:
                 if u != uid:
                     check_achievements(g, u, party=True)
-    check_achievements(g, uid, **flags)
+    if any(a.key == "666" for a in check_achievements(g, uid, **flags)) and (m := g.get_member(uid)):
+        spawn(dm_666(m))
+
+
+TRAP_CHANNEL = "10й"   # канал-пастка (адмін-бот викидає звідти; mon лише рахує спроби для ачівки 😈 666)
+
+
+async def dm_666(m: discord.Member) -> None:
+    try:
+        await m.send("😈 Ти пройшов «10й».\nТебе просили. Тебе попереджали. Ти все одно зайшов шість разів.\n"
+                     "Отримуй приховане досягнення **😈 666**. Хазяїн задоволений.")
+    except discord.HTTPException:
+        pass
 
 
 def daily_records(g: discord.Guild) -> None:

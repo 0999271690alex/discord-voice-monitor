@@ -844,7 +844,6 @@ TRAP_WINDOW = 3600                       # спроби рахуються за 
 MUSIC_CTL = os.getenv("MUSIC_CTL_URL", "http://127.0.0.1:8765")
 _trap_tries: dict[int, list[float]] = defaultdict(list)
 _trap_tasks: set[asyncio.Task] = set()
-_trap_free: dict[int, float] = {}         # кого пропустили на 6-й раз — не викидаємо, поки грає пісня
 
 
 TRAP_SAY = {          # що бот пише в чат «10й» на кожну спробу (на 1–4 — випадковий з варіантів)
@@ -874,6 +873,16 @@ async def trap_say(ch, m: discord.Member, n: int) -> None:
         log.warning("10й: не вийшло написати в чат: %s", e)
 
 
+async def trap_later_kick(m: discord.Member, after: int = 360) -> None:
+    """Підстраховка: якщо музичний бот так і не вийшов (пісня зависла) — викинути через 6 хв."""
+    await asyncio.sleep(after)
+    if m.voice and is_trap(m.voice.channel):
+        try:
+            await m.move_to(None, reason="10й: час вийшов")
+        except discord.HTTPException:
+            pass
+
+
 def is_trap(ch) -> bool:
     return isinstance(ch, (discord.VoiceChannel, discord.StageChannel)) and ch.name == TRAP_NAME
 
@@ -890,11 +899,19 @@ async def trap_song(ch: discord.VoiceChannel) -> bool:
 
 @bot.event
 async def on_voice_state_update(m: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
-    if m.bot or not is_trap(after.channel) or before.channel == after.channel:
+    if m.bot:
+        # музичний бот доспівав і вийшов з «10й» — хто там лишився (той, хто пройшов 6-й раз), теж геть
+        if is_trap(before.channel) and before.channel != after.channel:
+            for x in list(before.channel.members):
+                if not x.bot:
+                    try:
+                        await x.move_to(None, reason="10й: пісня скінчилась")
+                    except discord.HTTPException:
+                        pass
+        return
+    if not is_trap(after.channel) or before.channel == after.channel:
         return
     now = time.time()
-    if _trap_free.get(m.id, 0) > now:
-        return
     tries = _trap_tries[m.id] = [t for t in _trap_tries[m.id] if now - t < TRAP_WINDOW] + [now]
     k = len(tries)
     stage = 6 if k >= TRAP_TRIES else 5 if k == TRAP_TRIES - 1 else min(k, 4)   # 1–4 прохання, 5 «готовий?», 6 «попереджав»
@@ -902,12 +919,13 @@ async def on_voice_state_update(m: discord.Member, before: discord.VoiceState, a
     _trap_tasks.add(t)
     t.add_done_callback(_trap_tasks.discard)
     if len(tries) >= TRAP_TRIES:
-        _trap_tries.pop(m.id, None)
-        _trap_free[m.id] = now + 600
+        _trap_tries.pop(m.id, None)                 # далі — знову з першої спроби
         log.info("10й: %s зайшов %d-й раз — кличу музику", m, len(tries))
         if await trap_song(after.channel):
+            t = asyncio.create_task(trap_later_kick(m))  # цього разу лишаємо: хай слухає, поки грає пісня
+            _trap_tasks.add(t)
+            t.add_done_callback(_trap_tasks.discard)
             return
-        _trap_free.pop(m.id, None)
     try:
         await m.move_to(None, reason=f"10й кусається (спроба {len(tries)})")
     except discord.HTTPException as e:
