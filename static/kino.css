@@ -521,3 +521,4 @@ details.k-hist[hidden] { display: none; }
 .k-swt{font-variant-numeric:tabular-nums;min-width:44px}
 .k-temp{border-left:3px solid #e0b34a}
 .k-swbox .k-toast{position:absolute;top:12px;left:50%;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:rgba(0,0,0,.8);color:#fff}
+.k-swctl[hidden],.k-swmsg[hidden],.k-swbox .k-toast[hidden],.k-swgo[hidden]{display:none}
