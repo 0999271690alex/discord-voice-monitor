@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import logging
 import os
 import random
@@ -909,14 +910,15 @@ async def on_voice_state_update(m: discord.Member, before: discord.VoiceState, a
                 log.warning("10й: не вийшло розглушити %s: %s", m, e)
         # музичний бот доспівав і вийшов з «10й» — хто там лишився (той, хто пройшов 6-й раз), теж геть
         if is_trap(before.channel) and before.channel != after.channel:
+            _music_left.set()
             for x in list(before.channel.members):
-                if not x.bot:
+                if not x.bot and x.id not in _ambush:
                     try:
                         await x.move_to(None, reason="10й: пісня скінчилась")
                     except discord.HTTPException:
                         pass
         return
-    if not is_trap(after.channel) or before.channel == after.channel:
+    if not is_trap(after.channel) or before.channel == after.channel or m.id in _ambush:
         return
     now = time.time()
     tries = _trap_tries[m.id] = [t for t in _trap_tries[m.id] if now - t < TRAP_WINDOW] + [now]
@@ -969,16 +971,8 @@ async def who_deleted(ch) -> discord.Member | None:
 
 
 async def black_mark(m: discord.Member) -> None:
-    g = m.guild
-    role = discord.utils.get(g.roles, name=BLACK_MARK)
-    try:
-        if role is None:
-            role = await g.create_role(name=BLACK_MARK, colour=discord.Colour(0x1B1B1F), hoist=False, mentionable=False,
-                                       reason="10й: Чорна мітка")
-        if role not in m.roles:
-            await m.add_roles(role, reason="10й: шосте видалення каналу")
-    except discord.HTTPException as e:
-        log.warning("10й: не вийшло дати Чорну мітку %s: %s", m, e)
+    await give_role(m, BLACK_MARK, 0x1B1B1F, "10й: шосте видалення каналу")
+    mark_register(m)
 
 
 @bot.event
@@ -1010,9 +1004,148 @@ async def on_guild_channel_delete(ch: discord.abc.GuildChannel):
         log.warning("10й: не вийшло написати в чат: %s", e)
 
 
+# ─── Чорна мітка → засідка ──────────────────────────────────────────────────
+# Протягом місяця після мітки, у випадковий момент (від 2 год до 20 днів), коли людина сидить у войсі, —
+# бот затягує її в «10й», музичний бот грає MARK_SOUND з 25-ї по 51-шу секунду, потім людину повертає
+# в канал, де вона була, і дає роль «Скєлєтік». Раз на мітку. Мітку можна дати й вручну — теж спрацює.
+MARK_SOUND = os.getenv("MARK_SOUND", "https://youtu.be/9kxlTnX3UA4")      # «Самые страшные звуки», 126 с
+MARK_FROM, MARK_TO = 25, 51
+MARK_VOLUME = int(os.getenv("MARK_VOLUME", "100"))
+SKELETON = os.getenv("TRAP_SKELETON_ROLE", "Скєлєтік")
+MARK_MONTH = 30 * 86400
+MARK_STATE = os.getenv("ADMIN_STATE", "/var/lib/adminbot/marks.json")
+_ambush: set[int] = set()                 # кого зараз тримаємо в «10й» — не викидати
+_music_left = asyncio.Event()             # музичний бот вийшов з «10й»
+
+
+def marks_load() -> dict:
+    try:
+        with open(MARK_STATE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def marks_save(d: dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(MARK_STATE), exist_ok=True)
+        tmp = MARK_STATE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        os.replace(tmp, MARK_STATE)
+    except OSError as e:
+        log.warning("мітки: не вийшло зберегти: %s", e)
+
+
+def mark_register(m: discord.Member) -> None:
+    d = marks_load()
+    k = f"{m.guild.id}:{m.id}"
+    if k in d and not d[k].get("done"):
+        return
+    now = time.time()
+    d[k] = {"marked": now, "due": now + random.randint(2 * 3600, 20 * 86400), "done": False}
+    marks_save(d)
+    log.info("мітки: %s отримав Чорну мітку, засідка після %s", m, dt.datetime.fromtimestamp(d[k]["due"]))
+
+
+async def give_role(m: discord.Member, name: str, colour: int, why: str) -> None:
+    g = m.guild
+    role = discord.utils.get(g.roles, name=name)
+    try:
+        if role is None:
+            role = await g.create_role(name=name, colour=discord.Colour(colour), hoist=False, mentionable=False, reason=why)
+        if role not in m.roles:
+            await m.add_roles(role, reason=why)
+    except discord.HTTPException as e:
+        log.warning("не вийшло дати роль %s → %s: %s", name, m, e)
+
+
+async def ambush(m: discord.Member) -> bool:
+    g = m.guild
+    back = m.voice.channel if m.voice else None
+    trap = next((c for c in g.voice_channels if c.name == TRAP_NAME), None)
+    if not back or not trap or back == trap:
+        return False
+    _ambush.add(m.id)
+    try:
+        await m.move_to(trap, reason="Чорна мітка")
+        _music_left.clear()
+        try:
+            async with httpx.AsyncClient(timeout=20) as c:
+                r = await c.post(f"{MUSIC_CTL}/trap", json={"guild": g.id, "channel": trap.id, "query": MARK_SOUND,
+                                                         "volume": MARK_VOLUME, "start": MARK_FROM,
+                                                         "seconds": MARK_TO - MARK_FROM})
+            ok = r.status_code == 200
+        except httpx.HTTPError:
+            ok = False
+        if ok:
+            try:
+                await asyncio.wait_for(_music_left.wait(), timeout=MARK_TO - MARK_FROM + 40)
+            except asyncio.TimeoutError:
+                pass
+        if m.voice and m.voice.channel == trap:
+            try:
+                await m.move_to(back, reason="Чорна мітка: повертаємо")
+            except discord.HTTPException:
+                await m.move_to(None)
+        if not ok:
+            return False
+        await give_role(m, SKELETON, 0xE8E4D8, "Чорна мітка: засідка в «10й»")
+        log.info("мітки: засідка на %s — готово, Скєлєтік", m)
+        return True
+    except discord.HTTPException as e:
+        log.warning("мітки: засідка на %s не вдалась: %s", m, e)
+        return False
+    finally:
+        _ambush.discard(m.id)
+
+
+async def marks_loop() -> None:
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            d = marks_load()
+            changed = False
+            now = time.time()
+            for g in bot.guilds:                   # мітку дали вручну — теж беремо в роботу
+                role = discord.utils.get(g.roles, name=BLACK_MARK)
+                for m in (role.members if role else []):
+                    if f"{g.id}:{m.id}" not in d:
+                        mark_register(m)
+                        d = marks_load()
+            for k, st in d.items():
+                if st.get("done"):
+                    continue
+                if now - st["marked"] > MARK_MONTH:
+                    st["done"] = changed = True
+                    continue
+                if now < st["due"]:
+                    continue
+                gid, uid = map(int, k.split(":"))
+                g = bot.get_guild(gid)
+                m = g.get_member(uid) if g else None
+                if not m:
+                    continue
+                v = m.voice
+                if not v or not v.channel or v.channel.name == TRAP_NAME or (g.afk_channel and v.channel == g.afk_channel):
+                    continue
+                if await ambush(m):
+                    st["done"] = changed = True
+                else:                                  # музичний бот зайнятий тощо — спробуємо за пів години
+                    st["due"] = now + 1800
+                    changed = True
+            if changed:
+                marks_save(d)
+        except Exception:  # noqa: BLE001 — цикл не має падати
+            log.exception("мітки: цикл")
+        await asyncio.sleep(60)
+
+
 @bot.event
 async def on_ready():
     bot.add_view(RolePanel())                     # кнопки в #ролі працюють і після перезапуску
+    if not getattr(bot, "_marks_task", None):
+        bot._marks_task = asyncio.create_task(marks_loop())
     for g in bot.guilds:
         await ensure_channel(g)
         await ensure_self_roles(g)

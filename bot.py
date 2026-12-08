@@ -697,6 +697,21 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
         presence.set(after.guild.id, after.id, is_online(after), now_ts())
 
 
+SKELETON_ROLE = "Скєлєтік"   # її дає адмін-бот після засідки на того, хто з Чорною міткою
+
+
+@bot.event
+async def on_member_update(before: discord.Member, after: discord.Member):
+    if after.bot:
+        return
+    got = {r.name for r in after.roles} - {r.name for r in before.roles}
+    if SKELETON_ROLE in got:
+        try:
+            check_achievements(after.guild, after.id, cursed=True)
+        except Exception:  # noqa: BLE001
+            log.exception("cursed achievement failed")
+
+
 @bot.event
 async def on_guild_join(guild: discord.Guild):
     reconcile(guild)
@@ -2363,6 +2378,8 @@ _SHAME = [
     Ach("doors", "🚪 Двері", "зайти у войс 10 разів за годину", lambda p: p["doors"], secret=True),
     Ach("666", "😈 666", "пройти «10й» до кінця: зайти туди 6 разів за годину, хоч тебе й попереджали",
         lambda p: p.get("trap666", False), secret=True, tier="shame"),
+    Ach("cursed", "💀 Проклятий", "отримати Чорну мітку й пережити засідку в «10й»",
+        lambda p: p.get("cursed", False), secret=True, tier="shame"),
     Ach("ghost", "👻 Привид", "годину сидіти в каналі самому — і ніхто не прийшов", lambda p: p["ghost"]),
     Ach("alone2h", "🧍 Одинокий підар", "понад 2 години сидіти в каналі самому", lambda p: p["alone2h"],
         secret=True),
