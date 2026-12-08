@@ -792,10 +792,10 @@
   var peersEl = document.getElementById('kswpeers'), qEl = document.getElementById('kswq'), toastEl = document.getElementById('kswtoast');
   var h = box.dataset.h, eps = JSON.parse(box.dataset.eps || '[]');
   var info = null, cur = eps.length ? eps[0].i : 0, off = 0, aIdx = null, me = '';
-  var ws = null, wsGen = 0, st = null, rtt = 0, first = true, who = {}, retry = 0;
+  var ws = null, wsGen = 0, st = null, rtt = 0, first = true, who = {}, retry = 0, pend = '', holdWait = false;
   var loading = false, lastJump = 0, ignoreUntil = 0, dragging = false, waitFrom = 0, lastDiag = 0, skipTo = 0;
-  var target = 0, announce = false, loadStart = 0, loadDur = 2;   // перемотка: куди, чи сказати кімнаті, скільки готувалось
-  var FAR = 5, cid = Math.random().toString(36).slice(2, 10);
+  var target = 0, announce = false, loadStart = 0, loadDur = 3;   // перемотка: куди, чи моя, скільки готувалось (с, середнє)
+  var FAR = 4, HOLD = 3, cid = Math.random().toString(36).slice(2, 10);
 
   function fmt(t) {
     t = Math.max(0, Math.floor(t || 0));
@@ -806,33 +806,81 @@
     toastEl.textContent = t; toastEl.hidden = false;
     clearTimeout(toast.t); toast.t = setTimeout(function () { toastEl.hidden = true; }, 3500);
   }
-  function say(t) { msg.textContent = t; msg.hidden = !t; }
+  function say(t) { msg.textContent = t; msg.hidden = !t; ctlH(); }
   function now() { return performance.now(); }
   var blackSaid = false;
   function vdesc(d) {
     return d.vcodec + ' (' + d.res + (d.dv ? ', Dolby Vision' : d.hdr ? ', HDR' : '') + ')';
   }
-  // Точніша перевірка, ніж canPlayType: роздільність, бітрейт і HDR (4K HDR часто «ніби можна», а кадрів нема)
+  // Справжня назва кнопки VLC на цій сторінці: старий вигляд — картка праворуч, новий — у меню «⋯».
+  // Файл ще качається — кнопки нема, тоді просто «у VLC».
+  function vlcWhere() {
+    var a = document.querySelector('a[download="rozdacha.m3u"]');
+    if (!a) return 'у VLC';
+    var t = a.textContent.replace(/\s*\(.*$/, '');
+    return 'у VLC («' + t + '»' + (a.closest && a.closest('.kn-menu') ? ' у меню «⋯»' : '') + ')';
+  }
+  var NOPIC_TAIL = ' або в нашій програмі на ТВ чи телефоні.';
+  // Точніша перевірка, ніж canPlayType: роздільність, бітрейт і HDR (4K HDR часто «ніби можна», а кадрів нема).
+  // Відповідь: 'ok'; 'hdr' — без HDR тягне (HDR на SDR-екрані: буде бліде, але грає); 'no' — каже, що не тягне
+  // (буває хибно: Firefox/Safari і HEVC), тож це лише попередження з кнопкою «Спробувати все одно».
   function canDecode(d) {
     var mc = navigator.mediaCapabilities;
-    if (!mc || !mc.decodingInfo || !d.vtype || !d.w) return Promise.resolve(true);
-    var cfg = {type: 'file', video: {contentType: d.vtype, width: d.w, height: d.h,
-      bitrate: d.vbr || 20000000, framerate: d.fps || 24}};
-    if (d.hdr) { cfg.video.transferFunction = d.hdr; cfg.video.colorGamut = 'rec2020'; }
-    return mc.decodingInfo(cfg).then(function (r) { return !!r.supported; }, function () { return true; });
-  }
-  // Сторож: звук іде, а кадрів 0 — браузер «погодився», але картинку не декодує
-  v.addEventListener('timeupdate', function () {
-    if (!info || loading || blackSaid || (v.currentTime || 0) < 5) return;
-    var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
-    if (v.videoWidth === 0 || (q && q.totalVideoFrames === 0)) {
-      blackSaid = true;
-      say('Звук іде, а картинки нема: цей браузер не тягне ' + vdesc(info) + '. Відкрий у VLC (кнопка праворуч), ' +
-          'у нашій програмі на ТВ/телефоні — або забери «в кінозал».');
+    if (!mc || !mc.decodingInfo || !d.vtype || !d.w) return Promise.resolve('ok');
+    function cfg(hdr) {
+      var c = {type: 'file', video: {contentType: d.vtype, width: d.w, height: d.h,
+        bitrate: d.vbr || 20000000, framerate: d.fps || 24}};
+      if (hdr) { c.video.transferFunction = d.hdr; c.video.colorGamut = 'rec2020'; }
+      return c;
     }
+    function ask(hdr) {
+      return mc.decodingInfo(cfg(hdr)).then(function (r) { return !!r.supported; }, function () { return true; });
+    }
+    var check = ask(!!d.hdr).then(function (ok) {
+      if (ok) return 'ok';
+      if (!d.hdr) return 'no';
+      return ask(false).then(function (sdr) { return sdr ? 'hdr' : 'no'; });
+    });
+    // деякі браузери decodingInfo так і не відповідають — за 3 с вважаємо «ok» (далі підстрахує сторож чорного екрана)
+    return Promise.race([check, new Promise(function (res) { setTimeout(function () { res('ok'); }, 3000); })]);
+  }
+  // Сторож: звук іде, а кадрів 0 — браузер «погодився», але картинку не декодує.
+  // Рахуємо лише справжній час, коли вкладка на екрані й відео грає (у фоні / з заблокованим телефоном
+  // браузер кадри не декодує — це не поломка). Кадри з'явились пізніше — прибираємо повідомлення.
+  var blackT = 0, blackAcc = 0;
+  function tabShown() { return !document.visibilityState || document.visibilityState === 'visible'; }
+  document.addEventListener('visibilitychange', function () { blackAcc = 0; blackT = 0; });
+  v.addEventListener('timeupdate', function () {
+    if (!info) return;
+    var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+    var t = now(), dt = blackT ? t - blackT : 0;
+    blackT = t;
+    if (v.videoWidth > 0 && (!q || q.totalVideoFrames > 0)) {
+      blackAcc = 0;
+      if (blackSaid) { blackSaid = false; say(''); }
+      return;
+    }
+    if (loading || v.paused || !tabShown()) { blackAcc = 0; return; }
+    blackAcc += Math.min(dt, 1000);
+    if (blackSaid || blackAcc < 5000) return;
+    blackSaid = true;
+    say('Звук іде, а картинки нема — цей браузер не може показати ' + vdesc(info) + '. Відкрий ' + vlcWhere() + ' або в програмі на ТВ чи телефоні.');
   });
   function pos() { return loading ? target : off + (v.currentTime || 0); }
-  function expected() { return st ? st.pos + (st.playing ? (now() - st.recv) / 1000 : 0) : 0; }
+  // Стан кімнати. hold — скільки секунд позиція ще стоїть (усі довантажують перемотку), далі їде.
+  function mk(playing, p, hold) { return {playing: playing, pos: p, recv: now(), hold: hold || 0}; }
+  function expectedIn(sec) {                           // де буде кімната через sec секунд
+    if (!st) return 0;
+    return st.pos + (st.playing ? Math.max(0, (now() - st.recv) / 1000 + sec - st.hold) : 0);
+  }
+  function expected() { return expectedIn(0); }
+  function holdLeft() { return st && st.playing ? st.hold - (now() - st.recv) / 1000 : 0; }
+  function alone() { for (var id in who) if (id !== me) return false; return true; }
+  function isAct(w) { return w === 'play' || w === 'pause' || w === 'seek'; }
+  function play_() {
+    var p = v.play();
+    if (p && p.catch) p.catch(function (e) { if (e && e.name === 'NotAllowedError') say('Натисни ▶, щоб пустити звук'); });
+  }
   function ignore(ms) { ignoreUntil = now() + ms; }
   function ignoring() { return now() < ignoreUntil; }
   function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
@@ -843,11 +891,12 @@
   }
 
   // Потік з місця t: сервер знаходить ключовий кадр ≤ t, звідти ffmpeg і починає; решту (t − кадр) домотуємо тут.
-  // ann — моя перемотка: кімнаті кажемо, лише коли відео вже стартувало з нового місця (на 4K сервер готує 2–4 с;
-  // якби сказали одразу — кімната «поїхала б» уперед, і плеєр вирішив би, що відстав, і стрибнув ще раз)
+  // ann — моя перемотка (кімнаті вже сказали в seekTo). Сам у кімнаті — сервер не чекає, поки вантажусь, тож
+  // коли відео стартує, ще раз кажемо, звідки насправді пішло (інакше кімната «поїхала б» уперед на час завантаження).
   function load(t, play, ann) {
     t = Math.max(0, Math.min(t, info.dur - 1));
     loading = true; lastJump = now(); ignore(2500); skipTo = 0; target = t; announce = !!ann; loadStart = now();
+    blackAcc = 0; blackT = 0;
     var gen = ++load.gen;
     fetch(info.base + '/seek?t=' + t.toFixed(2), {credentials: 'same-origin'}).then(function (r) { return r.json(); })
       .then(function (d) {
@@ -863,11 +912,13 @@
   load.gen = 0;
   function ready() {                                   // відео вже з нового місця
     loading = false;
-    loadDur = Math.min(8, (now() - loadStart) / 1000);
+    loadDur = 0.6 * loadDur + 0.4 * Math.min(20, (now() - loadStart) / 1000);   // справжні 5–18 с — середнє, не стеля
+    lastJump = now();                                  // сторож стрибків — від моменту, коли відео вже пішло
     if (announce) {
       announce = false;
-      if (st) { st = {playing: st.playing, pos: pos(), recv: now()}; send({t: 'seek', pos: pos()}); }
+      if (st && alone() && Math.abs(pos() - expected()) > 1) { st = mk(st.playing, pos(), 0); send({t: 'seek', pos: pos()}); }
     }
+    if (pend) { var w = pend; pend = ''; apply(w); }   // стан, що прийшов, поки вантажилось, — тепер застосовуємо
   }
   v.addEventListener('loadedmetadata', function () { if (skipTo < 0.3) ready(); });
   v.addEventListener('progress', function () {        // домотати від ключового кадру, коли вже скачалось
@@ -888,22 +939,35 @@
     say('Потік обірвався — пробую ще раз…');
     setTimeout(function () { load(pos(), st ? st.playing : true); }, 2000);
   });
-  v.addEventListener('play', function () { bPlay.textContent = '⏸'; userAct('play'); });
-  v.addEventListener('pause', function () { bPlay.textContent = '▶'; userAct('pause'); });
+  // Події самого <video> лише міняють значок. Кімнаті кажемо тільки про дії людини (кнопка ▶, клік по відео,
+  // пробіл/k): кінець файлу, обрив потоку, навушники чи системна медіакнопка теж дають 'pause' — і ставили на паузу всіх.
+  v.addEventListener('play', function () { bPlay.textContent = '⏸'; });
+  v.addEventListener('pause', function () { bPlay.textContent = '▶'; });
 
   function userAct(t) {
-    if (ignoring() || loading || !st) return;
-    if ((t === 'play') === st.playing) return;
-    st = {playing: t === 'play', pos: pos(), recv: now()};
+    if (!st || (t === 'play') === st.playing) return;
+    st = mk(t === 'play', pos(), 0);
     send({t: t, pos: pos()});
   }
+  function toggle() {
+    if (!info) return;
+    holdWait = false;
+    if (v.paused) { userAct('play'); play_(); } else { userAct('pause'); v.pause(); }
+  }
   function seekTo(t) {
-    load(t, st ? st.playing : !v.paused, true);
+    if (!info) return;
+    t = Math.max(0, Math.min(t, info.dur - 1));
+    var play = st ? st.playing : !v.paused;
+    if (st) {                     // кажемо кімнаті одразу: інші вантажать те саме місце разом зі мною, кімната чекає HOLD с
+      st = mk(play, t, play && !alone() ? HOLD : 0);
+      send({t: 'seek', pos: t});
+    }
+    load(t, play, true);
   }
 
-  bPlay.addEventListener('click', function () { if (v.paused) v.play(); else v.pause(); });
+  bPlay.addEventListener('click', toggle);
   bar.addEventListener('input', function () { dragging = true; tEl.textContent = fmt(bar.value / 1000 * info.dur); });
-  bar.addEventListener('change', function () { dragging = false; seekTo(bar.value / 1000 * info.dur); });
+  bar.addEventListener('change', function () { dragging = false; wake(); seekTo(bar.value / 1000 * info.dur); });
   full.addEventListener('click', function () {        // на весь екран — разом з кнопками (пауза, гучність, серії)
     if (document.fullscreenElement) document.exitFullscreen(); else if (box.requestFullscreen) box.requestFullscreen();
   });
@@ -935,10 +999,55 @@
     });
     v.addEventListener('volumechange', volShow);
   }
-  v.addEventListener('click', function () { if (info) { if (v.paused) v.play(); else v.pause(); } });
+  // ── Кнопки поверх відео, як у звичайних плеєрах: під час перегляду ховаються через 3 с без руху/дотику/клавіш
+  // (разом з курсором); видно, поки пауза, тягнемо повзунок або фокус пульта/клавіатури всередині кнопок.
+  var idleT = 0, wakeTap = false, isTv = document.documentElement.classList.contains('tv');
+  function isIdle() { return box.classList.contains('k-idle'); }
+  function ctlH() {                                    // повідомлення — над кнопками, а не під ними
+    var hid = ctl.hidden || (isIdle() && getComputedStyle(ctl).position === 'absolute');
+    box.style.setProperty('--kswh', hid ? '0px' : ctl.offsetHeight + 'px');
+  }
+  function focusInCtl() {
+    var a = document.activeElement;
+    if (!a || a === document.body || !ctl.contains(a)) return false;
+    try { return a.matches(':focus-visible'); } catch (e) { return true; }   // старий рушій — краще не ховати
+  }
+  function sleep() {
+    idleT = 0;
+    if (!info || v.paused || dragging || focusInCtl()) { idleT = setTimeout(sleep, 3000); return; }
+    box.classList.add('k-idle'); ctlH();
+  }
+  function wake() {                                    // true — кнопки були сховані
+    var was = isIdle();
+    if (was) { box.classList.remove('k-idle'); ctlH(); }
+    clearTimeout(idleT); idleT = setTimeout(sleep, 3000);
+    return was;
+  }
+  function wakeEv(e) {
+    // дотик по схованих кнопках лише показує їх, а не ставить на паузу (миша — показала вже рухом)
+    if (wake() && e.type !== 'mousemove' && e.pointerType !== 'mouse') {
+      wakeTap = true; setTimeout(function () { wakeTap = false; }, 700);
+    }
+  }
+  box.addEventListener('mousemove', wakeEv);
+  box.addEventListener('pointerdown', wakeEv, true);
+  box.addEventListener('touchstart', wakeEv, true);
+  document.addEventListener('keydown', function (e) {
+    if (!info) return;
+    if (wake() && isTv) { e.preventDefault(); e.stopPropagation(); }   // ТБ: перша кнопка пульта лише показує панель
+  }, true);
+  ctl.addEventListener('focusin', function () { wake(); });
+  document.addEventListener('fullscreenchange', ctlH);
+  window.addEventListener('resize', ctlH);
+  v.addEventListener('pause', wake);
+  v.addEventListener('play', wake);
+  v.addEventListener('click', function () {
+    if (wakeTap) { wakeTap = false; return; }
+    toggle();
+  });
   document.addEventListener('keydown', function (e) {
     if (!info || /INPUT|SELECT|TEXTAREA/.test((e.target || {}).tagName || '')) return;
-    if (e.key === ' ' || e.key === 'k') { e.preventDefault(); if (v.paused) v.play(); else v.pause(); }
+    if (e.key === ' ' || e.key === 'k') { e.preventDefault(); toggle(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); seekTo(pos() + 10); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); seekTo(Math.max(0, pos() - 10)); }
     else if (e.key === 'f') full.click();
@@ -955,6 +1064,7 @@
   // ── Кімната: той самий протокол, що в програмі й кінозалі ──
   function connect() {
     var gen = ++wsGen;
+    if (ws) { ws.onclose = ws.onmessage = ws.onopen = null; try { ws.close(); } catch (x) {} }
     ws = new WebSocket(location.origin.replace(/^http/, 'ws') + info.ws);
     ws.onopen = function () { if (gen !== wsGen) return; retry = 0; send({t: 'hello', pos: pos()}); ping(); };
     ws.onmessage = function (e) { if (gen === wsGen) onMsg(JSON.parse(e.data)); };
@@ -970,7 +1080,8 @@
   function onMsg(d) {
     if (d.t === 'pong') { rtt = now() - d.c; return; }
     if (d.t !== 'state') return;
-    st = {playing: d.playing, pos: d.pos + (d.playing ? rtt / 2000 : 0), recv: now()};
+    var half = (rtt > 0 ? rtt : 150) / 2000;           // першої відповіді на ping ще нема — типова затримка
+    st = {playing: d.playing, pos: d.pos, recv: now(), hold: (+d.hold || 0) - half};
     var list = d.who || [], ids = {}, names = [];
     list.forEach(function (p) {
       ids[p.id] = 1; if (p.id !== me) names.push(p.name);
@@ -988,27 +1099,48 @@
       if (list.length <= 1 && !d.playing) {           // сам — стартуємо; дивився раніше — з того ж місця
         var from = st.pos < 1 && info.resume > 0 ? info.resume : st.pos;
         if (from !== st.pos) toast('▶ Продовжуємо з ' + fmt(from));
-        st = {playing: true, pos: from, recv: now()}; send({t: from !== d.pos ? 'seek' : 'play', pos: from});
+        st = mk(true, from, 0); send({t: from !== d.pos ? 'seek' : 'play', pos: from});
         if (from !== d.pos) send({t: 'play', pos: from});
+        load(from, true, true);                        // коли відео стартує — уточнимо кімнаті місце (ready)
+        return;
       }
-      load(st.pos, st.playing);
+      // кімната вже грає: поки вантажусь (2–18 с), вона поїде далі — стартуємо з запасом на завантаження
+      load(st.playing ? expectedIn(loadDur + 0.5) : st.pos, st.playing);
       return;
     }
-    apply(d.why);
+    apply(d.by === me && loading ? 'echo' : d.why);    // відгук на мою ж перемотку — не привід ще раз стрибати
+  }
+  // Кімната стоїть (hold — усі вантажать нове місце), а я вже поїхав — чекаю на паузі, щоб рушити разом.
+  function waitHold(d) {
+    if (d > 0.3 && (holdLeft() > 0 || holdWait)) {
+      holdWait = true;
+      if (!v.paused) { ignore(600); v.pause(); }
+      clearTimeout(waitHold.t);
+      waitHold.t = setTimeout(function () { if (holdWait) apply('echo'); }, Math.max(100, (Math.max(0, holdLeft()) + d - 0.2) * 1000));
+      return true;
+    }
+    if (holdWait) { holdWait = false; if (v.paused && !v.ended) play_(); }
+    return false;
   }
   function apply(why) {
-    if (!st || loading) return;
-    var act = why === 'play' || why === 'pause' || why === 'seek' || !st.playing;
+    if (!st) return;
+    if (loading) { if (isAct(why) || !isAct(pend)) pend = why || 'echo'; return; }   // застосуємо в ready()
+    var act = isAct(why) || !st.playing;
     var d = pos() - expected();
-    if (Math.abs(d) > (act ? 1.5 : FAR) && (act || now() - lastJump > 8000)) {
+    if (Math.abs(d) > (act ? 1.5 : FAR) && (act || now() - lastJump > 4000)) {
       diag('jump', d, why || 'seedweb');
-      load(expected() + (st.playing ? loadDur + 0.5 : 0), st.playing);
+      holdWait = false;
+      load(st.playing ? expectedIn(loadDur + 0.5) : expected(), st.playing);
       return;
     }
     ignore(600);
-    if (st.playing && v.paused) v.play().catch(function () { say('Натисни ▶'); });
-    if (!st.playing && !v.paused) v.pause();
-    if (!st.playing) v.playbackRate = 1;
+    if (st.playing) {
+      if (!waitHold(d) && v.paused && !v.ended) play_();
+    } else {
+      holdWait = false;
+      if (!v.paused) v.pause();
+      v.playbackRate = 1;
+    }
   }
   setInterval(function () {                             // раз на секунду: час, повзунок, плавна підгонка
     if (!info) return;
@@ -1017,43 +1149,150 @@
     if (!st || loading || v.readyState < 3) return;
     var d = p - expected();
     if (st.playing) {
-      if (Math.abs(d) > FAR) { if (now() - lastJump > 8000) { v.playbackRate = 1; diag('jump', d, 'tick'); load(expected() + loadDur + 0.5, true); } }
-      else if (Math.abs(d) > 1) v.playbackRate = d > 0 ? 0.9 : 1.1;
+      if (v.paused && !holdWait) return;   // зупинилось не з нашої волі (кінець файлу, навушники, медіакнопка) — не женемо
+      if (waitHold(d)) return;
+      if (Math.abs(d) > FAR) {
+        if (now() - lastJump > 4000) { v.playbackRate = 1; diag('jump', d, 'tick'); load(expectedIn(loadDur + 0.5), true); }
+      }
+      else if (Math.abs(d) > 2) v.playbackRate = d > 0 ? 0.8 : 1.25;
       else if (Math.abs(d) > 0.3) v.playbackRate = d > 0 ? 0.95 : 1.05;
       else v.playbackRate = 1;
-    } else if (!v.paused) { ignore(600); v.pause(); }
+    } else if (!v.paused) { holdWait = false; ignore(600); v.pause(); }
   }, 1000);
 
+  var startGen = 0, OPEN_FAIL = 'Не вдалося відкрити — спробуй ще раз або відкрий у VLC.';
   function start() {
+    var sg = ++startGen;                               // перемкнули серію, поки чекали відповідь, — стару відкидаємо
     wsGen++; if (ws) ws.close(); ws = null; st = null; first = true; who = {};
-    v.removeAttribute('src'); v.load();
+    info = null; load.gen++; v.removeAttribute('src'); v.load();   // і недороблену перемотку старої серії — теж
     say('Готую…');
     fetch('/kino/api/seedweb/' + h + '/' + cur, {credentials: 'same-origin'}).then(function (r) {
       if (!r.ok) throw new Error(r.status); return r.json();
     }).then(function (d) {
+      if (sg !== startGen) return null;
       return canDecode(d).then(function (ok) { d.ok = ok; return d; });
     }).then(function (d) {
-      info = d; me = d.me; aIdx = d.a; blackSaid = false;
-      // Перевірка: чи потягне цей браузер картинку (її не перестискаємо) — кодек, а з mediaCapabilities ще й 4K/HDR
-      if (!d.vtype || !v.canPlayType(d.vtype) || !d.ok) {
-        info = null; go.hidden = true; ctl.hidden = true;
-        say('Цей браузер не грає картинку ' + vdesc(d) + '. Відкрий у VLC (кнопка праворуч), ' +
-            'у нашій програмі на ТВ/телефоні — або забери «в кінозал».');
+      if (!d || sg !== startGen) return;
+      info = null; blackSaid = false; go.hidden = true;
+      // Перевірка: чи потягне цей браузер картинку (її не перестискаємо). Кодека не знає зовсім — не пускаємо.
+      if (!d.vtype || !v.canPlayType(d.vtype)) {
+        ctl.hidden = true;
+        say('Цей браузер не може показати картинку ' + vdesc(d) + '. Відкрий ' + vlcWhere() + NOPIC_TAIL);
         return;
       }
-      aud.textContent = '';
-      d.audio.forEach(function (a) {
-        var o = document.createElement('option'); o.value = a.index; o.textContent = a.label; aud.appendChild(o);
-      });
-      if (d.a != null) aud.value = d.a;
-      dEl.textContent = fmt(d.dur);
-      var conv = d.audio.filter(function (a) { return a.index === d.a && a.conv; }).length;
-      qEl.textContent = '🎞 Картинка — оригінал 1:1 (' + d.vcodec + ', ' + d.res + ', без перестискання). 🔊 Звук — ' +
-        (conv ? 'перетворюється на льоту в AAC 2.0 ' + d.aac + ' кбіт/с, щоб браузер грав.' : 'як є.') +
-        ' Перемотка — 1–2 с (сервер готує потік з нового місця).';
-      go.hidden = true; ctl.hidden = false; say('');
-      connect();
-    }).catch(function () { say('Не вийшло відкрити — спробуй ще раз або VLC'); go.hidden = false; });
+      // mediaCapabilities каже «не може» (4K/HDR) — часто помиляється, тож лише попереджаємо
+      if (d.ok === 'no') {
+        ctl.hidden = true;
+        say('Схоже, цей браузер не може показати ' + vdesc(d) + ' — може бути чорний екран. Надійніше ' + vlcWhere() +
+            ' або в програмі на ТВ чи телефоні.');
+        var tryB = document.createElement('button');
+        tryB.type = 'button'; tryB.className = 'k-btn k-swtry'; tryB.textContent = 'Спробувати все одно';
+        tryB.addEventListener('click', function () {
+          if (sg !== startGen) return;
+          say('');
+          try { begin(d); } catch (e) { info = null; ctl.hidden = true; say(OPEN_FAIL); go.hidden = false; }
+        });
+        msg.appendChild(document.createTextNode(' '));
+        msg.appendChild(tryB);
+        return;
+      }
+      begin(d);
+    }).catch(function () { if (sg !== startGen) return; say(OPEN_FAIL); go.hidden = false; });
+  }
+  function begin(d) {
+    info = d; me = d.me; aIdx = d.a; blackSaid = false;
+    aud.textContent = '';
+    d.audio.forEach(function (a) {
+      var o = document.createElement('option'); o.value = a.index; o.textContent = a.label; aud.appendChild(o);
+    });
+    if (d.a != null) aud.value = d.a;
+    dEl.textContent = fmt(d.dur);
+    var conv = d.audio.filter(function (a) { return a.index === d.a && a.conv; }).length;
+    qEl.textContent = '🎞 Картинка — оригінал 1:1 (' + d.vcodec + ', ' + d.res + ', без перестискання). 🔊 Звук — ' +
+      (conv ? 'перетворюється на льоту в AAC 2.0 ' + d.aac + ' кбіт/с, щоб браузер грав.' : 'як є.') +
+      ' Перемотка — 1–2 с (сервер готує потік з нового місця).' +
+      (d.ok === 'hdr' ? ' ⚠️ HDR тут може виглядати блідо — для кращих кольорів відкрий у VLC.' : '');
+    go.hidden = true; ctl.hidden = false; say('');
+    wake();
+    connect();
   }
   go.addEventListener('click', start);
+})();
+
+// ── ТБ: клавіатура на екрані — лише після OK на полі ───────────────────────────
+// Пульт, проходячи стрілками повз поле пошуку (чи autofocus), не має відкривати клавіатуру на пів екрана.
+// Поле «замкнене» (readOnly), поки на ньому не натиснули OK/Enter чи не клацнули; пішли з поля — знову замкнене.
+// Поля, що readonly за задумом (посилання для VLC тощо), не чіпаємо: наші позначені data-kb.
+(function () {
+  if (!document.documentElement.classList.contains('tv')) return;
+  var armed = null, refocus = false, baseH = 0, shrunk = false;
+  function textish(el) {
+    if (!el || !el.tagName) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName !== 'INPUT') return false;
+    return /^(text|search|email|url|tel|password|number)$/.test((el.getAttribute('type') || 'text').toLowerCase());
+  }
+  function ours(el) { return el.hasAttribute('data-kb'); }
+  function lock(el) {
+    if (!textish(el) || (el.readOnly && !ours(el))) return;     // readonly у самій розмітці — так і лишаємо
+    el.setAttribute('data-kb', '1');
+    el.readOnly = true;
+    if (armed === el) armed = null;
+  }
+  function bounce(el) {                     // перефокус: так WebView відкриває/ховає клавіатуру для нового readOnly
+    refocus = true;
+    el.blur();
+    setTimeout(function () { el.focus(); refocus = false; }, 30);
+  }
+  function arm(el) {
+    armed = el; el.readOnly = false;
+    baseH = window.innerHeight; shrunk = false;
+    bounce(el);
+    setTimeout(function () { try { var n = el.value.length; el.setSelectionRange(n, n); } catch (x) {} }, 40);
+  }
+  function lockAll(root) {
+    var list = (root || document).querySelectorAll ? (root || document).querySelectorAll('input, textarea') : [];
+    for (var i = 0; i < list.length; i++) lock(list[i]);
+    if (root && root.tagName) lock(root);
+  }
+  lockAll();
+  var a0 = document.activeElement;
+  if (textish(a0) && ours(a0)) bounce(a0);           // autofocus уже встиг відкрити клавіатуру — ховаємо
+  if (window.MutationObserver) new MutationObserver(function (ms) {
+    for (var i = 0; i < ms.length; i++) for (var j = 0; j < ms[i].addedNodes.length; j++) {
+      var nd = ms[i].addedNodes[j];
+      if (nd.nodeType === 1) lockAll(nd);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+  document.addEventListener('focusin', function (e) {
+    var t = e.target;
+    if (refocus || t === armed || !textish(t) || t.readOnly) return;
+    lock(t);                                          // поле, якого ще не бачили (динамічне), — замикаємо одразу
+    if (t.readOnly) bounce(t);
+  }, true);
+  document.addEventListener('focusout', function (e) {
+    if (!refocus && textish(e.target) && ours(e.target)) lock(e.target);
+  }, true);
+  // capture на document — раніше за обробники самого поля (#kq: ↓/Enter → перший постер; форма пошуку)
+  document.addEventListener('keydown', function (e) {
+    var t = e.target, k = e.keyCode;
+    if (!textish(t) || !ours(t)) return;
+    if (t.readOnly && (k === 13 || k === 23)) {       // OK на замкненому полі — лише відкрити клавіатуру
+      e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+      if (!e.repeat) arm(t);
+    } else if (!t.readOnly && (k === 27 || k === 4 || e.key === 'Escape' || e.key === 'GoBack')) {
+      e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+      lock(t); bounce(t);                             // сховати клавіатуру, фокус лишається на полі
+    }
+  }, true);
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (textish(t) && ours(t) && t.readOnly) arm(t);
+  }, true);
+  // «Назад» на пульті закриває клавіатуру сам (сторінка цього не бачить) — помічаємо по тому, що екран знову повний
+  window.addEventListener('resize', function () {
+    if (!armed || document.activeElement !== armed) return;
+    if (window.innerHeight < baseH - 100) shrunk = true;
+    else if (shrunk && window.innerHeight >= baseH - 20) lock(armed);
+  });
 })();

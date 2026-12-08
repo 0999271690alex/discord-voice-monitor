@@ -150,6 +150,16 @@ def main() -> None:
                     fails.append(f"/kino/{iid}: у журналі видно стару сесію (має бути лише поточна)")
                 if "12:34" not in get(f"/kino/{iid}?n={mn.group(1)}"):
                     fails.append(f"/kino/{iid}: запис журналу кімнати не видно у вкладці")
+                # довгий перегляд без жодної дії: зайшов і запустив 2 год тому, вийшов зараз — це одна сесія
+                K.core.db.x("DELETE FROM kino_roomlog WHERE iid=? AND n=?", (iid, nn))   # база — копія
+                t0 = int(time.time())
+                for ts, t, pos in ((t0 - 7200, "join", 0), (t0 - 7195, "play", 3723), (t0, "leave", 10925)):
+                    K.core.db.x("INSERT INTO kino_roomlog(iid, n, ts, uid, t, pos) VALUES(?,?,?,?,?,?)",
+                                (iid, nn, ts, uid, t, pos))
+                lg = re.search(r'<ol class="kn-log">(.*?)</ol>', get(f"/kino/{iid}?n={nn}"), re.S)
+                lg = lg.group(1) if lg else ""
+                if "1:02:03" not in lg or "3:02:05" not in lg or "зайшов" not in lg:
+                    fails.append(f"/kino/{iid}: журнал обрізав двогодинний перегляд без дій (має бути зайшов+пуск+вийшов)")
         sm = re.search(r'href="(/kino/seed/[0-9a-f]{40})"', get("/kino/seeds"))
         if sm:
             st = get(sm.group(1))

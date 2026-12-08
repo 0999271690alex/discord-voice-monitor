@@ -21,6 +21,7 @@ import os
 import queue
 import re
 import shutil
+import statistics
 import subprocess
 import threading
 import time
@@ -209,7 +210,8 @@ def convert(item_id: str, rels: list[str]) -> None:
         find_outros(out_root, files, st)
     except Exception:  # noqa: BLE001
         pass
-    meta = {"id": item_id, "files": files, "ts": int(time.time()), "intro_done": 1, "outro_done": 1}
+    ts = int(time.time())
+    meta = {"id": item_id, "files": files, "ts": ts, "intro_done": 1, "outro_done": 1, "intro_ts": ts}
     with open(os.path.join(out_root, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False)
     st.update(state="done", pct=100, meta=meta)
@@ -274,6 +276,7 @@ INTRO_MIN = 5.0             # коротше — не заставка (у «М�
 INTRO_MAX = 150.0
 FP_BITS = 6                 # скільки з 32 біт можуть відрізнятись, щоб «звучало однаково»
 FP_GAP = int(3.5 / FP_STEP)
+INTRO_REL = 0.4             # коротше за 40% медіани серіалу — не заставка, а спільна заставочка студії/озвучки
 
 
 def fingerprint(path: str, secs: float, start: float = 0) -> list[int]:
@@ -349,8 +352,22 @@ def find_intros(out_root: str, files: list[dict], st: dict | None = None) -> Non
             for idx, seg in ((k, m[0]), (j, m[1])):
                 if idx not in found or seg[1] - seg[0] > found[idx][1] - found[idx][0]:
                     found[idx] = seg
+    found = drop_short(found)
+    for f in files:                                  # повторний пошук: старе значення не лишаємо
+        f.pop("intro", None)
     for k, seg in found.items():
         files[k]["intro"] = list(seg)
+
+
+def drop_short(found: dict[int, tuple]) -> dict[int, tuple]:
+    """Прибирає «заставки», значно коротші за типову в серіалі. Приклад: на початку кожної серії аніме —
+    11 с логотипу релізера, а опенінг (~90 с) є не в усіх серіях; там, де його нема, найдовшим спільним
+    шматком лишається логотип — пропускати його як заставку не варто. Короткі заставки (у «Менталіста» ~8 с)
+    не чіпає: поріг рахується від медіани самого серіалу."""
+    if not found:
+        return found
+    lim = INTRO_REL * statistics.median(s[1] - s[0] for s in found.values())
+    return {k: s for k, s in found.items() if s[1] - s[0] >= lim}
 
 
 OUTRO_TAIL = 300.0          # титри шукаємо в останніх 5 хв
@@ -389,23 +406,33 @@ def find_outros(out_root: str, files: list[dict], st: dict | None = None) -> Non
                 at = round(s0 + seg[0], 1)
                 if idx not in found or at < found[idx]:
                     found[idx] = at
+    for f in files:
+        f.pop("outro", None)
     for k, at in found.items():
         files[k]["outro"] = at
 
 
+REDO: dict[str, set[str]] = {}       # id → що шукати заново ({"intro"}, {"intro", "outro"}) — POST /redetect
+
+
 def intro_job(item_id: str) -> None:
-    """Для вже готових серіалів (перетворених до появи пошуку заставки)."""
+    """Для вже готових серіалів (перетворених до появи пошуку заставки) і для повторного пошуку (/redetect)."""
     st = jobs.setdefault(item_id, {})
     out_root = os.path.join(LIBRARY, item_id)
     path = os.path.join(out_root, "meta.json")
     with open(path, encoding="utf-8") as f:
         meta = json.load(f)
+    with lock:
+        redo = REDO.pop(item_id, set())
+    for k in redo:
+        meta.pop(f"{k}_done", None)
     if not meta.get("intro_done") or not meta.get("outro_done"):
         if not meta.get("intro_done"):
             find_intros(out_root, meta.get("files") or [], st)
         if not meta.get("outro_done"):
             find_outros(out_root, meta.get("files") or [], st)
         meta["intro_done"] = meta["outro_done"] = 1
+        meta["intro_ts"] = int(time.time())       # сайт бачить, що результат змінився, і переносить його в базу
         with lock:                  # поки шукали, могли видалити сезон — зниклих серій назад не пишемо
             meta["files"] = [x for x in meta.get("files") or []
                              if os.path.isdir(os.path.join(out_root, str(x.get("n"))))]
@@ -723,6 +750,18 @@ class H(BaseHTTPRequestHandler):
                 self.reply(200, toloka_fetch(int(d.get("t") or 0)))
             elif self.path == "/toloka_info":
                 self.reply(200, toloka_info(int(d.get("t") or 0)))
+            elif self.path == "/redetect":         # шукати заставку (і, з "outro": true, титри) заново
+                item_id = safe_id(str(d.get("id")))
+                if not os.path.exists(os.path.join(LIBRARY, item_id, "meta.json")):
+                    raise ValueError("нема такого готового запису")
+                with lock:
+                    if jobs.get(item_id, {}).get("state") in ("queued", "probing", "converting"):
+                        return self.reply(409, {"error": "ще перетворюється"})
+                    queued = item_id in REDO
+                    REDO.setdefault(item_id, set()).update({"intro", "outro"} if d.get("outro") else {"intro"})
+                if not queued:
+                    work.put((item_id, None))
+                self.reply(200, {"ok": True, "queue": work.qsize()})
             elif self.path == "/delete":
                 item_id = safe_id(str(d.get("id")))
                 shutil.rmtree(os.path.join(LIBRARY, item_id), ignore_errors=True)

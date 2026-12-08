@@ -90,12 +90,12 @@ async def kino_ui_set(request: Request):
     return RedirectResponse(_safe_next((form.get("next") or ["/kino"])[0]), status_code=303)
 
 
-def _form(v: str, label: str, cls: str, nxt: str, inner: str = "") -> str:
+def _form(v: str, label: str, cls: str, nxt: str, inner: str = "", title: str = "") -> str:
     req = K.REQ.get()
     tok = K.csrf_token(req) if req is not None else ""
     return (f'<form method="post" action="/kino/ui" class="kn-f"><input type="hidden" name="csrf" value="{esc(tok)}">'
             f'<input type="hidden" name="v" value="{v}"><input type="hidden" name="next" value="{esc(nxt)}">'
-            f'<button type="submit" class="{cls}">{inner}{label}</button></form>')
+            f'<button type="submit" class="{cls}"' + (f' title="{esc(title)}"' if title else "") + f'>{inner}{label}</button></form>')
 
 
 # ─── Оболонка: меню зліва ───────────────────────────────────────────────────
@@ -1148,33 +1148,51 @@ async def history(request: Request, user: dict):
 MONTHS = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня",
           "листопада", "грудня"]
 LOG_WORDS = {"join": ("👋", "зайшов(-ла)", "на"), "leave": ("🚪", "вийшов(-ла)", "на"), "play": ("▶", "запустив(-ла)", "з"),
-             "pause": ("⏸", "пауза", "на"), "seek": ("⏩", "перемотав(-ла)", "на"),
+             "pause": ("⏸", "поставив(-ла) на паузу", "()"), "seek": ("⏩", "перемотав(-ла)", "на"),
              "next": ("⏭", "увімкнув(-ла) наступну серію", "")}
 
 
-SESSION_GAP = 30 * 60   # тиша в кімнаті довше за 30 хв — почалася нова сесія перегляду
+SESSION_GAP = 30 * 60        # кімната стояла порожня довше за 30 хв — далі вже нова сесія перегляду
+SESSION_MAX_IDLE = 4 * 3600  # жодної події 4 год — нова сесія, навіть якщо по журналу хтось «ще в кімнаті»
+#                              (вихід не пишеться при перезапуску сайту, тож лічильник присутності може брехати)
+
+
+def current_session(rows: list) -> list:
+    """Рядки журналу (новіші першими) → лише поточна сесія, теж новіші першими.
+    Сесія — безперервний час, коли в кімнаті був хоч хтось. Присутність кожної людини — так/ні: join → є, leave → нема
+    (лічильник вкладок брехав: повторний join без leave після обриву «тримав» людину в кімнаті назавжди);
+    будь-яка інша дія людини означає, що вона в кімнаті.
+    Ріжемо там, де після виходу, який спорожнив кімнату, була тиша > SESSION_GAP, або де тиша > SESSION_MAX_IDLE."""
+    seq = sorted(rows, key=lambda r: (r["ts"], r["id"]))
+    here: dict = {}
+    cut = 0
+    for i, r in enumerate(seq):
+        if i and r["ts"] - seq[i - 1]["ts"] > SESSION_GAP and (
+                not any(here.values()) or r["ts"] - seq[i - 1]["ts"] > SESSION_MAX_IDLE):
+            cut = i
+            here = {}
+        u = r["uid"]
+        here[u] = r["t"] != "leave"
+    return seq[cut:][::-1]
 
 
 def roomlog_html(iid: int, n: int) -> tuple[str, int]:
-    """Журнал лише поточної (останньої) сесії перегляду: старі сесії відрізаються по паузі > SESSION_GAP."""
-    rows = core.db.q("SELECT * FROM kino_roomlog WHERE iid=? AND n=? ORDER BY id DESC LIMIT 200", (iid, n))
+    """Журнал лише поточної (останньої) сесії перегляду — див. current_session."""
+    rows = core.db.q("SELECT * FROM kino_roomlog WHERE iid=? AND n=? ORDER BY ts DESC, id DESC LIMIT 200", (iid, n))
     if not rows:
         return ('<p class="kn-hint">Тут буде видно, хто й коли дивився цю серію разом: зайшов, поставив на паузу, '
                 'перемотав. Поки порожньо.</p>'), 0
-    sess = rows[:1]
-    for r in rows[1:]:
-        if sess[-1]["ts"] - r["ts"] > SESSION_GAP:
-            break
-        sess.append(r)
+    sess = current_session(rows)
     today = dt.datetime.now(core.TZ).date()
     start = dt.datetime.fromtimestamp(sess[-1]["ts"], core.TZ)
     d = start.date()
     day = "Сьогодні" if d == today else "Учора" if (today - d).days == 1 else f"{d.day} {MONTHS[d.month - 1]}"
-    out = [f'<h3 class="kn-logd">{day}, з {start:%H:%M}</h3><ol class="kn-log">']
+    out = [f'<h3 class="kn-logd">{day} · сесія з {start:%H:%M}</h3><ol class="kn-log">']
     for r in sess:
         t = dt.datetime.fromtimestamp(r["ts"], core.TZ)
         ic, word, prep = LOG_WORDS.get(r["t"], ("•", r["t"], ""))
-        at = f' {prep} {K.fmt_time(r["pos"])}' if prep and r["pos"] else ""
+        at = "" if not (prep and r["pos"]) else (
+            f' ({K.fmt_time(r["pos"])})' if prep == "()" else f' {prep} {K.fmt_time(r["pos"])}')
         out.append(f'<li><time datetime="{t.isoformat()}">{t:%H:%M}</time><span aria-hidden="true">{ic}</span>'
                    f'<span><b>{esc(W.dirs.name(r["uid"]))}</b> {word}{at}</span></li>')
     return "".join(out) + "</ol>", len(sess)

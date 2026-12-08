@@ -221,27 +221,38 @@ INTRO_CHECKED: dict[int, float] = {}
 
 
 async def sync_intro(it):
-    """Серіали, готові до появи пошуку заставки: воркер шукає її у фоні, тут забираємо результат у базу."""
+    """Заставку й титри воркер шукає у фоні (старі серіали) або заново (POST /redetect) — тут забираємо результат
+    у базу: і нові, і прибрані значення. Повторний пошук видно з іншого intro_ts у meta воркера."""
     meta = meta_of(it)
-    if (meta.get("intro_done") and meta.get("outro_done")) or len(meta.get("files") or []) < 2:
+    if len(meta.get("files") or []) < 2:
         return it
-    if time.monotonic() - INTRO_CHECKED.get(it["id"], -1e9) < 120:
+    done = meta.get("intro_done") and meta.get("outro_done")
+    if time.monotonic() - INTRO_CHECKED.get(it["id"], -1e9) < (600 if done else 120):
         return it
     INTRO_CHECKED[it["id"]] = time.monotonic()
     try:
         async with httpx.AsyncClient() as c:
-            fresh = await kino.worker("GET", f"/meta?id=k{it['id']}", c)
-    except (httpx.HTTPError, kino.KinoError, ValueError):
+            fresh = await asyncio.wait_for(kino.worker("GET", f"/meta?id=k{it['id']}", c), 8)
+    except (httpx.HTTPError, kino.KinoError, ValueError, asyncio.TimeoutError):
         return it
-    if not fresh.get("intro_done"):
+    if not fresh.get("intro_done") or (done and fresh.get("intro_ts") == meta.get("intro_ts")):
         return it
+    meta = meta_of(item(it["id"]) or it)        # поки чекали воркер, meta в базі могли змінити (TMDB тощо)
     by_n = {f.get("n"): f for f in fresh.get("files") or []}
     for f in meta.get("files") or []:
+        src = by_n.get(f.get("n"))
+        if src is None:                         # серії вже нема на воркері — не чіпаємо
+            continue
         for k in ("intro", "outro"):            # заставка й початок титрів
-            if (by_n.get(f.get("n")) or {}).get(k):
-                f[k] = by_n[f.get("n")][k]
+            if k == "outro" and not fresh.get("outro_done"):
+                continue
+            if src.get(k):
+                f[k] = src[k]
+            else:
+                f.pop(k, None)
     meta["intro_done"] = 1
     meta["outro_done"] = fresh.get("outro_done") or 0
+    meta["intro_ts"] = fresh.get("intro_ts")
     core.db.x("UPDATE kino_items SET meta=? WHERE id=?", (json.dumps(meta, ensure_ascii=False), it["id"]))
     return item(it["id"]) or it
 
@@ -484,7 +495,9 @@ async def kino_catalog(request: Request):
                     '<a class="k-btn" href="/kino/recs">💡 Що подивитись</a>'
                     '<a class="k-btn" href="/kino/later">🕓 Мій список</a>'
                     '<a class="k-btn" href="/kino/history">📜 Історія</a>'
-                    '<a class="k-btn k-appl" href="/kino/app">📺 Програма</a>' + upd_link(request) + '</div>')]
+                    '<a class="k-btn k-appl" href="/kino/app">📺 Програма</a>' + upd_link(request)
+                    + kinonew._form("new", "🎬 Новий вигляд", "btn k-newl", "/kino",
+                                  title="Перемкнути вигляд кінозалу — повернутись можна будь-коли") + '</div>')]
     if not via_tailnet(request):
         parts.append(tailnet_note())
 
@@ -790,7 +803,8 @@ async def kino_seed_page(request: Request, h: str):
         player = (f'<section class="card k-sw" id="ksw" data-h="{esc(h)}" data-eps="{esc(json.dumps(eps, ensure_ascii=False))}">'
                   '<div class="k-swbox"><video id="kswv" playsinline preload="none"></video>'
                   '<button type="button" class="k-swgo" id="kswgo">▶ Дивитись тут — разом</button>'
-                  '<div class="k-swmsg" id="kswmsg" hidden></div><div class="k-toast" id="kswtoast" hidden></div></div>'
+                  '<div class="k-swmsg" id="kswmsg" hidden></div><div class="k-toast" id="kswtoast" hidden></div>'
+                  # кнопки — поверх низу відео (як у звичайних плеєрах): під час перегляду ховаються через 3 с
                   '<div class="k-ctl k-swctl" id="kswctl" hidden>'
                   '<button type="button" class="k-btn" id="kswplay" aria-label="Пауза або далі">▶</button>'
                   '<span class="k-swt" id="kswtime">0:00</span>'
@@ -801,11 +815,11 @@ async def kino_seed_page(request: Request, h: str):
                   '<span class="k-swvol"><button type="button" class="k-btn" id="kswmute" aria-label="Вимкнути звук" '
                   'aria-pressed="false">🔊</button><input type="range" id="kswvol" min="0" max="100" value="100" '
                   'aria-label="Гучність" class="k-swvolr"></span>'
-                  '<button type="button" class="k-btn" id="kswfull" aria-label="На весь екран">⛶</button></div>'
+                  '<button type="button" class="k-btn" id="kswfull" aria-label="На весь екран">⛶</button></div></div>'
                   '<p class="small" id="kswpeers"></p><p class="muted small" id="kswq"></p>'
                   '<p class="muted small k-beta">⚠️ <b>Бета.</b> Перегляд роздачі в браузері новий і може працювати '
                   'некоректно: довша перемотка, звук може трохи відставати, деякі файли не підуть зовсім. Якщо щось не так — '
-                  '«▶ VLC» праворуч або «🎬 в кінозал» (там усе перевірено й готово заздалегідь).</p></section>')
+                  '«▶ Дивитись у VLC» або «🎬 Забрати в кінозал — назавжди» (там усе перевірено й готово заздалегідь).</p></section>')
     else:
         player = ""
     temp = ('<p class="k-note k-temp">⏳ <b>Це роздача — у нас тимчасово</b>, '
@@ -1806,13 +1820,13 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
-    (11, "2.0", ["Якщо пристрій не тягне відео (4K, HDR, Dolby Vision) — замість чорного екрана чи безкінечного "
-                 "«пробую ще» програма прямо скаже про це й запропонує «📺 Відкрити у VLC».",
+    (11, "2.0", ["Якщо пристрій не може показати відео (4K, HDR, Dolby Vision), програма скаже про це й запропонує "
+                 "«📺 Відкрити у VLC» — без чорного екрана й нескінченних повторів.",
                  "Зник інтернет — пробує ще кілька разів сама, потім кнопка «🔄 Спробувати ще».",
-                 "Заблокував телефон — плеєр стає на паузу лише в тебе, інші дивляться далі; розблокуєш — "
+                 "Блокуєш телефон — плеєр стає на паузу лише в тебе, інші дивляться далі; розблокуєш — "
                  "наздожене кімнату.",
                  "Закінчився вхід — програма відкриє сторінку входу замість помилок.",
-                 "Подвійне натискання «Дивитись» більше не вибиває програму."]),
+                 "Подвійне натискання «Дивитись» більше не закриває програму."]),
     (10, "1.9", ["Звук AC3, E-AC3, DTS тепер грає на будь-якому телефоні й телевізорі — програма вміє сама його розкодувати, "
                  "якщо пристрій не вміє.",
                  "Кнопка «🔇 Нема звуку?» угорі плеєра (видно разом з кнопками): якщо картинка є, а звуку нема — "
@@ -1950,21 +1964,57 @@ async def kino_whoami(request: Request):
 # Кімната = фільм + серія. Сервер тримає «правду»: грає чи пауза, позиція і коли її задали.
 # Будь-хто тисне паузу/старт/перемотку → усі отримують той самий стан і підганяються.
 
+STALE_ACT = 2.0     # с: пауза/старт, що розходяться з кімнатою більше, — позицію відправника не беремо
+SEEK_HOLD = 3.0     # с: роздача — після перемотки/старту позиція стоїть, поки всі довантажують
+
+
 class Room:
     def __init__(self) -> None:
         self.playing = False
         self.pos = 0.0
         self.at = time.monotonic()
         self.by = 0
+        self.seek_at = -1e9                  # monotonic останньої перемотки (для SEEK_HOLD)
         self.peers: dict[WebSocket, int] = {}
         self.hist: list[dict] = []        # хто ставив паузу/старт/перемотку — лише цей сеанс, зникає з кімнатою
 
     def now_pos(self) -> float:
-        return self.pos + (time.monotonic() - self.at if self.playing else 0.0)
+        # at може бути в майбутньому (SEEK_HOLD): до того часу позиція стоїть
+        return self.pos + (max(0.0, time.monotonic() - self.at) if self.playing else 0.0)
+
+    def hold(self) -> float:
+        """Скільки секунд позиція ще стоїть на місці (усі довантажують нове місце), 0 — їде."""
+        return round(max(0.0, self.at - time.monotonic()), 3) if self.playing else 0.0
+
+    def act(self, t: str, pos: float, uid: int, seed: bool) -> float:
+        """Дія глядача play/pause/seek → нова позиція кімнати (її й повертаємо).
+        play/pause несуть позицію відправника, а вона буває застаріла (його плеєр ще вантажився або не встиг
+        сказати про свою перемотку) — коли в кімнаті є інші, така пауза/старт тягнула б усіх назад. Тож для
+        play/pause, що розходяться з кімнатою більш як на 2 с, лишаємо позицію кімнати. Перемотку — завжди."""
+        now = time.monotonic()
+        cur = self.now_pos()
+        if t in ("play", "pause") and len(self.peers) > 1 and abs(pos - cur) > STALE_ACT:
+            core.log.info("kino room: %s від %s на %.1fс, кімната на %.1fс — лишаю позицію кімнати",
+                          t, W.dirs.name(uid), pos, cur)
+            pos = cur
+        if t == "play":
+            self.playing = True
+        elif t == "pause":
+            self.playing = False
+        self.pos, self.at, self.by = pos, now, uid
+        # роздача: після перемотки всі вантажать нове місце (2–18 с) — позиція стоїть SEEK_HOLD с від перемотки,
+        # щоб кімната не «поїхала» без них. Старт після паузи — лише залишок цього вікна (звичайне «далі» не чекає:
+        # усі й так стоять на тому самому кадрі). Сам у кімнаті — не чекаємо (нема на кого).
+        if t == "seek":
+            self.seek_at = now
+        if seed and self.playing and t in ("seek", "play") and len(self.peers) > 1:
+            self.at = now + max(0.0, SEEK_HOLD - (now - self.seek_at))
+        return pos
 
     def state(self, why: str = "") -> dict:
         uids = list(dict.fromkeys(self.peers.values()))
-        return {"t": "state", "playing": self.playing, "pos": round(self.now_pos(), 3), "by": str(self.by),
+        return {"t": "state", "playing": self.playing, "pos": round(self.now_pos(), 3), "hold": self.hold(),
+                "by": str(self.by),
                 "byName": W.dirs.name(self.by) if self.by else "", "why": why,
                 "who": [{"id": str(u), "name": W.dirs.name(u), "ava": W.dirs.avatar(u, 32)} for u in uids],
                 "hist": self.hist[-40:]}
@@ -2141,12 +2191,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
             if len(stamps) > 20:                       # хтось клацає як скажений — ігноруємо
                 continue
             if t in ("play", "pause", "seek"):
-                pos = clamp(d.get("pos"))
-                if t == "play":
-                    room.playing = True
-                elif t == "pause":
-                    room.playing = False
-                room.pos, room.at, room.by = pos, now, uid
+                pos = room.act(t, clamp(d.get("pos")), uid, seed=not live)
                 room.hist = (room.hist + [{"t": t, "name": W.dirs.name(uid), "pos": round(pos), "at": int(time.time())}])[-40:]
                 if live:
                     roomlog(iid, n, uid, t, pos)
@@ -2175,7 +2220,10 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                     except Exception:  # noqa: BLE001
                         pass
     except WebSocketDisconnect as e:
-        restarting = e.code in (1006, 1011, 1012)       # сайт перезапускається / обрив — кімнату пам'ятаємо
+        # 1012 — сайт перезапускається (uvicorn так закриває всі сокети): кімнату пам'ятаємо, «вийшов» не пишемо.
+        # 1006 (обрив мережі, заблокований телефон) і 1001 (браузер закрив вкладку) — людина справді пішла;
+        # повернеться — буде новий join, інакше в журналі «висить» привид.
+        restarting = e.code == 1012
     except (asyncio.TimeoutError, ValueError, KeyError, TypeError, RuntimeError):
         pass
     finally:
