@@ -346,3 +346,12 @@ body.kn-body.kn-light .kn-dlg { background: #fff; color: #15171b; }
 .kn-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 th.kn-num { text-align: right; }
 .kn-rn { color: var(--text-3); width: 2.5em; font-variant-numeric: tabular-nums; }
+
+/* ── Журнал кімнати ── */
+.kn-logd { font-size: 14px; color: var(--text-3); font-weight: 600; margin: 18px 0 6px; }
+.kn-logd:first-child { margin-top: 0; }
+.kn-log { list-style: none; margin: 0; padding: 0; max-width: 640px; }
+.kn-log li { display: grid; grid-template-columns: 3.2em 1.6em 1fr; align-items: baseline; gap: 6px; padding: 7px 0;
+  border-bottom: 1px solid var(--line); font-size: 15px; }
+.kn-log li:last-child { border-bottom: 0; }
+.kn-log time { color: var(--text-3); font-variant-numeric: tabular-nums; }

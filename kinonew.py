@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import html
 import json
 import time
@@ -956,12 +957,45 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
     panes.append(("quality", qual or '<p class="kn-hint">Даних про якість ще нема.</p>'))
     tabs.append(("who", f"Хто дивився{' · ' + str(n_who) if n_who else ''}"))
     panes.append(("who", who))
+    log_html, _ = roomlog_html(iid, n)
+    tabs.append(("log", "Журнал"))
+    panes.append(("log", log_html))
     tab_html = ('<nav class="kn-tabs" role="tablist" aria-label="Розділи сторінки">' + "".join(
         f'<button type="button" role="tab" class="kn-tab" data-tab="{k}" id="kntab-{k}" aria-controls="knpane-{k}">{v}</button>'
         for k, v in tabs) + '</nav>')
     pane_html = "".join(f'<section class="kn-pane" role="tabpanel" id="knpane-{k}" data-pane="{k}" aria-labelledby="kntab-{k}">'
                         f'{v}</section>' for k, v in panes)
     return f'{K.take_flash(request)}{note}{stage}{tab_html}<div class="kn-panes">{pane_html}</div>{report_dialog(name + (" · " + html.unescape(sub[0]) if series and sub else ""))}'
+
+
+# ─── Журнал кімнати (вкладка на сторінці серії / фільму) ────────────────────
+
+MONTHS = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня",
+          "листопада", "грудня"]
+LOG_WORDS = {"join": ("👋", "зайшов(-ла)", "на"), "leave": ("🚪", "вийшов(-ла)", "на"), "play": ("▶", "запустив(-ла)", "з"),
+             "pause": ("⏸", "пауза", "на"), "seek": ("⏩", "перемотав(-ла)", "на"),
+             "next": ("⏭", "увімкнув(-ла) наступну серію", "")}
+
+
+def roomlog_html(iid: int, n: int) -> tuple[str, int]:
+    rows = core.db.q("SELECT * FROM kino_roomlog WHERE iid=? AND n=? ORDER BY id DESC LIMIT 80", (iid, n))
+    if not rows:
+        return ('<p class="kn-hint">Тут буде видно, хто й коли дивився цю серію разом: зайшов, поставив на паузу, '
+                'перемотав. Поки порожньо.</p>'), 0
+    today = dt.datetime.now(core.TZ).date()
+    out, cur = [], None
+    for r in rows:
+        t = dt.datetime.fromtimestamp(r["ts"], core.TZ)
+        d = t.date()
+        if d != cur:
+            cur = d
+            label = "Сьогодні" if d == today else "Учора" if (today - d).days == 1 else f"{d.day} {MONTHS[d.month - 1]}"
+            out.append(f'{"</ol>" if len(out) else ""}<h3 class="kn-logd">{label}</h3><ol class="kn-log">')
+        ic, word, prep = LOG_WORDS.get(r["t"], ("•", r["t"], ""))
+        at = f' {prep} {K.fmt_time(r["pos"])}' if prep and r["pos"] else ""
+        out.append(f'<li><time datetime="{t.isoformat()}">{t:%H:%M}</time><span aria-hidden="true">{ic}</span>'
+                   f'<span><b>{esc(W.dirs.name(r["uid"]))}</b> {word}{at}</span></li>')
+    return "".join(out) + "</ol>", len(rows)
 
 
 # ─── «Повідомити про проблему» → ЛС власнику від бота ──────────────────────

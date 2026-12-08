@@ -130,8 +130,17 @@ def main() -> None:
                 fails.append(f"GET {p}: нема меню нового вигляду")
             if "{{" in text or "None</" in text:
                 fails.append(f"GET {p}: невідрендерений шматок")
-        if iid and "knstage" not in get(f"/kino/{iid}"):
-            fails.append(f"/kino/{iid}: нова сторінка фільму не відкрилась (нема банера)")
+        if iid:
+            fp = get(f"/kino/{iid}")
+            if "knstage" not in fp:
+                fails.append(f"/kino/{iid}: нова сторінка фільму не відкрилась (нема банера)")
+            if 'data-tab="log"' not in fp:
+                fails.append(f"/kino/{iid}: нема вкладки «Журнал»")
+            mn = re.search(r'id="kp"[^>]*data-n="(\d+)"', fp) or re.search(r'data-n="(\d+)"', fp)
+            if mn:
+                K.roomlog(iid, int(mn.group(1)), uid, "pause", 754)
+                if "12:34" not in get(f"/kino/{iid}?n={mn.group(1)}"):
+                    fails.append(f"/kino/{iid}: запис журналу кімнати не видно у вкладці")
         sm = re.search(r'href="(/kino/seed/[0-9a-f]{40})"', get("/kino/seeds"))
         if sm:
             st = get(sm.group(1))

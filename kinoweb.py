@@ -2045,6 +2045,27 @@ async def kino_seed_ws(ws: WebSocket, h: str, i: int):
     await room_session(ws, uid, ("s" + h, i), live=False)
 
 
+core.db.c.executescript("""
+CREATE TABLE IF NOT EXISTS kino_roomlog(id INTEGER PRIMARY KEY, iid INTEGER, n INTEGER, ts INTEGER, uid INTEGER, t TEXT, pos INTEGER);
+CREATE INDEX IF NOT EXISTS kino_roomlog_ep ON kino_roomlog(iid, n, ts);
+""")
+_roomlog_prune = {"at": 0.0}
+
+
+def roomlog(iid: int, n: int, uid: int, t: str, pos: float) -> None:
+    """Журнал кімнати (вкладка «Журнал» на сторінці серії): зайшов/вийшов, старт, пауза, перемотка, «далі».
+    Однакові дії тієї ж людини підряд за 15 с (клацає перемотку) — один рядок."""
+    now = int(time.time())
+    last = core.db.q("SELECT id, uid, t, ts FROM kino_roomlog WHERE iid=? AND n=? ORDER BY id DESC LIMIT 1", (iid, n))
+    if last and last[0]["uid"] == uid and last[0]["t"] == t and now - last[0]["ts"] < 15:
+        core.db.x("UPDATE kino_roomlog SET ts=?, pos=? WHERE id=?", (now, int(pos), last[0]["id"]))
+    else:
+        core.db.x("INSERT INTO kino_roomlog(iid, n, ts, uid, t, pos) VALUES(?,?,?,?,?,?)", (iid, n, now, uid, t, int(pos)))
+    if time.monotonic() - _roomlog_prune["at"] > 3600:
+        _roomlog_prune["at"] = time.monotonic()
+        core.db.x("DELETE FROM kino_roomlog WHERE ts < ?", (now - 90 * 86400,))
+
+
 async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
     """Один глядач у кімнаті: стан грає/пауза/позиція — спільний. live — кінозал (бот, реакції), не роздача."""
     iid, n = key
@@ -2068,6 +2089,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
         rooms_save(force=True)
         if live:
             kinofun.live_update(iid, n, room, force=True)
+            roomlog(iid, n, uid, "join", room.now_pos())
         while True:
             d = await ws.receive_json()
             t = d.get("t")
@@ -2107,14 +2129,18 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                     room.playing = False
                 room.pos, room.at, room.by = pos, now, uid
                 room.hist = (room.hist + [{"t": t, "name": W.dirs.name(uid), "pos": round(pos), "at": int(time.time())}])[-40:]
+                if live:
+                    roomlog(iid, n, uid, t, pos)
                 await room.broadcast(t)
                 rooms_save(force=True)
                 if t != "seek":
                     if live:
                         kinofun.live_update(iid, n, room, force=True)
             elif t == "end" and d.get("a") == "next":
-                # картка «Наступна серія» (новий вигляд): хтось натиснув — перемикаються всі в кімнаті
+                # кнопка «Дивитись наступну серію» (новий вигляд): хтось натиснув — перемикаються всі в кімнаті
                 msg = {"t": "end", "a": d["a"], "by": str(uid), "name": W.dirs.name(uid)}
+                if live:
+                    roomlog(iid, n, uid, "next", room.now_pos())
                 for peer in list(room.peers):
                     try:
                         await peer.send_json(msg)
@@ -2135,6 +2161,11 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
         pass
     finally:
         room.peers.pop(ws, None)
+        if live and not restarting:
+            try:
+                roomlog(iid, n, uid, "leave", room.now_pos())
+            except Exception:  # noqa: BLE001 — журнал не важливіший за вихід із кімнати
+                pass
         if room.peers:
             await room.broadcast("leave")
         elif rooms.get(key) is room:
