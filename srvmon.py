@@ -233,9 +233,21 @@ async def kino_part() -> list[str]:
     except Exception:  # noqa: BLE001
         pass
     day_ago = int(time.time()) - 86400
-    w = db.q("SELECT COUNT(DISTINCT uid) p, COUNT(*) n FROM kino_watch WHERE ts>?", (day_ago,))[0]
+    # унікальні серії/фільми (одну серію дивились троє — це 1), окремо — роздачі (seedwatch:{hash} = {uid: {n, ts}})
+    people = {r["uid"] for r in db.q("SELECT DISTINCT uid FROM kino_watch WHERE ts>?", (day_ago,))}
+    uniq = db.q("SELECT COUNT(*) n FROM (SELECT DISTINCT item_id, n FROM kino_watch WHERE ts>?)", (day_ago,))[0]["n"]
+    seeds = set()
+    for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'seedwatch:%'"):
+        try:
+            for uid, v in json.loads(r["value"] or "{}").items():
+                if v.get("ts", 0) > day_ago:
+                    seeds.add((r["key"], v.get("n")))
+                    people.add(int(uid))
+        except (ValueError, AttributeError):
+            continue
     new = db.q("SELECT COUNT(*) n FROM kino_items WHERE ts>? AND state NOT IN ('error')", (day_ago,))[0]["n"]
-    lines.append(f"🍿 За добу дивились {w['p']} людей ({w['n']} фільмів/серій), додано {new}")
+    lines.append(f"🍿 За добу дивились {len(people)} людей: {uniq} різних фільмів/серій"
+                 + (f" + {len(seeds)} з роздач" if seeds else "") + f", додано {new}")
     y = (dt.datetime.now(TZ) - dt.timedelta(days=1)).strftime("%Y-%m-%d")
     st, jp = db.meta(f"diag:{y}:stall"), db.meta(f"diag:{y}:jump")
     if st or jp:
