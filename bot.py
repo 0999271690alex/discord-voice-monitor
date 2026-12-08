@@ -697,7 +697,7 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
         presence.set(after.guild.id, after.id, is_online(after), now_ts())
 
 
-SKELETON_ROLE = "Скєлєтік"   # її дає адмін-бот після засідки на того, хто з Чорною міткою
+SKELETON_ROLE = "💀"   # роль-скелетик; її дає адмін-бот після засідки на того, хто з Чорною міткою
 
 
 @bot.event

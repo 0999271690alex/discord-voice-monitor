@@ -1011,7 +1011,7 @@ async def on_guild_channel_delete(ch: discord.abc.GuildChannel):
 MARK_SOUND = os.getenv("MARK_SOUND", "https://youtu.be/9kxlTnX3UA4")      # «Самые страшные звуки», 126 с
 MARK_FROM, MARK_TO = 25, 51
 MARK_VOLUME = int(os.getenv("MARK_VOLUME", "100"))
-SKELETON = os.getenv("TRAP_SKELETON_ROLE", "Скєлєтік")
+SKELETON = os.getenv("TRAP_SKELETON_ROLE", "💀")
 MARK_MONTH = 30 * 86400
 MARK_STATE = os.getenv("ADMIN_STATE", "/var/lib/adminbot/marks.json")
 _ambush: set[int] = set()                 # кого зараз тримаємо в «10й» — не викидати
