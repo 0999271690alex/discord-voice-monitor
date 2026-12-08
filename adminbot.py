@@ -834,6 +834,65 @@ async def on_audit_log_entry_create(e: discord.AuditLogEntry):
 
 # ─── Запуск ─────────────────────────────────────────────────────────────────
 
+# ─── «10й»: канал-пастка ─────────────────────────────────────────────────────
+# Зайшов — миттєво викидає. Видалили — одразу з'являється знову. На 6-й спробі за годину не викидає,
+# а кличе музичного бота YTBMSC, і той вмикає моторошну пісню (TRAP_SONG у /etc/adminbot.env).
+TRAP_NAME = os.getenv("TRAP_CHANNEL", "10й")
+TRAP_TRIES = int(os.getenv("TRAP_TRIES", "6"))
+TRAP_SONG = os.getenv("TRAP_SONG", "creepy music box lullaby")
+TRAP_WINDOW = 3600                       # спроби рахуються за останню годину
+MUSIC_CTL = os.getenv("MUSIC_CTL_URL", "http://127.0.0.1:8765")
+_trap_tries: dict[int, list[float]] = defaultdict(list)
+_trap_free: dict[int, float] = {}         # кого пропустили на 6-й раз — не викидаємо, поки грає пісня
+
+
+def is_trap(ch) -> bool:
+    return isinstance(ch, (discord.VoiceChannel, discord.StageChannel)) and ch.name == TRAP_NAME
+
+
+async def trap_song(ch: discord.VoiceChannel) -> bool:
+    try:
+        async with httpx.AsyncClient(timeout=20) as c:
+            r = await c.post(f"{MUSIC_CTL}/trap", json={"guild": ch.guild.id, "channel": ch.id, "query": TRAP_SONG})
+        return r.status_code == 200
+    except httpx.HTTPError as e:
+        log.warning("10й: музичний бот не відповів: %s", e)
+        return False
+
+
+@bot.event
+async def on_voice_state_update(m: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
+    if m.bot or not is_trap(after.channel) or before.channel == after.channel:
+        return
+    now = time.time()
+    if _trap_free.get(m.id, 0) > now:
+        return
+    tries = _trap_tries[m.id] = [t for t in _trap_tries[m.id] if now - t < TRAP_WINDOW] + [now]
+    if len(tries) >= TRAP_TRIES:
+        _trap_tries.pop(m.id, None)
+        _trap_free[m.id] = now + 600
+        log.info("10й: %s зайшов %d-й раз — кличу музику", m, len(tries))
+        if await trap_song(after.channel):
+            return
+        _trap_free.pop(m.id, None)
+    try:
+        await m.move_to(None, reason=f"10й кусається (спроба {len(tries)})")
+    except discord.HTTPException as e:
+        log.warning("10й: не вийшло викинути %s: %s", m, e)
+
+
+@bot.event
+async def on_guild_channel_delete(ch: discord.abc.GuildChannel):
+    if not is_trap(ch):
+        return
+    try:
+        new = await ch.clone(reason="10й не можна видалити 😈")
+        await new.edit(position=ch.position)
+        log.info("10й: видалили — створив знову (%s)", new.id)
+    except discord.HTTPException as e:
+        log.warning("10й: не вийшло створити знову: %s", e)
+
+
 @bot.event
 async def on_ready():
     bot.add_view(RolePanel())                     # кнопки в #ролі працюють і після перезапуску
