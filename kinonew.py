@@ -1139,25 +1139,32 @@ LOG_WORDS = {"join": ("👋", "зайшов(-ла)", "на"), "leave": ("🚪", 
              "next": ("⏭", "увімкнув(-ла) наступну серію", "")}
 
 
+SESSION_GAP = 30 * 60   # тиша в кімнаті довше за 30 хв — почалася нова сесія перегляду
+
+
 def roomlog_html(iid: int, n: int) -> tuple[str, int]:
-    rows = core.db.q("SELECT * FROM kino_roomlog WHERE iid=? AND n=? ORDER BY id DESC LIMIT 80", (iid, n))
+    """Журнал лише поточної (останньої) сесії перегляду: старі сесії відрізаються по паузі > SESSION_GAP."""
+    rows = core.db.q("SELECT * FROM kino_roomlog WHERE iid=? AND n=? ORDER BY id DESC LIMIT 200", (iid, n))
     if not rows:
         return ('<p class="kn-hint">Тут буде видно, хто й коли дивився цю серію разом: зайшов, поставив на паузу, '
                 'перемотав. Поки порожньо.</p>'), 0
+    sess = rows[:1]
+    for r in rows[1:]:
+        if sess[-1]["ts"] - r["ts"] > SESSION_GAP:
+            break
+        sess.append(r)
     today = dt.datetime.now(core.TZ).date()
-    out, cur = [], None
-    for r in rows:
+    start = dt.datetime.fromtimestamp(sess[-1]["ts"], core.TZ)
+    d = start.date()
+    day = "Сьогодні" if d == today else "Учора" if (today - d).days == 1 else f"{d.day} {MONTHS[d.month - 1]}"
+    out = [f'<h3 class="kn-logd">{day}, з {start:%H:%M}</h3><ol class="kn-log">']
+    for r in sess:
         t = dt.datetime.fromtimestamp(r["ts"], core.TZ)
-        d = t.date()
-        if d != cur:
-            cur = d
-            label = "Сьогодні" if d == today else "Учора" if (today - d).days == 1 else f"{d.day} {MONTHS[d.month - 1]}"
-            out.append(f'{"</ol>" if len(out) else ""}<h3 class="kn-logd">{label}</h3><ol class="kn-log">')
         ic, word, prep = LOG_WORDS.get(r["t"], ("•", r["t"], ""))
         at = f' {prep} {K.fmt_time(r["pos"])}' if prep and r["pos"] else ""
         out.append(f'<li><time datetime="{t.isoformat()}">{t:%H:%M}</time><span aria-hidden="true">{ic}</span>'
                    f'<span><b>{esc(W.dirs.name(r["uid"]))}</b> {word}{at}</span></li>')
-    return "".join(out) + "</ol>", len(rows)
+    return "".join(out) + "</ol>", len(sess)
 
 
 # ─── «Повідомити про проблему» → ЛС власнику від бота ──────────────────────

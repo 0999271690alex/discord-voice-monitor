@@ -142,7 +142,12 @@ def main() -> None:
                 fails.append(f"/kino/{iid}: нема вкладки «Журнал»")
             mn = re.search(r'id="kp"[^>]*data-n="(\d+)"', fp) or re.search(r'data-n="(\d+)"', fp)
             if mn:
-                K.roomlog(iid, int(mn.group(1)), uid, "pause", 754)
+                nn = int(mn.group(1))
+                K.core.db.x("INSERT INTO kino_roomlog(iid, n, ts, uid, t, pos) VALUES(?,?,?,?,?,?)",
+                          (iid, nn, int(time.time()) - 5 * 3600, uid, "seek", 4321))   # стара сесія, 5 год тому
+                K.roomlog(iid, nn, uid, "pause", 754)
+                if "1:12:01" in get(f"/kino/{iid}?n={nn}"):
+                    fails.append(f"/kino/{iid}: у журналі видно стару сесію (має бути лише поточна)")
                 if "12:34" not in get(f"/kino/{iid}?n={mn.group(1)}"):
                     fails.append(f"/kino/{iid}: запис журналу кімнати не видно у вкладці")
         sm = re.search(r'href="(/kino/seed/[0-9a-f]{40})"', get("/kino/seeds"))
