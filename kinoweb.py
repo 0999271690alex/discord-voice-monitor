@@ -1078,7 +1078,7 @@ def seed_why(open_: bool = False) -> str:
             '<p>Тому на сервері постійно працює <b>роздавач</b>:</p><ul>'
             '<li><b>усе, що є в кінозалі, роздається далі.</b> Оригінал з торента лежить поруч із копією для перегляду '
             '(її кінозал робить окремо — нарізає на шматки й переводить звук, щоб грало в браузері й на телевізорі);</li>'
-            f'<li><b>раз на 3 години</b> він сам бере з Толоки до {kino_engine.SEED_COUNT} популярних роздач '
+            f'<li><b>раз на 3 години</b> він сам бере з Толоки популярні роздачі{f" (до {kino_engine.SEED_COUNT})" if kino_engine.SEED_COUNT < 50 else ""} '
             f'(до {kino_engine.SEED_MAX_GB:g} ГБ кожна, разом не більше {kino_engine.SEED_TOTAL_GB:g} ГБ) — там, де качають багато, а роздають мало, — і роздає їх. '
             f'Через {kino_engine.SEED_DAYS} днів або коли їх перестають качати — прибирає сам. Те, що й далі добре '
             f'віддається (від {kino_engine.SEED_GOOD_GB_DAY:g} ГБ на добу), тримає довше — '
@@ -2868,7 +2868,7 @@ async def kino_space(request: Request):
         if it["seeding"] and not kino_limited(user["id"]):
             acts.append(f'<form method="post" action="/kino/space/{it["id"]}/unseed">'
                         f'<input type="hidden" name="csrf" value="{esc(tok)}"><button type="submit" class="k-btn" '
-                        f'title="Оригінал зітреться, дивитись можна й далі">🌱 Зупинити роздачу (−~{kino.gb(size)})</button></form>')
+                        f'title="Оригінал зітреться, дивитись можна й далі">🌱 Зупинити роздачу (−{kino.gb(size)})</button></form>')
         if it["kind"] == "series" and not kino_limited(user["id"]):
             acts.append(f'<a class="k-btn" href="/kino/{it["id"]}" title="Видалити окремі сезони">📺 Сезони</a>')
         acts.append(del_form(it, tok, "/kino/space", "k-x", "🗑️ Видалити"))

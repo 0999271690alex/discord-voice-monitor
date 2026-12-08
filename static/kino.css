@@ -530,3 +530,11 @@ details.k-hist[hidden] { display: none; }
 #ksw:fullscreen .k-swbox{flex:1 1 auto;aspect-ratio:auto;border-radius:0;min-height:0}
 #ksw:fullscreen .k-swctl{margin:0;padding:10px 16px;background:#000}
 #ksw:fullscreen > p,#ksw:fullscreen > h2{display:none}
+
+/* таблиця в прокрутці: приховані підписи (sr-only, absolute) не мають розширювати сторінку */
+.tbl-wrap { position: relative; }
+/* «Звільнити місце» та інші списки з кнопками: на телефоні кнопки переносяться під назву */
+@media (max-width: 640px) {
+  .k-item { flex-wrap: wrap; }
+  .k-item .k-acts { flex: 1 1 100%; flex-wrap: wrap; }
+}

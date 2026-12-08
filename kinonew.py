@@ -13,7 +13,7 @@ import html
 import json
 import re
 import time
-from urllib.parse import urlencode
+from urllib.parse import quote_plus, urlencode
 
 import httpx
 from fastapi import Request
@@ -716,7 +716,7 @@ async def find_html(q: str, uid: int) -> str:
                    '<p class="kn-hint">Відкрий — там опис, актори, трейлер і «⬇ Скачати нам» з варіантами з Толоки.</p></div>')
     if not out:
         out.append(f'<p class="kn-hint">Нічого не знайшлося. Спробуй англійську назву або '
-                   f'<a href="/kino/manage?q={esc(q)}">пошукай одразу на Толоці</a>.</p>')
+                   f'<a href="/kino/manage?q={quote_plus(q)}">пошукай одразу на Толоці</a>.</p>')
     return "".join(out)
 
 
@@ -832,7 +832,7 @@ async def kino_tmdb_page(request: Request, kind: str, tid: int):
            f'{"серіал — спершу вибереш сезони й серії; " if series else ""}або «⭐ У бажане», якщо не зараз.</p>'
            f'<div id="knrels" class="kn-rels" data-q="{esc(q_find)}" data-y="{basic.get("year") or ""}">'
            f'<p class="kn-hint">Шукаю на Толоці…</p></div>'
-           f'<noscript><a class="kn-btn kn-ghost" href="/kino/manage?q={esc(q_find)}">Шукати на Толоці</a></noscript></section>')
+           f'<noscript><a class="kn-btn kn-ghost" href="/kino/manage?q={quote_plus(q_find)}">Шукати на Толоці</a></noscript></section>')
     about = ""
     bits = []
     if info.get("tagline"):
@@ -913,7 +913,7 @@ async def kino_api_trels(request: Request, q: str = "", y: int | None = None):
                     f'<form method="post" action="/kino/manage/add" class="k-get"><input type="hidden" name="csrf" value="{esc(tok)}">'
                     f'<input type="hidden" name="pick" value="{k}"><button type="submit">⬇ Качати</button></form></div></li>')
     html = (f'<ul class="k-rels">{"".join(rows)}</ul>' if rows else
-            f'<p class="kn-hint">На Толоці поки нічого підходящого. Можна <a href="/kino/manage?q={esc(q)}">пошукати вручну</a> '
+            f'<p class="kn-hint">На Толоці поки нічого підходящого. Можна <a href="/kino/manage?q={quote_plus(q)}">пошукати вручну</a> '
             f'або вставити посилання на роздачу там же.</p>')
     return JSONResponse({"html": html}, headers={"Cache-Control": "no-store"})
 
