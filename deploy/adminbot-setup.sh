@@ -8,6 +8,8 @@ SYSTEMCTL=/usr/bin/systemctl
 
 id adminbot &>/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin adminbot
 usermod -aG systemd-journal adminbot
+# стан бота (marks.json); у юніті ще й StateDirectory= — тут на випадок запуску не через systemd
+install -d -m 750 -o adminbot -g adminbot /var/lib/adminbot
 
 if [ ! -f /etc/adminbot.env ]; then
     install -m 600 -o root -g root /dev/null /etc/adminbot.env
@@ -18,6 +20,8 @@ ADMIN_TOKEN=
 ADMIN_OWNER_IDS=
 # Закритий канал для журналу (бот створить сам, якщо нема)
 ADMIN_CHANNEL=адмін
+# Discord ID музичного бота (YTBMSC) для «10й». Порожньо — дізнаємось із першої відповіді /trap
+MUSIC_BOT_ID=
 EOF
 fi
 
@@ -42,6 +46,9 @@ WorkingDirectory=$DIR
 EnvironmentFile=$DIR/.env
 EnvironmentFile=/etc/adminbot.env
 Environment=PYTHONDONTWRITEBYTECODE=1
+# /var/lib/adminbot (Чорні мітки, marks.json) — systemd сам створить і віддасть користувачу adminbot
+StateDirectory=adminbot
+StateDirectoryMode=0750
 # без токена не запускаємось (і не крутимось у перезапусках)
 ExecCondition=+/bin/sh -c 'grep -q "^ADMIN_TOKEN=." /etc/adminbot.env'
 ExecStart=$DIR/venv/bin/python adminbot.py

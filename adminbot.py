@@ -856,12 +856,12 @@ TRAP_SAY = {          # що бот пише в чат «10й» на кожну 
         "{m}, ну навіщо? Сказано ж: сюди не можна.",
         "{m}, будь ласка… Хазяїн буде сердитись."],
     3: ["{m}, тут нічого немає. Чесно. Просто не заходь.",
-        "{m}, втретє?.. Хазяїн знає, що ти тут був.",
+        "{m}, втретє?.. Хазяїн знає, що ти тут був(-ла).",
         "{m}, я не жартую. Хазяїн казав не заходити."],
     4: ["{m}, останнє прохання: не заходь. Хазяїн не любить, коли сюди лізуть.",
         "{m}, зупинись. Ще трохи — і буде пізно.",
         "{m}, ти чуєш? Це вже не прохання."],
-    5: ["{m}… ти точно до цього готовий?"],
+    5: ["{m}… ти точно до цього готовий(-а)?"],
     6: ["{m}, я тебе попереджав."],
 }
 TRAP_SAY_TTL = 90                         # секунд, потім повідомлення зникає
@@ -878,6 +878,8 @@ async def trap_say(ch, m: discord.Member, n: int) -> None:
 async def trap_later_kick(m: discord.Member, after: int = 360) -> None:
     """Підстраховка: якщо музичний бот так і не вийшов (пісня зависла) — викинути через 6 хв."""
     await asyncio.sleep(after)
+    if m.id in _ambush:                       # його зараз тримає засідка — вона сама поверне
+        return
     if m.voice and is_trap(m.voice.channel):
         try:
             await m.move_to(None, reason="10й: час вийшов")
@@ -889,28 +891,82 @@ def is_trap(ch) -> bool:
     return isinstance(ch, (discord.VoiceChannel, discord.StageChannel)) and ch.name == TRAP_NAME
 
 
-async def trap_song(ch: discord.VoiceChannel) -> bool:
+# Музичного бота впізнаємо за id: MUSIC_BOT_ID з env, а bot_id з відповіді /trap чи /trap/check — головніший
+# (якщо різняться — попередження в лог і беремо той, що прийшов). Так лише ВІН, виходячи з «10й», завершує
+# пісню, і лише його розглушуємо; інші боти (voice-monitor тощо) нічого не зачіпають. Поки id невідомий
+# (після перезапуску, до першої відповіді) — бот-гілка мовчить, людей прибере підстраховка.
+_music_bot_id = int(os.getenv("MUSIC_BOT_ID", "").strip() or "0") if os.getenv("MUSIC_BOT_ID", "0").strip().isdigit() else 0
+
+
+async def music_post(payload: dict, path: str = "/trap", timeout: float = 30) -> tuple[int, dict]:
+    """POST музичному боту. Повертає (HTTP-код, JSON-тіло); (0, {}) — не відповів. Запам'ятовує bot_id.
+    Таймаут 30 с: бот шукає трек до 12 с, плюс заходить у канал."""
+    global _music_bot_id
     try:
-        async with httpx.AsyncClient(timeout=20) as c:
-            r = await c.post(f"{MUSIC_CTL}/trap", json={"guild": ch.guild.id, "channel": ch.id, "query": TRAP_SONG, "volume": TRAP_VOLUME})
-        return r.status_code == 200
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.post(f"{MUSIC_CTL}{path}", json=payload)
     except httpx.HTTPError as e:
-        log.warning("10й: музичний бот не відповів: %s", e)
-        return False
+        log.warning("10й: музичний бот не відповів (%s): %s", path, e)
+        return 0, {}
+    try:
+        j = r.json()
+        j = j if isinstance(j, dict) else {}
+    except ValueError:
+        j = {}
+    try:
+        bid = int(j.get("bot_id") or 0)
+    except (ValueError, TypeError):
+        bid = 0
+    if bid and bid != _music_bot_id:
+        if _music_bot_id:
+            log.warning("10й: музичний бот відповів з id %s, а очікували %s (MUSIC_BOT_ID?) — беру %s",
+                        bid, _music_bot_id, bid)
+        else:
+            log.info("10й: музичний бот — id %s (з відповіді %s)", bid, path)
+        _music_bot_id = bid
+    if r.status_code != 200:
+        log.info("10й: музичний бот відповів на %s %s: %s", path, r.status_code, r.text[:200])
+    return r.status_code, j
+
+
+async def music_can_play(payload: dict) -> bool:
+    """Суха перевірка на окремому шляху /trap/check: чи зможе музичний бот зараз грати. Нічого не вмикає.
+    Старий бот без /trap/check відповість 404 → «не може» (людину не тягнемо)."""
+    code, j = await music_post(payload, "/trap/check", timeout=20)
+    return code == 200 and j.get("dry") is True
+
+
+async def music_unmute(ch) -> None:
+    """У «10й» пісню мають чути всі: якщо музичного бота заглушили на сервері — знімаємо
+    (свій «заглушити для мене» не знімеш)."""
+    x = ch.guild.get_member(_music_bot_id) if _music_bot_id else None
+    if x and x.voice and x.voice.channel == ch and (x.voice.mute or x.voice.deaf):
+        try:
+            await x.edit(mute=False, deafen=False, reason="10й: пісню мають чути всі")
+        except discord.HTTPException as e:
+            log.warning("10й: не вийшло розглушити %s: %s", x, e)
+
+
+async def trap_song(ch: discord.VoiceChannel) -> bool:
+    code, _ = await music_post({"guild": ch.guild.id, "channel": ch.id, "query": TRAP_SONG, "volume": TRAP_VOLUME})
+    ok = code == 200
+    if ok:
+        await music_unmute(ch)            # бот міг зайти раніше, ніж ми дізнались його id
+    return ok
 
 
 @bot.event
 async def on_voice_state_update(m: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
     if m.bot:
-        # у «10й» пісню мають чути всі: якщо бота заглушили на сервері — знімаємо (свій «заглушити для мене» не знімеш)
-        if is_trap(after.channel) and (after.mute or after.deaf):
-            try:
-                await m.edit(mute=False, deafen=False, reason="10й: пісню мають чути всі")
-            except discord.HTTPException as e:
-                log.warning("10й: не вийшло розглушити %s: %s", m, e)
+        if not _music_bot_id or m.id != _music_bot_id:
+            return                        # інші боти в «10й» нас не цікавлять
+        if is_trap(after.channel):
+            await music_unmute(after.channel)
         # музичний бот доспівав і вийшов з «10й» — хто там лишився (той, хто пройшов 6-й раз), теж геть
         if is_trap(before.channel) and before.channel != after.channel:
-            _music_left.set()
+            w = _music_wait
+            if w and w["armed"]:                      # вихід після нашого /trap = 200 — кінець нашої пісні
+                w["ev"].set()
             for x in list(before.channel.members):
                 if not x.bot and x.id not in _ambush:
                     try:
@@ -951,7 +1007,7 @@ DEL_SAY = {          # що пише «10й», коли його видаляю�
     4: ["{m}, зупинись, поки не пізно. Тінь уже стоїть за твоєю спиною.",
         "{m}, свічки гаснуть одна за одною. Лишилось дві."],
     5: ["{m}… догоряє остання свічка. Ще раз — і мітка ляже на тебе."],
-    6: ["{m}, ти накликав. Відтепер на тобі **Чорна мітка**. 🖤"],
+    6: ["{m}, ти накликав(-ла). Відтепер на тобі **Чорна мітка**. 🖤"],
 }
 DEL_TRIES = 6
 DEL_WINDOW = 24 * 3600                    # видалення рахуються за добу
@@ -981,11 +1037,14 @@ async def on_guild_channel_delete(ch: discord.abc.GuildChannel):
         return
     try:
         new = await ch.clone(reason="10й не можна видалити 😈")
-        await new.edit(position=ch.position)
         log.info("10й: видалили — створив знову (%s)", new.id)
     except discord.HTTPException as e:
         log.warning("10й: не вийшло створити знову: %s", e)
         return
+    try:                                  # не на своєму місці — не біда: рахуємо видалення все одно
+        await new.edit(position=ch.position)
+    except discord.HTTPException as e:
+        log.warning("10й: не вийшло поставити на місце: %s", e)
     m = await who_deleted(ch)
     if m is None or m.bot:
         return
@@ -1007,15 +1066,20 @@ async def on_guild_channel_delete(ch: discord.abc.GuildChannel):
 # ─── Чорна мітка → засідка ──────────────────────────────────────────────────
 # Протягом місяця після мітки, у випадковий момент (від 2 год до 20 днів), коли людина сидить у войсі, —
 # бот затягує її в «10й», музичний бот грає MARK_SOUND з 25-ї по 51-шу секунду, потім людину повертає
-# в канал, де вона була, і дає роль «Скєлєтік». Раз на мітку. Мітку можна дати й вручну — теж спрацює.
+# в канал, де вона була, і дає роль SKELETON (TRAP_SKELETON_ROLE, за замовчуванням «💀»). Раз на мітку. Мітку можна дати й вручну — теж спрацює.
 MARK_SOUND = os.getenv("MARK_SOUND", "https://youtu.be/9kxlTnX3UA4")      # «Самые страшные звуки», 126 с
 MARK_FROM, MARK_TO = 25, 51
 MARK_VOLUME = int(os.getenv("MARK_VOLUME", "100"))
 SKELETON = os.getenv("TRAP_SKELETON_ROLE", "💀")
 MARK_MONTH = 30 * 86400
 MARK_STATE = os.getenv("ADMIN_STATE", "/var/lib/adminbot/marks.json")
+MARK_MAX_FAILS = 5                        # стільки зірваних засідок (людину вже затягли) — і мітку закриваємо;
+                                          # «музичний бот зайнятий» не рахується — там межа лише місяць
+MARK_RETRY = 1800
 _ambush: set[int] = set()                 # кого зараз тримаємо в «10й» — не викидати
-_music_left = asyncio.Event()             # музичний бот вийшов з «10й»
+# Чекач поточної засідки: свій Event на кожен виклик. armed — наш /trap уже відповів 200; лише вихід музичного
+# бота з «10й» після цього будить засідку (вихід після попередньої пісні, поки ми ще чекали відповіді, — ні).
+_music_wait: dict | None = None
 
 
 def marks_load() -> dict:
@@ -1034,7 +1098,18 @@ def marks_save(d: dict) -> None:
             json.dump(d, f)
         os.replace(tmp, MARK_STATE)
     except OSError as e:
-        log.warning("мітки: не вийшло зберегти: %s", e)
+        log.error("мітки: не вийшло зберегти %s: %s", MARK_STATE, e)
+
+
+def mark_update(k: str, **fields) -> dict | None:
+    """Перечитати файл, змінити лише мітку k, одразу зберегти. Так мітка, яку зареєстрували тим часом,
+    не затреться, а падіння/перезапуск посеред проходу не повторить засідку."""
+    d = marks_load()
+    if k not in d:
+        return None
+    d[k].update(fields)
+    marks_save(d)
+    return d[k]
 
 
 def mark_register(m: discord.Member) -> None:
@@ -1060,64 +1135,111 @@ async def give_role(m: discord.Member, name: str, colour: int, why: str) -> None
         log.warning("не вийшло дати роль %s → %s: %s", name, m, e)
 
 
-async def ambush(m: discord.Member) -> bool:
+async def _move_back(m: discord.Member, trap, back) -> None:
+    if m.voice and m.voice.channel == trap:
+        try:
+            await m.move_to(back, reason="Чорна мітка: повертаємо")
+        except discord.HTTPException:
+            try:
+                await m.move_to(None, reason="Чорна мітка: повернути не вийшло")
+            except discord.HTTPException as e:
+                log.warning("мітки: не вийшло забрати %s з «10й»: %s", m, e)
+
+
+AMBUSH_DONE, AMBUSH_BUSY, AMBUSH_FAIL = "done", "busy", "fail"
+
+
+async def ambush(m: discord.Member) -> str:
+    """AMBUSH_DONE — відбулась; AMBUSH_BUSY — людину не чіпали (бот зайнятий/недоступний, людина не у войсі);
+    AMBUSH_FAIL — зірвалась уже після того, як людину затягли (рахується в MARK_MAX_FAILS)."""
+    global _music_wait
     g = m.guild
     back = m.voice.channel if m.voice else None
     trap = next((c for c in g.voice_channels if c.name == TRAP_NAME), None)
     if not back or not trap or back == trap:
-        return False
+        return AMBUSH_BUSY
+    payload = {"guild": g.id, "channel": trap.id, "query": MARK_SOUND, "volume": MARK_VOLUME,
+               "start": MARK_FROM, "seconds": MARK_TO - MARK_FROM}
     _ambush.add(m.id)
+    w = None
+    moved = False
     try:
+        # спершу питаємо, чи музичний бот узагалі зможе грати, — і лише тоді тягнемо людину
+        if not await music_can_play(payload):
+            log.info("мітки: засідка на %s відкладена — музичний бот зайнятий/недоступний", m)
+            return AMBUSH_BUSY
+        w = _music_wait = {"ev": asyncio.Event(), "armed": False}
         await m.move_to(trap, reason="Чорна мітка")
-        _music_left.clear()
+        moved = True
+        code, _ = await music_post(payload)
+        if code != 200:                                  # передумав між перевіркою і запитом — одразу назад
+            await _move_back(m, trap, back)
+            log.info("мітки: засідка на %s зірвалась — повернув назад", m)
+            return AMBUSH_FAIL
+        w["armed"] = True
+        await music_unmute(trap)
         try:
-            async with httpx.AsyncClient(timeout=20) as c:
-                r = await c.post(f"{MUSIC_CTL}/trap", json={"guild": g.id, "channel": trap.id, "query": MARK_SOUND,
-                                                         "volume": MARK_VOLUME, "start": MARK_FROM,
-                                                         "seconds": MARK_TO - MARK_FROM})
-            ok = r.status_code == 200
-        except httpx.HTTPError:
-            ok = False
-        if ok:
-            try:
-                await asyncio.wait_for(_music_left.wait(), timeout=MARK_TO - MARK_FROM + 40)
-            except asyncio.TimeoutError:
-                pass
-        if m.voice and m.voice.channel == trap:
-            try:
-                await m.move_to(back, reason="Чорна мітка: повертаємо")
-            except discord.HTTPException:
-                await m.move_to(None)
-        if not ok:
-            return False
+            await asyncio.wait_for(w["ev"].wait(), timeout=MARK_TO - MARK_FROM + 40)
+        except asyncio.TimeoutError:
+            pass
+        await _move_back(m, trap, back)
         await give_role(m, SKELETON, 0xE8E4D8, "Чорна мітка: засідка в «10й»")
-        log.info("мітки: засідка на %s — готово, Скєлєтік", m)
-        return True
-    except discord.HTTPException as e:
-        log.warning("мітки: засідка на %s не вдалась: %s", m, e)
-        return False
+        log.info("мітки: засідка на %s — готово, роль %s", m, SKELETON)
+        return AMBUSH_DONE
+    except Exception as e:  # noqa: BLE001 — будь-яка помилка: людину не лишаємо в «10й»
+        if isinstance(e, discord.HTTPException):
+            log.warning("мітки: засідка на %s не вдалась: %s", m, e)
+        else:
+            log.exception("мітки: засідка на %s впала", m)
+        try:
+            await _move_back(m, trap, back)               # сам перевіряє, чи людина ще в «10й»
+        except Exception:  # noqa: BLE001
+            log.exception("мітки: не вийшло повернути %s після помилки", m)
+        return AMBUSH_FAIL if moved else AMBUSH_BUSY      # не затягли (напр. вийшов з войсу) — не рахуємо
     finally:
+        if _music_wait is w:
+            _music_wait = None
         _ambush.discard(m.id)
+
+
+async def marks_rescue(d: dict) -> None:
+    """Після перезапуску: хто з незакритою міткою сидить у «10й» (засідку обірвало) — відключаємо з войсу,
+    як і будь-кого, хто лізе в «10й». Повторної засідки одразу не буде: перед кожною засідкою due
+    відсувається на 30 хв (див. marks_loop)."""
+    for k, st in d.items():
+        try:                                       # одна бита мітка не зупиняє решту
+            if st.get("done"):
+                continue
+            gid, uid = map(int, k.split(":"))
+            g = bot.get_guild(gid)
+            m = g.get_member(uid) if g else None
+            if m and m.id not in _ambush and m.voice and is_trap(m.voice.channel):
+                await m.move_to(None, reason="Чорна мітка: засідку обірвав перезапуск")
+                log.info("мітки: %s лишився в «10й» після перезапуску — відключив", m)
+        except Exception as e:  # noqa: BLE001
+            log.warning("мітки: rescue %s не вдався: %s", k, e)
 
 
 async def marks_loop() -> None:
     await bot.wait_until_ready()
+    first = True
     while not bot.is_closed():
         try:
-            d = marks_load()
-            changed = False
-            now = time.time()
             for g in bot.guilds:                   # мітку дали вручну — теж беремо в роботу
                 role = discord.utils.get(g.roles, name=BLACK_MARK)
                 for m in (role.members if role else []):
-                    if f"{g.id}:{m.id}" not in d:
+                    if f"{g.id}:{m.id}" not in marks_load():
                         mark_register(m)
-                        d = marks_load()
+            d = marks_load()
+            if first:
+                first = False
+                await marks_rescue(d)
+            now = time.time()
             for k, st in d.items():
                 if st.get("done"):
                     continue
                 if now - st["marked"] > MARK_MONTH:
-                    st["done"] = changed = True
+                    mark_update(k, done=True)
                     continue
                 if now < st["due"]:
                     continue
@@ -1129,13 +1251,23 @@ async def marks_loop() -> None:
                 v = m.voice
                 if not v or not v.channel or v.channel.name == TRAP_NAME or (g.afk_channel and v.channel == g.afk_channel):
                     continue
-                if await ambush(m):
-                    st["done"] = changed = True
-                else:                                  # музичний бот зайнятий тощо — спробуємо за пів години
-                    st["due"] = now + 1800
-                    changed = True
-            if changed:
-                marks_save(d)
+                # «бронюємо» спробу ДО засідки: якщо бот впаде посеред неї — наступна не раніше ніж за 30 хв
+                cur = mark_update(k, due=time.time() + MARK_RETRY)
+                if not cur or cur.get("done"):
+                    continue
+                res = await ambush(m)
+                if res == AMBUSH_DONE:
+                    mark_update(k, done=True)
+                    continue
+                if res == AMBUSH_BUSY:                          # людину не чіпали — просто за пів години ще раз
+                    mark_update(k, due=time.time() + MARK_RETRY)
+                    continue
+                fails = int(cur.get("fails", 0)) + 1           # зірвалась із людиною в «10й» — рахуємо
+                if fails >= MARK_MAX_FAILS:
+                    mark_update(k, fails=fails, done=True)
+                    log.warning("мітки: засідка на %s не вдалась %d разів — мітку закрито", m, fails)
+                else:
+                    mark_update(k, fails=fails, due=time.time() + MARK_RETRY)
         except Exception:  # noqa: BLE001 — цикл не має падати
             log.exception("мітки: цикл")
         await asyncio.sleep(60)

@@ -400,7 +400,7 @@ class MonitorBot(commands.Bot):
         self.announce: dict[int, list[str]] = {}           # guild → оголошення (досягнення, рекорди)
         self.last_left: dict[tuple[int, int], int] = {}    # (guild, user) → коли вийшов з войсу
         self.trap_joins: dict[tuple[int, int], list[int]] = {}   # (guild, user) → коли заходив у «10й» (ачівка 😈 666)
-        self.trap_from: dict[tuple[int, int], object] = {}       # (guild, user) → з якого каналу потрапив у «10й»
+        self.trap_from: dict[tuple[int, int], int] = {}          # (guild, user) → id каналу, з якого потрапив у «10й»
         self.audit_seen: dict[int, dict[int, int]] = {}    # guild → {id запису аудиту: врахована к-сть}
         self.audit_lock: dict[int, asyncio.Lock] = {}
 
@@ -514,11 +514,12 @@ async def seed_audit(guild: discord.Guild) -> None:
 
 async def find_actor(guild: discord.Guild, action: discord.AuditLogAction, ts: int,
                      target: int | None = None, channel: int | None = None,
-                     change: str | None = None) -> int | None:
+                     change: str | None = None, bots_only: bool = False) -> int | None:
     """Знайти модератора в журналі аудиту.
 
     Discord склеює однакові дії (переміщення / відключення) в один запис із лічильником,
     і не каже, кого саме. Тому дивимось, у якого запису зріс лічильник, і «витрачаємо» +1.
+    bots_only — «витрачати» лише записи, зроблені ботом (пастка «10й»: дії модераторів-людей не чіпаємо).
     """
     if not guild.me.guild_permissions.view_audit_log:
         return None
@@ -546,6 +547,8 @@ async def find_actor(guild: discord.Guild, action: discord.AuditLogAction, ts: i
                 seen[e.id] = count  # старий запис, якого ми не бачили — лише запам'ятати
                 continue
             if (used or 0) >= count:
+                continue
+            if bots_only and not (e.user and e.user.bot):
                 continue
             if channel and getattr(e.extra, "channel", None) and e.extra.channel.id != channel:
                 continue
@@ -580,11 +583,14 @@ async def report_downtime(guild: discord.Guild) -> None:
     беремо з журналу аудиту за час простою.
     """
     gid, since, upto = guild.id, bot.boot_last, bot.boot_ts + 1
+    traps = {ch.id for ch in [*guild.voice_channels, *guild.stage_channels] if is_trap(ch)}
     now_in = {m.id: ch.id for ch in [*guild.voice_channels, *guild.stage_channels] for m in ch.members if not m.bot}
-    before_ = {uid: ch for (g, uid), ch in bot.boot_prev.items() if g == gid}
+    before_ = {uid: ch for (g, uid), ch in bot.boot_prev.items() if g == gid and ch not in traps}
     after_ = {}
     for uid in set(before_) | set(now_in):
         after_[uid] = bot.first_seen[(gid, uid)] if (gid, uid) in bot.first_seen else now_in.get(uid)
+        if after_[uid] in traps:     # «10й» у стату не йде: для журналу людина там, де була до пастки (або ніде)
+            after_[uid] = before_.get(uid)
     moved = {uid for uid in after_ if before_.get(uid) and after_[uid] and before_[uid] != after_[uid]}
     left = [uid for uid in before_ if not after_.get(uid)]
     joined = [uid for uid in after_ if after_[uid] and not before_.get(uid) and (gid, uid) not in bot.first_seen]
@@ -651,16 +657,41 @@ def reconcile(guild: discord.Guild) -> None:
         for m in ch.members
         if not m.bot and m.voice
     }
+    # «10й» у стату не йде: сесій там не відкриваємо. Хто сидить у пастці з відкритою сесією іншого
+    # каналу (засідка), для статистики й далі в тому каналі — сесію не чіпаємо.
     for (gid, uid) in [k for k in tracker.open if k[0] == guild.id]:
-        if uid not in present or present[uid][0].id != tracker.open[(gid, uid)].channel_id:
+        seg = tracker.open[(gid, uid)]
+        if is_trap(guild.get_channel(seg.channel_id)):
+            drop_trap_seg((gid, uid))                # стара сесія в «10й» (до виправлення) — геть, без рахунку
+        elif uid not in present:
             tracker.stop((gid, uid), ts)
+        elif is_trap(present[uid][0]):
+            tracker.update((gid, uid), present[uid][1], ts)   # лише прапорці (мікрофон/звук), час — того каналу
+        elif present[uid][0].id != seg.channel_id:
+            tracker.stop((gid, uid), ts)
+    for (gid, uid), old in [(k, v) for k, v in bot.boot_open.items() if k[0] == guild.id]:
+        if is_trap(guild.get_channel(old[1])):       # сесія в «10й», закрита рестартом, — теж не рахується
+            bot.boot_open.pop((gid, uid), None)
+            db.x("DELETE FROM sessions WHERE id=?", (old[0],))
+            log.info("видалено сесію в «10й» (рядок %s, user %s)", old[0], uid)
     for uid, (ch, state) in present.items():
-        if (guild.id, uid) not in tracker.open:
-            old = bot.boot_open.pop((guild.id, uid), None)
-            if old and old[1] == ch.id and ts - bot.boot_last < SESSION_RESUME:
-                tracker.resume(guild.id, uid, old[0], ch.id, old[2], state, ts)
-            else:
-                tracker.start(guild.id, uid, ch.id, state, ts)
+        key = (guild.id, uid)
+        if key in tracker.open:
+            continue
+        old = bot.boot_open.pop(key, None)
+        fresh = old and ts - bot.boot_last < SESSION_RESUME
+        if is_trap(ch):
+            if fresh:                                # рестарт посеред засідки: сесія того каналу триває
+                tracker.resume(guild.id, uid, old[0], old[1], old[2], state, ts)
+                bot.trap_from[key] = old[1]
+            continue
+        if fresh and old[1] == ch.id:
+            tracker.resume(guild.id, uid, old[0], ch.id, old[2], state, ts)
+        else:
+            tracker.start(guild.id, uid, ch.id, state, ts)
+    for key in [k for k in bot.trap_from if k[0] == guild.id]:   # вже не в «10й» — забути, звідки потрапив
+        if key[1] not in present or not is_trap(present[key[1]][0]):
+            bot.trap_from.pop(key, None)
 
 
 @bot.event
@@ -737,44 +768,52 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
     # «10й» — пастка адмін-бота: те, що там відбувається, у стату не йде. Хто туди потрапив з іншого каналу
     # (засідка Чорної мітки), для статистики так і сидить у тому каналі; викидання й перекидання ботом —
     # не «кік» і не «переміщення». Записи в аудиті від адмін-бота «з'їдаємо», щоб не приписати їх модераторам.
-    trap_b = before.channel is not None and before.channel.name == TRAP_CHANNEL
-    trap_a = after.channel is not None and after.channel.name == TRAP_CHANNEL
-    if trap_a and not trap_b:
-        if before.channel:
-            bot.trap_from[key] = before.channel
-            spawn(find_actor(g, discord.AuditLogAction.member_move, ts, channel=after.channel.id))
-        trap_try(g, member.id, ts)
-        return
-    if trap_b and not trap_a:
-        frm = bot.trap_from.pop(key, None)
-        spawn(find_actor(g, discord.AuditLogAction.member_move if after.channel else discord.AuditLogAction.member_disconnect,
-                         ts, channel=after.channel.id if after.channel else None))
-        if frm is not None and after.channel is not None and after.channel.id == frm.id:
-            return                                   # повернули туди, де був, — сесія й не переривалась
-        if frm is None and after.channel is None:
-            return                                   # був лише в «10й» — нічого й не було
-        if after.channel is None:                    # сам пішов у «10й» з каналу, і його викинуло — просто вийшов
-            dur = tracker.stop(key, ts)
-            record(g.id, ts, "leave", member.id, None, frm.id, None, dur, seq=seq)
-            try:
-                after_voice_change(g, member.id, frm, None, dur, ts)
-            except Exception:  # noqa: BLE001
-                log.exception("achievements/records failed")
+    # Сесію в «10й» ніколи не відкриваємо; відкрита сесія під час пастки — це сесія каналу, звідки людину
+    # туди закинули (вона ж і є «звідки», навіть якщо trap_from загубився після рестарту).
+    # «З'їдаємо» лише записи аудиту від ботів, щоб не проковтнути дію справжнього модератора.
+    trap_b, trap_a = is_trap(before.channel), is_trap(after.channel)
+    if trap_a or trap_b:
+        seg = tracker.open.get(key)
+        if seg and is_trap(g.get_channel(seg.channel_id)):
+            drop_trap_seg(key)                       # стара сесія в «10й» (до виправлення) — без рахунку
+            seg = None
+        if trap_a and trap_b:                        # усередині «10й»: лише прапорці відкритої сесії (якщо є)
+            tracker.update(key, after, ts)
             return
-        before_channel = frm                         # з «10й» — в інший канал: як перехід з того, де був
-    elif trap_a and trap_b:
-        return
-    else:
-        before_channel = before.channel
-    if trap_b:
-        dur = tracker.stop(key, ts) if before_channel else None
-        tracker.start(g.id, member.id, after.channel.id, after, ts)
-        if before_channel is None:
-            record(g.id, ts, "join", member.id, None, after.channel.id)
-        else:
-            record(g.id, ts, "switch", member.id, None, after.channel.id, before_channel.id, seq=seq)
+        if trap_a:                                   # зайшов / закинули в «10й»
+            if before.channel:
+                bot.trap_from[key] = before.channel.id
+                spawn(find_actor(g, discord.AuditLogAction.member_move, ts, channel=after.channel.id, bots_only=True))
+            tracker.update(key, after, ts)           # сесія того каналу триває; мікрофон/звук — актуальні
+            trap_try(g, member.id, ts)
+            return
+        # вийшов з «10й»
+        hint = bot.trap_from.pop(key, None)
+        frm_id = seg.channel_id if seg else hint
+        frm = (g.get_channel(frm_id) or discord.Object(frm_id)) if frm_id else None
+        spawn(find_actor(g, discord.AuditLogAction.member_move if after.channel else discord.AuditLogAction.member_disconnect,
+                         ts, channel=after.channel.id if after.channel else None, bots_only=True))
+        if after.channel is not None and frm_id == after.channel.id:
+            if seg:
+                tracker.update(key, after, ts)       # повернули туди, де був, — сесія й не переривалась
+            else:
+                tracker.start(g.id, member.id, after.channel.id, after, ts)   # сесія загубилась — тихо продовжуємо
+            return
+        if not seg:
+            frm = None                               # нічого відкритого не було — для стати він «нізвідки»
+            if after.channel is None:
+                return                               # був лише в «10й» — нічого й не було
+        dur = tracker.stop(key, ts) if seg else None
+        if after.channel is None:                    # сам пішов у «10й» з каналу, і його викинуло — просто вийшов
+            record(g.id, ts, "leave", member.id, None, frm.id, None, dur, seq=seq)
+        else:                                        # з «10й» — в інший канал: як перехід з того, де був (або вхід)
+            tracker.start(g.id, member.id, after.channel.id, after, ts)
+            if frm is None:
+                record(g.id, ts, "join", member.id, None, after.channel.id)
+            else:
+                record(g.id, ts, "switch", member.id, None, after.channel.id, frm.id, seq=seq)
         try:
-            after_voice_change(g, member.id, before_channel, after.channel, dur, ts)
+            after_voice_change(g, member.id, frm, after.channel, dur, ts)
         except Exception:  # noqa: BLE001
             log.exception("achievements/records failed")
         return
@@ -2947,12 +2986,25 @@ def trap_try(g: discord.Guild, uid: int, ts: int) -> None:
         spawn(dm_666(m))
 
 
-TRAP_CHANNEL = "10й"   # канал-пастка (адмін-бот викидає звідти; mon лише рахує спроби для ачівки 😈 666)
+TRAP_CHANNEL = os.getenv("TRAP_CHANNEL", "10й")   # канал-пастка (як в adminbot.py; mon лише рахує спроби для 😈 666)
+
+
+def is_trap(ch) -> bool:
+    """Це канал-пастка «10й»? (None / видалений канал — ні.)"""
+    return ch is not None and getattr(ch, "name", None) == TRAP_CHANNEL
+
+
+def drop_trap_seg(key: tuple[int, int]) -> None:
+    """Прибрати відкриту сесію в «10й» (лишилась від старої версії) — без рахунку: рядок видаляємо."""
+    seg = tracker.open.pop(key, None)
+    if seg:
+        db.x("DELETE FROM sessions WHERE id=?", (seg.row,))
+        log.info("видалено сесію в «10й» (рядок %s, user %s)", seg.row, key[1])
 
 
 async def dm_666(m: discord.Member) -> None:
     try:
-        await m.send("😈 Ти пройшов «10й».\nТебе просили. Тебе попереджали. Ти все одно зайшов шість разів.\n"
+        await m.send("😈 Ти пройшов(-ла) «10й».\nТебе просили. Тебе попереджали. Ти все одно зайшов(-ла) шість разів.\n"
                      "Отримуй приховане досягнення **😈 666**. Хазяїн задоволений.")
     except discord.HTTPException:
         pass
@@ -3455,8 +3507,14 @@ HORROR_NAMES = ("phasmophobia", "lethal company", "content warning", "r.e.p.o", 
                 "ghost watchers", "demonologist", "forewarned", "in silence", "the texas chain saw", "friday the 13th",
                 "bendy and the ink machine", "hello neighbor", "madison", "signalis", "the evil within", "dredge")
 MUSIC_CTL = os.getenv("MUSIC_CTL_URL", "http://127.0.0.1:8765")
+HORROR_FAIL_TTL = 30 * 60      # не вдалося перевірити гру (таймаут / 429) — не пробуємо знову пів години
+HORROR_LOOKUPS = 3             # не більше стількох запитів до Steam за один прохід циклу
+HORROR_CACHE_MAX = 2000        # скільки вердиктів тримати в пам'яті (решта — в meta)
+HORROR_RETRY = 10 * 60         # пауза між спробами, якщо музичний бот зайнятий
+HORROR_TRIES = 3               # скільки разів за сесію гри просити музичного бота (зайнятий / не відповів)
 horror_cache: dict[str, bool] = {}                       # «appid:123» / «n:назва» → хорор?
-horror_seen: dict[tuple[int, int, str], dict] = {}       # (guild, user, гра) → {at, delay, done}
+horror_fail: dict[str, int] = {}                         # той самий ключ → коли перевірка не вдалась
+horror_seen: dict[tuple[int, int, str], dict] = {}       # (guild, user, гра) → {at, delay, done, tries}
 horror_last: dict[int, int] = {}                         # канал → коли востаннє лякали
 
 
@@ -3464,34 +3522,59 @@ def _norm_game(name: str) -> str:
     return re.sub(r"[^\w:.]+", " ", name.casefold()).strip()
 
 
-async def is_horror(client: httpx.AsyncClient, name: str, appid: int | None) -> bool:
+def _horror_remember(key: str, verdict: bool) -> None:
+    horror_cache.pop(key, None)
+    horror_cache[key] = verdict
+    while len(horror_cache) > HORROR_CACHE_MAX:          # найстаріші — геть (dict пам'ятає порядок додавання)
+        horror_cache.pop(next(iter(horror_cache)))
+
+
+async def is_horror(client: httpx.AsyncClient, name: str, appid: int | None, budget: dict | None = None) -> bool:
+    """Хорор? budget = {"left": N} — скільки ще мережевих перевірок можна в цьому проході (None — без обмежень)."""
     n = _norm_game(name)
     if any(re.search(rf"(?<!\w){re.escape(h)}(?!\w)", n) for h in HORROR_NAMES):
         return True
     key = f"appid:{appid}" if appid else f"n:{n}"
     if key in horror_cache:
         return horror_cache[key]
-    saved = db.meta(f"horror:{key}")
+    try:
+        saved = db.meta(f"horror:{key}")
+    except sqlite3.Error as e:
+        log.warning("horror: meta %s не прочиталось: %s", key, e)
+        saved = None
     if saved is not None:
-        horror_cache[key] = saved == "1"
+        _horror_remember(key, saved == "1")
         return horror_cache[key]
+    if now_ts() - horror_fail.get(key, 0) < HORROR_FAIL_TTL:
+        return False                                     # нещодавно не вдалося — чекаємо
+    if budget is not None:
+        if budget["left"] <= 0:
+            return False                                 # ліміт цього проходу — перевіримо на наступному
+        budget["left"] -= 1
     verdict = False
     try:
         if not appid:   # гра з Discord — шукаємо її в Steam за назвою
             r = await client.get("https://store.steampowered.com/api/storesearch/",
                                  params={"term": name, "l": "english", "cc": "US"}, timeout=10)
+            r.raise_for_status()                         # 429/5xx — це збій, а не «не хорор»
             items = r.json().get("items") or []
             hit = next((i for i in items if _norm_game(i.get("name", "")) == n), None)
             appid = hit["id"] if hit else None
         if appid:
             r = await client.get("https://steamspy.com/api.php", params={"request": "appdetails", "appid": appid}, timeout=15)
+            r.raise_for_status()
             tags = set((r.json().get("tags") or {}).keys())
             verdict = bool(tags & HORROR_TAGS)
-    except (httpx.HTTPError, ValueError, KeyError) as e:
+    except (httpx.HTTPError, ValueError, KeyError, AttributeError, TypeError) as e:
         log.info("horror check %r failed: %s", name, e)
-        return False                                     # не кешуємо — спробуємо наступного разу
-    horror_cache[key] = verdict
-    db.set_meta(f"horror:{key}", "1" if verdict else "0")
+        horror_fail[key] = now_ts()                      # не кешуємо вердикт — повторимо через HORROR_FAIL_TTL
+        return False
+    horror_fail.pop(key, None)
+    _horror_remember(key, verdict)
+    try:
+        db.set_meta(f"horror:{key}", "1" if verdict else "0")
+    except sqlite3.Error as e:
+        log.warning("horror: meta %s не записалось: %s", key, e)
     return verdict
 
 
@@ -3506,39 +3589,65 @@ def horror_playing(g: discord.Guild, m: discord.Member) -> list[tuple[str, int |
     return out
 
 
+async def _horror_one(client: httpx.AsyncClient, g: discord.Guild, ch, m: discord.Member, name: str,
+                      appid: int | None, now: int, alive: set, budget: dict) -> None:
+    """Одна пара (людина, гра) за прохід horror_loop."""
+    if not await is_horror(client, name, appid, budget):
+        return
+    k = (g.id, m.id, _norm_game(name))
+    alive.add(k)
+    st = horror_seen.setdefault(k, {"at": now, "delay": random.randint(15 * 60, 30 * 60), "done": False, "tries": 0})
+    if st["done"] or now - st["at"] < st["delay"]:
+        return
+    if now - horror_last.get(ch.id, 0) < HORROR_CH_COOLDOWN:
+        st["done"] = True
+        return
+    st["tries"] += 1
+    sound, secs = random.choice(HORROR_SOUNDS)
+    ok = False
+    try:
+        r = await client.post(f"{MUSIC_CTL}/trap", timeout=20, json={
+            "guild": g.id, "channel": ch.id, "query": sound,
+            "volume": HORROR_VOLUME, "seconds": secs})
+        ok = 200 <= r.status_code < 300                  # 409 — музичний бот грає справжню музику, спробуємо пізніше
+        log.info("horror: %s грає в %s у %s → музичний бот %s (спроба %d)", m, name, ch.name, r.status_code, st["tries"])
+    except httpx.HTTPError as e:
+        log.info("horror: музичний бот не відповів: %s (спроба %d)", e, st["tries"])
+    if ok:
+        st["done"] = True
+        horror_last[ch.id] = now
+    elif st["tries"] >= HORROR_TRIES:
+        st["done"] = True                                # цієї сесії гри більше не пробуємо
+    else:
+        st["at"], st["delay"] = now, HORROR_RETRY        # наступна спроба не щохвилини, а через 10 хв
+
+
 @tasks.loop(seconds=60)
 async def horror_loop():
     now = now_ts()
     alive: set[tuple[int, int, str]] = set()
+    budget = {"left": HORROR_LOOKUPS}
+    for key in [k for k, t in horror_fail.items() if now - t >= HORROR_FAIL_TTL]:
+        horror_fail.pop(key, None)
     async with httpx.AsyncClient() as client:
         for g in bot.guilds:
             for ch in g.voice_channels:
-                if ch.name == TRAP_CHANNEL:
+                if is_trap(ch):
                     continue
                 for m in ch.members:
                     if m.bot:
                         continue
-                    for name, appid in horror_playing(g, m):
-                        if not await is_horror(client, name, appid):
-                            continue
-                        k = (g.id, m.id, _norm_game(name))
-                        alive.add(k)
-                        st = horror_seen.setdefault(k, {"at": now, "delay": random.randint(15 * 60, 30 * 60), "done": False})
-                        if st["done"] or now - st["at"] < st["delay"]:
-                            continue
-                        if now - horror_last.get(ch.id, 0) < HORROR_CH_COOLDOWN:
-                            st["done"] = True
-                            continue
-                        st["done"] = True
-                        horror_last[ch.id] = now
-                        sound, secs = random.choice(HORROR_SOUNDS)
+                    try:
+                        games = horror_playing(g, m)
+                    except Exception:  # noqa: BLE001 — одна людина не має зупиняти цикл
+                        log.exception("horror: не вдалось дізнатись ігри %s", m)
+                        continue
+                    for name, appid in games:
                         try:
-                            r = await client.post(f"{MUSIC_CTL}/trap", timeout=20, json={
-                                "guild": g.id, "channel": ch.id, "query": sound,
-                                "volume": HORROR_VOLUME, "seconds": secs})
-                            log.info("horror: %s грає в %s у %s → музичний бот %s", m, name, ch.name, r.status_code)
-                        except httpx.HTTPError as e:
-                            log.info("horror: музичний бот не відповів: %s", e)
+                            await _horror_one(client, g, ch, m, name, appid, now, alive, budget)
+                        except Exception:  # noqa: BLE001
+                            log.exception("horror: %s / %r", m, name)
+                            alive.add((g.id, m.id, _norm_game(name)))   # стан цієї гри не губимо через збій
     for k in list(horror_seen):          # перестав грати або вийшов з войсу — наступного разу знову можна
         if k not in alive:
             horror_seen.pop(k, None)
@@ -3547,6 +3656,17 @@ async def horror_loop():
 @horror_loop.before_loop
 async def _horror_wait():
     await bot.wait_until_ready()
+
+
+@horror_loop.error
+async def _horror_error(exc: BaseException) -> None:
+    # цикл зупинився через збій поза окремою грою — пишемо в лог і запускаємо знову за хвилину
+    log.error("horror_loop впав", exc_info=exc)
+
+    def _restart() -> None:
+        if not horror_loop.is_running():
+            horror_loop.start()
+    asyncio.get_running_loop().call_later(60, _restart)
 
 
 # ─── Музика (дані пише музичний бот) ────────────────────────────────────────
