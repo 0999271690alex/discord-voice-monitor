@@ -96,7 +96,8 @@ body.kn-light .kn-ghost { background: rgba(0, 0, 0, .08); }
 
 /* ── секції й картки ── */
 .kn-sec { margin-top: 36px; }
-.kn-sec h2 { font-family: var(--display, serif); font-size: 24px; font-weight: 800; margin: 0 0 16px; display: flex; align-items: center; gap: 6px; }
+.kn-sec h2 { font-family: var(--display, serif); font-size: 24px; font-weight: 800; margin: 0 0 16px; display: flex; align-items: center; gap: 6px;
+  position: relative; z-index: 25; }   /* підказка «?» — над постерами, а не під ними */
 .kn-sh { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-bottom: 16px; }
 .kn-sh h2 { margin: 0; }
 .kn-all { margin-left: auto; font-family: var(--font, sans-serif); font-size: 15px; font-weight: 600; color: var(--text-2); text-decoration: none; }

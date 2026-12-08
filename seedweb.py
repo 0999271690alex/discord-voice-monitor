@@ -45,6 +45,14 @@ async def _run(*args: str, timeout: float = 20) -> str:
     return out.decode("utf-8", "replace")
 
 
+def _fps(r: str) -> float:
+    try:
+        a, _, b = r.partition("/")
+        return round(float(a) / float(b or 1), 3) if float(b or 1) else 0.0
+    except ValueError:
+        return 0.0
+
+
 async def probe(path: str) -> dict:
     """Тривалість, картинка і звукові доріжки файлу (ffprobe тут же, кеш 1 год)."""
     hit = _info.get(path)
@@ -63,7 +71,10 @@ async def probe(path: str) -> dict:
         c = v.get("codec_name") or ""
         ten = "10" in (v.get("pix_fmt") or "") or (v.get("profile") or "").lower().startswith("main 10")
         out.update(vcodec=c, vkey="hevc10" if c == "hevc" and ten else c, w=v.get("width") or 0, h=v.get("height") or 0,
-                   vbr=int(v.get("bit_rate") or (d.get("format") or {}).get("bit_rate") or 0))
+                   vbr=int(v.get("bit_rate") or (d.get("format") or {}).get("bit_rate") or 0),
+                   hdr={"smpte2084": "pq", "arib-std-b67": "hlg"}.get(v.get("color_transfer") or "", ""),
+                   dv=any("DOVI" in (x.get("side_data_type") or "") for x in v.get("side_data_list") or []),
+                   fps=_fps(v.get("avg_frame_rate") or v.get("r_frame_rate") or ""))
     for s in d.get("streams") or []:
         if s.get("codec_type") != "audio":
             continue
@@ -117,6 +128,8 @@ async def seedweb_info(request: Request, h: str, i: int):
     return JSONResponse({
         "me": str(uid), "dur": round(pr["dur"], 2), "vcodec": VNAMES.get(pr["vcodec"], pr["vcodec"].upper()),
         "vtype": VTYPES.get(pr["vkey"]) or VTYPES.get(pr["vcodec"]) or "", "res": f'{pr["w"]}×{pr["h"]}',
+        "w": pr["w"], "h": pr["h"], "vbr": pr.get("vbr") or 0, "fps": pr.get("fps") or 0,
+        "hdr": pr.get("hdr") or "", "dv": bool(pr.get("dv")),
         "audio": [{"index": a["index"], "label": audio_label(a), "conv": a in conv} for a in pr["audio"]],
         "a": pick_audio(pr["audio"]), "aac": AAC_KBPS,
         "base": f"/kino/sw/{tok}/{h}/{i}", "ws": f"/kino/ws/s/{h}/{i}", "resume": K.seed_resume(h, uid, i),

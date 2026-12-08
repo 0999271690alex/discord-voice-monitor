@@ -808,6 +808,29 @@
   }
   function say(t) { msg.textContent = t; msg.hidden = !t; }
   function now() { return performance.now(); }
+  var blackSaid = false;
+  function vdesc(d) {
+    return d.vcodec + ' (' + d.res + (d.dv ? ', Dolby Vision' : d.hdr ? ', HDR' : '') + ')';
+  }
+  // Точніша перевірка, ніж canPlayType: роздільність, бітрейт і HDR (4K HDR часто «ніби можна», а кадрів нема)
+  function canDecode(d) {
+    var mc = navigator.mediaCapabilities;
+    if (!mc || !mc.decodingInfo || !d.vtype || !d.w) return Promise.resolve(true);
+    var cfg = {type: 'file', video: {contentType: d.vtype, width: d.w, height: d.h,
+      bitrate: d.vbr || 20000000, framerate: d.fps || 24}};
+    if (d.hdr) { cfg.video.transferFunction = d.hdr; cfg.video.colorGamut = 'rec2020'; }
+    return mc.decodingInfo(cfg).then(function (r) { return !!r.supported; }, function () { return true; });
+  }
+  // Сторож: звук іде, а кадрів 0 — браузер «погодився», але картинку не декодує
+  v.addEventListener('timeupdate', function () {
+    if (!info || loading || blackSaid || (v.currentTime || 0) < 5) return;
+    var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+    if (v.videoWidth === 0 || (q && q.totalVideoFrames === 0)) {
+      blackSaid = true;
+      say('Звук іде, а картинки нема: цей браузер не тягне ' + vdesc(info) + '. Відкрий у VLC (кнопка праворуч), ' +
+          'у нашій програмі на ТВ/телефоні — або забери «в кінозал».');
+    }
+  });
   function pos() { return loading ? target : off + (v.currentTime || 0); }
   function expected() { return st ? st.pos + (st.playing ? (now() - st.recv) / 1000 : 0) : 0; }
   function ignore(ms) { ignoreUntil = now() + ms; }
@@ -855,7 +878,7 @@
   });
   v.addEventListener('waiting', function () { if (!loading && !ignoring() && st && st.playing) waitFrom = now(); });
   v.addEventListener('playing', function () {
-    say('');
+    if (!blackSaid) say('');
     if (waitFrom) { var w = (now() - waitFrom) / 1000; if (w > 0.3) diag('stall', w, 'seedweb'); }
     waitFrom = 0;
   });
@@ -1008,11 +1031,13 @@
     fetch('/kino/api/seedweb/' + h + '/' + cur, {credentials: 'same-origin'}).then(function (r) {
       if (!r.ok) throw new Error(r.status); return r.json();
     }).then(function (d) {
-      info = d; me = d.me; aIdx = d.a;
-      // Перевірка: чи потягне цей браузер картинку (її не перестискаємо)
-      if (!d.vtype || !v.canPlayType(d.vtype)) {
+      return canDecode(d).then(function (ok) { d.ok = ok; return d; });
+    }).then(function (d) {
+      info = d; me = d.me; aIdx = d.a; blackSaid = false;
+      // Перевірка: чи потягне цей браузер картинку (її не перестискаємо) — кодек, а з mediaCapabilities ще й 4K/HDR
+      if (!d.vtype || !v.canPlayType(d.vtype) || !d.ok) {
         info = null; go.hidden = true; ctl.hidden = true;
-        say('Цей браузер не грає картинку ' + d.vcodec + ' (' + d.res + '). Відкрий у VLC (кнопка праворуч), ' +
+        say('Цей браузер не грає картинку ' + vdesc(d) + '. Відкрий у VLC (кнопка праворуч), ' +
             'у нашій програмі на ТВ/телефоні — або забери «в кінозал».');
         return;
       }
