@@ -119,7 +119,7 @@ async def seedweb_info(request: Request, h: str, i: int):
         "vtype": VTYPES.get(pr["vkey"]) or VTYPES.get(pr["vcodec"]) or "", "res": f'{pr["w"]}×{pr["h"]}',
         "audio": [{"index": a["index"], "label": audio_label(a), "conv": a in conv} for a in pr["audio"]],
         "a": pick_audio(pr["audio"]), "aac": AAC_KBPS,
-        "base": f"/kino/sw/{tok}/{h}/{i}", "ws": f"/kino/ws/s/{h}/{i}",
+        "base": f"/kino/sw/{tok}/{h}/{i}", "ws": f"/kino/ws/s/{h}/{i}", "resume": K.seed_resume(h, uid, i),
     }, headers={"Cache-Control": "no-store"})
 
 

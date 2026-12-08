@@ -791,6 +791,7 @@
   var info = null, cur = eps.length ? eps[0].i : 0, off = 0, aIdx = null, me = '';
   var ws = null, wsGen = 0, st = null, rtt = 0, first = true, who = {}, retry = 0;
   var loading = false, lastJump = 0, ignoreUntil = 0, dragging = false, waitFrom = 0, lastDiag = 0, skipTo = 0;
+  var target = 0, announce = false, loadStart = 0, loadDur = 2;   // перемотка: куди, чи сказати кімнаті, скільки готувалось
   var FAR = 5, cid = Math.random().toString(36).slice(2, 10);
 
   function fmt(t) {
@@ -804,7 +805,7 @@
   }
   function say(t) { msg.textContent = t; msg.hidden = !t; }
   function now() { return performance.now(); }
-  function pos() { return loading ? off + skipTo : off + (v.currentTime || 0); }
+  function pos() { return loading ? target : off + (v.currentTime || 0); }
   function expected() { return st ? st.pos + (st.playing ? (now() - st.recv) / 1000 : 0) : 0; }
   function ignore(ms) { ignoreUntil = now() + ms; }
   function ignoring() { return now() < ignoreUntil; }
@@ -816,24 +817,37 @@
   }
 
   // Потік з місця t: сервер знаходить ключовий кадр ≤ t, звідти ffmpeg і починає; решту (t − кадр) домотуємо тут.
-  function load(t, play) {
+  // ann — моя перемотка: кімнаті кажемо, лише коли відео вже стартувало з нового місця (на 4K сервер готує 2–4 с;
+  // якби сказали одразу — кімната «поїхала б» уперед, і плеєр вирішив би, що відстав, і стрибнув ще раз)
+  function load(t, play, ann) {
     t = Math.max(0, Math.min(t, info.dur - 1));
-    loading = true; lastJump = now(); ignore(2500); skipTo = 0;
+    loading = true; lastJump = now(); ignore(2500); skipTo = 0; target = t; announce = !!ann; loadStart = now();
+    var gen = ++load.gen;
     fetch(info.base + '/seek?t=' + t.toFixed(2), {credentials: 'same-origin'}).then(function (r) { return r.json(); })
       .then(function (d) {
+        if (gen !== load.gen) return;                   // поки шукали кадр, перемотали ще раз — цей запит застарів
         var kf = typeof d.kf === 'number' ? d.kf : t;
         off = kf; skipTo = Math.max(0, t - kf);
         v.src = info.base + '/live.mp4?t=' + kf.toFixed(3) + (aIdx != null ? '&a=' + aIdx : '') + '&c=' + cid;
         v.playbackRate = 1;
         var p = play ? v.play() : null;
-        if (p && p.catch) p.catch(function () { say('Натисни ▶, щоб пустити звук'); });
+        if (p && p.catch) p.catch(function (e) { if (e && e.name === 'NotAllowedError') say('Натисни ▶, щоб пустити звук'); });
       }).catch(function () { loading = false; say('Сервер не відповів — спробуй ще раз'); });
   }
-  v.addEventListener('loadedmetadata', function () { if (skipTo < 0.3) loading = false; });
+  load.gen = 0;
+  function ready() {                                   // відео вже з нового місця
+    loading = false;
+    loadDur = Math.min(8, (now() - loadStart) / 1000);
+    if (announce) {
+      announce = false;
+      if (st) { st = {playing: st.playing, pos: pos(), recv: now()}; send({t: 'seek', pos: pos()}); }
+    }
+  }
+  v.addEventListener('loadedmetadata', function () { if (skipTo < 0.3) ready(); });
   v.addEventListener('progress', function () {        // домотати від ключового кадру, коли вже скачалось
     if (!loading || skipTo < 0.3 || !v.buffered.length) return;
     if (v.buffered.end(v.buffered.length - 1) >= skipTo + 0.5) {
-      v.currentTime = skipTo; skipTo = 0; loading = false;
+      v.currentTime = skipTo; skipTo = 0; ready();
     }
   });
   v.addEventListener('waiting', function () { if (!loading && !ignoring() && st && st.playing) waitFrom = now(); });
@@ -857,10 +871,8 @@
     st = {playing: t === 'play', pos: pos(), recv: now()};
     send({t: t, pos: pos()});
   }
-  function seekTo(t, why) {
-    var playing = st ? st.playing : !v.paused;
-    if (st) { st = {playing: playing, pos: t, recv: now()}; send({t: 'seek', pos: t}); }
-    load(t, playing);
+  function seekTo(t) {
+    load(t, st ? st.playing : !v.paused, true);
   }
 
   bPlay.addEventListener('click', function () { if (v.paused) v.play(); else v.pause(); });
@@ -917,7 +929,12 @@
     }
     if (first) {
       first = false;
-      if (list.length <= 1 && !d.playing) { st = {playing: true, pos: st.pos, recv: now()}; send({t: 'play', pos: st.pos}); }
+      if (list.length <= 1 && !d.playing) {           // сам — стартуємо; дивився раніше — з того ж місця
+        var from = st.pos < 1 && info.resume > 0 ? info.resume : st.pos;
+        if (from !== st.pos) toast('▶ Продовжуємо з ' + fmt(from));
+        st = {playing: true, pos: from, recv: now()}; send({t: from !== d.pos ? 'seek' : 'play', pos: from});
+        if (from !== d.pos) send({t: 'play', pos: from});
+      }
       load(st.pos, st.playing);
       return;
     }
@@ -929,7 +946,7 @@
     var d = pos() - expected();
     if (Math.abs(d) > (act ? 1.5 : FAR) && (act || now() - lastJump > 8000)) {
       diag('jump', d, why || 'seedweb');
-      load(expected() + (st.playing ? 1.5 : 0), st.playing);
+      load(expected() + (st.playing ? loadDur + 0.5 : 0), st.playing);
       return;
     }
     ignore(600);
@@ -944,7 +961,7 @@
     if (!st || loading || v.readyState < 3) return;
     var d = p - expected();
     if (st.playing) {
-      if (Math.abs(d) > FAR) { if (now() - lastJump > 8000) { v.playbackRate = 1; diag('jump', d, 'tick'); load(expected() + 1.5, true); } }
+      if (Math.abs(d) > FAR) { if (now() - lastJump > 8000) { v.playbackRate = 1; diag('jump', d, 'tick'); load(expected() + loadDur + 0.5, true); } }
       else if (Math.abs(d) > 1) v.playbackRate = d > 0 ? 0.9 : 1.1;
       else if (Math.abs(d) > 0.3) v.playbackRate = d > 0 ? 0.95 : 1.05;
       else v.playbackRate = 1;

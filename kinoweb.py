@@ -599,6 +599,20 @@ def seed_item(x: dict) -> tuple[dict, str]:
     return it, title + (f" ({year})" if year else "")
 
 
+def seed_who(h: str, vids: list[dict]) -> str:
+    """«Хто дивився» — як у кінозалі: хто, скільки відсотків, коли (для серіалу — яку серію)."""
+    ws = sorted(seed_watch(h).items(), key=lambda kv: -kv[1].get("ts", 0))
+    eps = {v["i"]: seed_ep(v["name"]) for v in vids}
+    rows = []
+    for uid, w in ws[:30]:
+        pct = min(100, int(100 * w.get("max", w.get("pos", 0)) / w["dur"])) if w.get("dur") else 0
+        ep = eps.get(w.get("n"), "") if len(vids) > 1 else ""
+        rows.append(f'<li>{W.who(uid, link=False)}<span class="muted small">{esc(ep) + " · " if ep else ""}{pct}% · '
+                    f'{W.when(w.get("ts", 0))}</span></li>')
+    body = f'<ul class="k-who">{"".join(rows)}</ul>' if rows else '<p class="muted small">Ще ніхто — будь першим.</p>'
+    return f'<section class="card"><h2>Хто дивився</h2>{body}</section>'
+
+
 def seed_until(x: dict) -> str:
     """До коли роздача в нас: «до 18.12» або, якщо добре роздається, — «поки роздається»."""
     if kino_engine.seed_good(core.db, x["hash"]):
@@ -825,6 +839,7 @@ async def kino_seed_page(request: Request, h: str):
 {warn4k}
 {f'<p class="small"><a href="https://toloka.to/t{x["tid"]}" target="_blank" rel="noopener">Сторінка роздачі на Толоці ↗</a></p>' if x["tid"] else ""}
 </section>
+{seed_who(h, vids)}
 <section class="card">{seed_why()}</section>
 {drop}
 </aside>"""
@@ -940,6 +955,48 @@ async def kino_seed_file(tok: str, h: str, i: int, name: str):
     return FileResponse(v["path"], media_type=mt, headers={"Cache-Control": "private, max-age=3600"})
 
 
+_sw_last: dict = {}
+
+
+async def seed_watch_note(h: str, i: int, uid: int, room) -> None:
+    """Роздача: запам'ятати, хто дивився і де зупинився (сервер сам, з кімнати «Разом» — і браузер, і програма).
+    meta seedwatch:{hash} = {uid: {n, pos, max, dur, ts}} — останнє, що людина дивилась у цій роздачі."""
+    now = time.monotonic()
+    if now - _sw_last.get((uid, h), 0) < 15 or not room.playing and room.now_pos() < 5:
+        return
+    _sw_last[(uid, h)] = now
+    v = next((x for x in await seed_videos(h) if x["i"] == i), None)
+    if not v:
+        return
+    import seedweb                                    # noqa: PLC0415 — модуль імпортує kinoweb
+    dur = (await seedweb.probe(v["path"])).get("dur") or 0
+    key = f"seedwatch:{h}"
+    try:
+        d = json.loads(core.db.meta(key) or "{}")
+    except ValueError:
+        d = {}
+    pos = round(min(room.now_pos(), dur or room.now_pos()), 1)
+    old = d.get(str(uid)) or {}
+    top = max(pos, old.get("max", 0) if old.get("n") == i else 0)
+    d[str(uid)] = {"n": i, "pos": pos, "max": round(top, 1), "dur": round(dur, 1), "ts": int(time.time())}
+    core.db.set_meta(key, json.dumps(d))
+
+
+def seed_watch(h: str) -> dict:
+    try:
+        return {int(k): v for k, v in json.loads(core.db.meta(f"seedwatch:{h}") or "{}").items()}
+    except ValueError:
+        return {}
+
+
+def seed_resume(h: str, uid: int, i: int) -> float:
+    """Звідки продовжити: де зупинився, якщо не додивився (до 93%)."""
+    w = seed_watch(h).get(uid)
+    if not w or w.get("n") != i or not w.get("dur") or w["pos"] >= w["dur"] * 0.93 or w["pos"] < 30:
+        return 0.0
+    return float(w["pos"])
+
+
 def seed_ep(name: str) -> str:
     s_, e_ = kino.episode_of(name)
     return f"S{s_ or 1:02d}E{e_:02d}" if e_ else ""
@@ -972,7 +1029,7 @@ async def kino_api_seedplay(request: Request, h: str, i: int | None = None):
     return JSONResponse({
         "seed": h, "n": v["i"], "me": str(uid), "title": title, "episode": seed_ep(v["name"]),
         "src": f"{W.WEB_URL}/kino/sv/{tok}/{h}/{v['i']}/{quote(os.path.basename(v['name']))}",
-        "raw": True, "resume": 0, "dur": 0, "next": nx["i"] if nx else None, "intro": None, "outro": None, "subs": [],
+        "raw": True, "resume": round(seed_resume(h, uid, v["i"]), 1), "dur": 0, "next": nx["i"] if nx else None, "intro": None, "outro": None, "subs": [],
     }, headers={"Cache-Control": "no-store"})
 
 
@@ -1989,6 +2046,8 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 await ws.send_json({"t": "pong", "c": d.get("c")})
                 if live:
                     kinofun.live_update(iid, n, room)             # «ще дивимось» для бота
+                else:
+                    await seed_watch_note(iid[1:], n, uid, room)  # роздача: хто дивився і звідки продовжити
                 rooms_save()
                 continue
             now = time.monotonic()
