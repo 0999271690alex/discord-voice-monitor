@@ -572,7 +572,7 @@ async def seed_shelf(request: Request) -> str:
             tags = [f'<span class="k-q" title="Скачано кілька релізів — вибір на сторінці">🎞 {len(grp)} варіанти</span>']
         if all(kino_engine.is_4k(v["name"]) for v in grp):
             tags.append('<span class="k-q k-q4k" title="4K: у браузері може гальмувати">⚠️ 4K</span>')
-        tags.append(f'<span class="k-q">{"🌱 роздаємо" if pct >= 100 else f"⬇ {pct}%"}</span>')
+        tags.append(f'<span class="k-q" title="Роздача — у нас тимчасово">{"🌱 " + seed_until(x) if pct >= 100 else f"⬇ {pct}%"}</span>')
         if any(v.get("iid") for v in grp):
             tags.append('<span class="k-q hd">✅ у кінозалі</span>')
         cards.append(f'<div class="k-cell"><a class="k-film" href="/kino/seed/{esc(x["hash"])}">'
@@ -597,6 +597,13 @@ def seed_item(x: dict) -> tuple[dict, str]:
           "overview": tm.get("overview") or tl.get("overview") or "", "tmdb_id": tm.get("id"),
           "kind": tm.get("kind") or ("series" if p["series"] else "movie")}
     return it, title + (f" ({year})" if year else "")
+
+
+def seed_until(x: dict) -> str:
+    """До коли роздача в нас: «до 18.12» або, якщо добре роздається, — «поки роздається»."""
+    if kino_engine.seed_good(core.db, x["hash"]):
+        return "поки роздається"
+    return f'до {dt.datetime.fromtimestamp(x["added"] + kino_engine.SEED_DAYS * 86400):%d.%m}'
 
 
 def seed_key(x: dict) -> str:
@@ -728,65 +735,98 @@ async def kino_seed_page(request: Request, h: str):
     p = kino.parse_release(x["name"])
     q = [f'{p["res"]}p' if p["res"] else "", "H.265" if p["hevc"] else "", "HDR" if p["hdr"] else ""]
     sub = " · ".join([v for v in q if v] + [kino.gb(x["size"])])
-    color = await kinotmdb.tint(it["poster"] or (tm or {}).get("backdrop"))
-    hero = kinotmdb.hero(tm, it, name, esc(sub), color, "🌱 роздавач — сам, з Толоки")
-    if not hero:                       # TMDB не знає — така ж смуга, але з того, що написано на Толоці
-        hero = await toloka_hero(x, it, name, sub)
     pct = int(100 * x["progress"])
     good = kino_engine.seed_good(core.db, h)
     gone = dt.datetime.fromtimestamp(x["added"] + kino_engine.SEED_DAYS * 86400).strftime("%d.%m")
-    keep = (f"до ~{dt.datetime.fromtimestamp(x['added'] + kino_engine.SEED_MAX_DAYS * 86400):%d.%m}"
-            if kino_engine.SEED_MAX_DAYS else "поки добре віддається")
+    until = seed_until(x)
+    # Сторінка — як у фільму з кінозалу; відмінність — підпис «роздача, у нас до …»
+    sub = f"{sub} · 🌱 роздача, у нас {until}"
+    color = await kinotmdb.tint(it["poster"] or (tm or {}).get("backdrop"))
+    hero = kinotmdb.hero(tm, it, name, esc(sub), color, f"🌱 роздавач (з Толоки) · тимчасово, {until}")
+    if not hero:                       # TMDB не знає — така ж смуга, але з того, що написано на Толоці
+        hero = await toloka_hero(x, it, name, sub)
     voices = list(dict.fromkeys(v.strip() for v in (x.get("meta") or {}).get("voices") or [] if (v or "").strip(" ?")))  # «???» — Толока не вказала
     tok = csrf_token(request)
     warn4k = ('<p class="k-note">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати або не піти зовсім. '
               'Найкраще — VLC на компі або телевізор з 4K.</p>') if p["too_big_res"] else ""
-    state = ("✅ Скачано повністю — роздаємо" if pct >= 100 else f"⬇ Качається: {pct}%")
     up = f' · зараз віддаємо {speed(x["upspeed"])}' if x["upspeed"] else ""
-    if x.get("iid"):
-        take = (f'<p class="k-moved">✅ <b>Уже перенесено в кінозал</b> — вдруге забрати не можна.</p>'
-                f'<a class="k-btn k-big" href="/kino/{x["iid"]}">▶ Дивитись у кінозалі</a>'
-                f'<p class="muted small">Це дві окремі речі: роздача живе тут {"довше — поки добре віддається" if good else f"до ~{gone} (або поки її качають)"}, а фільм у '
-                'кінозалі лишається, поки його не видалять. Видалиш одне — друге не зачепить.</p>')
+    ver = app_version(request)
+    vids = await seed_videos(h) if pct >= 100 else []
+
+    # ── головна колонка: плеєр (як у кінозалі), «тимчасово», якість, трейлер/актори ──
+    if pct < 100:
+        player = (f'<section class="card k-sw"><h2>⬇ Ще качається — {pct}%</h2><span class="bar"><i class="w{pct}"></i></span>'
+                  '<p class="muted small">Дивитись можна буде, щойно докачається.</p></section>')
+    elif ver is not None and ver >= APP_SEED:          # програма: рідний програвач грає оригінал + «Разом»
+        btns = "".join(f'<button type="button" class="k-tvplay k-seedplay" data-h="{esc(h)}" data-i="{v["i"]}">'
+                       f'▶ {esc(seed_ep(v["name"]) or "Дивитись — разом")}</button>' for v in vids[:60])
+        player = (f'<section class="card k-sw"><div class="k-seedplays">{btns}</div>'
+                  '<p class="muted small">Грає оригінал одразу. Хто відкриє цю ж роздачу (ТВ, телефон, комп) — '
+                  'дивиться разом: пауза й перемотка спільні.</p></section>')
+    elif ver is not None:
+        player = ('<section class="card k-sw"><p class="k-note">📺 Онови програму — нова версія грає роздачі одразу і разом. '
+                  '<a href="/kino/app">Оновити</a></p></section>')
+    elif vids:                                           # браузер: плеєр «Разом» прямо тут, як у кінозалі
+        eps = [{"i": v["i"], "l": seed_ep(v["name"]) or os.path.basename(v["name"])[:60]} for v in vids[:200]]
+        player = (f'<section class="card k-sw" id="ksw" data-h="{esc(h)}" data-eps="{esc(json.dumps(eps, ensure_ascii=False))}">'
+                  '<div class="k-swbox"><video id="kswv" playsinline preload="none"></video>'
+                  '<button type="button" class="k-swgo" id="kswgo">▶ Дивитись тут — разом</button>'
+                  '<div class="k-swmsg" id="kswmsg" hidden></div><div class="k-toast" id="kswtoast" hidden></div></div>'
+                  '<div class="k-ctl k-swctl" id="kswctl" hidden>'
+                  '<button type="button" class="k-btn" id="kswplay" aria-label="Пауза або далі">▶</button>'
+                  '<span class="k-swt" id="kswtime">0:00</span>'
+                  '<input type="range" id="kswbar" min="0" max="1000" value="0" aria-label="Перемотка" class="k-swbar">'
+                  '<span class="k-swt" id="kswdur">0:00</span>'
+                  + ('<label class="k-sel">📺 <select id="kswep" aria-label="Серія"></select></label>' if len(eps) > 1 else "")
+                  + '<label class="k-sel">🔊 <select id="kswaud" aria-label="Озвучка"></select></label>'
+                  '<button type="button" class="k-btn" id="kswfull" aria-label="На весь екран">⛶</button></div>'
+                  '<p class="small" id="kswpeers"></p><p class="muted small" id="kswq"></p>'
+                  '<p class="muted small k-beta">⚠️ <b>Бета.</b> Перегляд роздачі в браузері новий і може працювати '
+                  'некоректно: довша перемотка, звук може трохи відставати, деякі файли не підуть зовсім. Якщо щось не так — '
+                  '«▶ VLC» праворуч або «🎬 в кінозал» (там усе перевірено й готово заздалегідь).</p></section>')
     else:
-        take = (f'<form method="post" action="/kino/seed/{esc(h)}"><input type="hidden" name="csrf" value="{tok}">'
-                '<button class="k-btn k-big" type="submit">🎬 Хочу глянути — в кінозал</button></form>'
-                '<p class="muted small">Уже скачане — кінозал лише підготує його до перегляду (кілька хвилин), і воно '
-                f'лишиться назавжди. Не забереш — роздавач прибере {"її пізніше: поки добре віддається, тримає" if good else f"саме приблизно {gone}"}.</p>')
+        player = ""
+    temp = ('<p class="k-note k-temp">⏳ <b>Це роздача — у нас тимчасово</b>, '
+            + ("поки її добре качають з Толоки" if good else f"приблизно до <b>{gone}</b>")
+            + '. Потім роздавач її прибере, а якщо забракне місця — то й раніше. '
+            + ('Цей фільм уже є в кінозалі — там він назавжди.</p>' if x.get("iid")
+               else 'Хочеш, щоб лишився, — «🎬 Забрати в кінозал».</p>'))
+
+    # ── бокова колонка — як у кінозалі: картки дій, далі деталі ──
+    if x.get("iid"):
+        keepc = (f'<a class="card k-nextcard" href="/kino/{x["iid"]}"><span class="k-nc-t">✅ Уже в кінозалі</span>'
+                 '<span class="k-nc-s">Там назавжди, з «продовжити» й історією. Видалиш одне — друге не зачепить.</span></a>')
+    else:
+        keepc = (f'<form method="post" action="/kino/seed/{esc(h)}" class="card k-autof"><input type="hidden" name="csrf" value="{tok}">'
+                 '<button class="k-btn k-big" type="submit">🎬 Забрати в кінозал — назавжди</button>'
+                 '<span class="muted small">Уже скачане: кінозал лише підготує (кілька хвилин), і воно лишиться.</span></form>')
+    vlcc = ""
     if pct >= 100:
         vurl = seed_vlc_url(user["id"], h)
-        take = (f'<a class="k-btn k-big k-vlcbig" href="{esc(vurl)}" download="rozdacha.m3u">▶ Дивитись у VLC — одразу</a>'
-                f'<p class="muted small">Оригінал як є (4K, H.265, DTS — VLC грає все), без підготовки. На телефоні: '
-                f'<a href="vlc://{esc(vurl)}">відкрити у VLC</a>. Посилання особисте, діє 12 год; синхронної паузи у VLC нема. <a href="/kino/quality#seedwatch">Як дивитись на ТВ, телефоні, компі →</a></p>'
-                ) + take
-        ver = app_version(request)
-        if ver is not None and ver >= APP_SEED:          # програма: рідний програвач грає оригінал + «Разом»
-            vids = await seed_videos(h)
-            btns = "".join(f'<button type="button" class="k-btn k-big k-seedplay" data-h="{esc(h)}" data-i="{v["i"]}">'
-                           f'📺 {esc(seed_ep(v["name"]) or "Дивитись тут — разом")}</button>' for v in vids[:60])
-            take = (f'<div class="k-seedplays">{btns}</div><p class="muted small">Грає оригінал одразу, без підготовки. '
-                    'Хто відкриє цю ж роздачу — дивиться разом: пауза й перемотка спільні.</p>') + take
-        elif ver is not None:
-            take = '<p class="k-note">📺 Оновлення програми до 1.7 вміє грати роздачі одразу і разом — <a href="/kino/app">оновити</a>.</p>' + take
+        vlcc = (f'<div class="card"><a class="k-btn k-vlcbig" href="{esc(vurl)}" download="rozdacha.m3u">▶ Дивитись у VLC</a>'
+                f'<p class="muted small">Оригінал як є — VLC грає все (4K, DTS). На телефоні: <a href="vlc://{esc(vurl)}">відкрити у VLC</a>. '
+                'Без спільної паузи. <a href="/kino/quality#seedwatch">Що де працює →</a></p></div>')
+    drop = ""
     if not kino_limited(user["id"]):
-        take += (f'<form method="post" action="/kino/seed/{esc(h)}/drop" class="k-del k-seeddrop" data-confirm="'
-                 + ("Прибрати з роздачі? У кінозалі фільм лишиться." if x.get("iid") else "Прибрати з роздачі? Файли зітруться.")
-                 + '">'
-                 f'<input type="hidden" name="csrf" value="{tok}">'
-                 f'<button type="submit" class="k-x">🗑️ Прибрати з роздачі{" (кінозал лишиться)" if x.get("iid") else ""}</button></form>')
+        drop = ('<div class="card">' + f'<form method="post" action="/kino/seed/{esc(h)}/drop" class="k-del k-seeddrop" data-confirm="'
+                + ("Прибрати з роздачі? У кінозалі фільм лишиться." if x.get("iid") else "Прибрати з роздачі? Файли зітруться.")
+                + f'"><input type="hidden" name="csrf" value="{tok}">'
+                f'<button type="submit" class="k-x">🗑️ Прибрати з роздачі{" (кінозал лишиться)" if x.get("iid") else ""}</button></form></div>')
     side = f"""<aside class="k-side">{seed_variants(x, lst)}
-<section class="card k-seedcard"><h2>🌱 Це на роздачі</h2>
+{keepc}
+{vlcc}
+<section class="card k-seedcard"><h2>🌱 Роздача</h2>
 {"" if hero else poster_html(it, "side") + f'<h1 class="k-h1">{esc(name)}</h1>'}
-<p><b>{state}</b></p><span class="bar"><i class="w{pct}"></i></span>
+<p><b>{"✅ Скачано — роздаємо" if pct >= 100 else f"⬇ Качається: {pct}%"}</b> · у нас <b>{until}</b></p>
 <p class="muted small">На Толоці: сідів {x["seeds"]}, лічерів {x["leech"]}. Ми вже роздали {kino.gb(x["uploaded"])}{up}.</p>
-{f'<p class="small">🔥 Добре роздається — тримаємо довше, ніж {kino_engine.SEED_DAYS} днів ({keep}).</p>' if good else ""}
+{f'<p class="small">🔥 Добре роздається — тримаємо довше, ніж {kino_engine.SEED_DAYS} днів.</p>' if good else ""}
 {f'<p class="small">🎙 Озвучки: {esc(", ".join(voices[:6]))}</p>' if voices else ""}
 <p class="small k-rel">📦 {esc(x["name"])}</p>
 {warn4k}
-{take}
 {f'<p class="small"><a href="https://toloka.to/t{x["tid"]}" target="_blank" rel="noopener">Сторінка роздачі на Толоці ↗</a></p>' if x["tid"] else ""}
 </section>
 <section class="card">{seed_why()}</section>
+{drop}
 </aside>"""
     ours = {r["tmdb_id"]: r["id"] for r in core.db.q(
         "SELECT tmdb_id, id FROM kino_items WHERE state='ready' AND tmdb_id IS NOT NULL")}
@@ -798,34 +838,7 @@ async def kino_seed_page(request: Request, h: str):
     if not extra:
         extra = '<section class="card"><p class="muted">Про цей реліз TMDB нічого не знає — глянь опис на Толоці.</p></section>'
     qual = await seed_quality(x)
-    temp = ('<p class="k-note k-temp">⏳ <b>Це тимчасово.</b> Роздача живе на сервері, '
-            + ("поки її добре качають з Толоки, — потім роздавач її прибере" if good
-               else f"приблизно до <b>{gone}</b>, — потім роздавач її прибере")
-            + ', а якщо забракне місця — то й раніше. Не факт, що завтра вона ще буде тут. '
-            + ('Фільм уже є в кінозалі — там він назавжди.</p>' if x.get("iid")
-               else 'Хочеш, щоб лишилось, — «🎬 в кінозал».</p>'))
-    player = ""
-    if pct >= 100 and app_version(request) is None:      # браузер: плеєр «Разом» прямо тут, як у кінозалі
-        vids = await seed_videos(h)
-        if vids:
-            eps = [{"i": v["i"], "l": seed_ep(v["name"]) or os.path.basename(v["name"])[:60]} for v in vids[:200]]
-            player = (f'<section class="card k-sw" id="ksw" data-h="{esc(h)}" data-eps="{esc(json.dumps(eps, ensure_ascii=False))}">'
-                      '<div class="k-swbox"><video id="kswv" playsinline preload="none"></video>'
-                      '<button type="button" class="k-swgo" id="kswgo">▶ Дивитись тут — разом</button>'
-                      '<div class="k-swmsg" id="kswmsg" hidden></div><div class="k-toast" id="kswtoast" hidden></div></div>'
-                      '<div class="k-ctl k-swctl" id="kswctl" hidden>'
-                      '<button type="button" class="k-btn" id="kswplay" aria-label="Пауза або далі">▶</button>'
-                      '<span class="k-swt" id="kswtime">0:00</span>'
-                      '<input type="range" id="kswbar" min="0" max="1000" value="0" aria-label="Перемотка" class="k-swbar">'
-                      '<span class="k-swt" id="kswdur">0:00</span>'
-                      + ('<label class="k-sel">📺 <select id="kswep" aria-label="Серія"></select></label>' if len(eps) > 1 else "")
-                      + '<label class="k-sel">🔊 <select id="kswaud" aria-label="Озвучка"></select></label>'
-                      '<button type="button" class="k-btn" id="kswfull" aria-label="На весь екран">⛶</button></div>'
-                      '<p class="small" id="kswpeers"></p><p class="muted small" id="kswq"></p>'
-                      '<p class="muted small k-beta">⚠️ <b>Бета.</b> Перегляд роздачі в браузері новий і може працювати '
-                      'некоректно: довша перемотка, звук може трохи відставати, деякі файли не підуть зовсім. Якщо щось не так — '
-                      '«▶ Дивитись у VLC» праворуч або «🎬 в кінозал» (там усе перевірено й готово заздалегідь).</p></section>')
-    body = (f'{hero}{take_flash(request)}<p><a class="k-btn" href="/kino">← до кінозалу</a></p>'
+    body = (f'{hero}{take_flash(request)}'
             f'<div class="k-watch"><div class="k-main">{player}{temp}{qual}{extra}</div>{side}</div>')
     return kpage(name, body, user)
 
