@@ -843,7 +843,35 @@ TRAP_SONG = os.getenv("TRAP_SONG", "creepy music box lullaby")
 TRAP_WINDOW = 3600                       # спроби рахуються за останню годину
 MUSIC_CTL = os.getenv("MUSIC_CTL_URL", "http://127.0.0.1:8765")
 _trap_tries: dict[int, list[float]] = defaultdict(list)
+_trap_tasks: set[asyncio.Task] = set()
 _trap_free: dict[int, float] = {}         # кого пропустили на 6-й раз — не викидаємо, поки грає пісня
+
+
+TRAP_SAY = {          # що бот пише в чат «10й» на кожну спробу (на 1–4 — випадковий з варіантів)
+    1: ["{m}, будь ласка, не заходь сюди. Хазяїн казав не заходити 🙏",
+        "{m}, ой, сюди не можна. Хазяїн дуже просив нікого не пускати.",
+        "{m}, тссс… Хазяїн казав: у «10й» не заходити. Ніколи."],
+    2: ["{m}, знову ти? Хазяїн же просив — не заходити 😟",
+        "{m}, ну навіщо? Сказано ж: сюди не можна.",
+        "{m}, будь ласка… Хазяїн буде сердитись."],
+    3: ["{m}, тут нічого немає. Чесно. Просто не заходь.",
+        "{m}, втретє?.. Хазяїн знає, що ти тут був.",
+        "{m}, я не жартую. Хазяїн казав не заходити."],
+    4: ["{m}, останнє прохання: не заходь. Хазяїн не любить, коли сюди лізуть.",
+        "{m}, зупинись. Ще трохи — і буде пізно.",
+        "{m}, ти чуєш? Це вже не прохання."],
+    5: ["{m}… ти точно до цього готовий?"],
+    6: ["{m}, я тебе попереджав."],
+}
+TRAP_SAY_TTL = 90                         # секунд, потім повідомлення зникає
+
+
+async def trap_say(ch, m: discord.Member, n: int) -> None:
+    text = random.choice(TRAP_SAY[min(n, 6)]).format(m=m.mention)
+    try:
+        await ch.send(text, delete_after=TRAP_SAY_TTL, allowed_mentions=discord.AllowedMentions(users=[m]))
+    except discord.HTTPException as e:
+        log.warning("10й: не вийшло написати в чат: %s", e)
 
 
 def is_trap(ch) -> bool:
@@ -868,6 +896,11 @@ async def on_voice_state_update(m: discord.Member, before: discord.VoiceState, a
     if _trap_free.get(m.id, 0) > now:
         return
     tries = _trap_tries[m.id] = [t for t in _trap_tries[m.id] if now - t < TRAP_WINDOW] + [now]
+    k = len(tries)
+    stage = 6 if k >= TRAP_TRIES else 5 if k == TRAP_TRIES - 1 else min(k, 4)   # 1–4 прохання, 5 «готовий?», 6 «попереджав»
+    t = asyncio.create_task(trap_say(after.channel, m, stage))
+    _trap_tasks.add(t)
+    t.add_done_callback(_trap_tasks.discard)
     if len(tries) >= TRAP_TRIES:
         _trap_tries.pop(m.id, None)
         _trap_free[m.id] = now + 600
