@@ -1545,7 +1545,13 @@ def master_named(it, f: dict, text: str) -> str:
     def sub(m):
         name = names.get(int(m.group(1)) - 1)
         return f'NAME="{name.replace(chr(34), chr(39))}"' if name else m.group(0)
+    # CODECS прибираємо: ffmpeg інколи пише для 10-бітного H.265 рядок, якого браузер не впізнає («hvc1.2.4.L120.B01»),
+    # і hls.js відмовляється навіть пробувати — відео не запускається. Без CODECS плеєр перевіряє саме відео (як «Єдина»).
+    text = RE_HLS_CODECS.sub("", text)
     return RE_HLS_NAME.sub(sub, text)
+
+
+RE_HLS_CODECS = re.compile(r',CODECS="[^"]*"')
 
 
 def all_episodes(it) -> list[dict]:

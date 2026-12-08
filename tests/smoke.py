@@ -89,6 +89,10 @@ def main() -> None:
         if p in ("/", "/kino") and "/logout" not in text:
             fails.append(f"GET {p}: сторінка не для залогіненого (нема «Вийти»)")
 
+    # master.m3u8 без CODECS: інакше 10-бітний H.265 (аніме) браузер навіть не пробує грати
+    if "CODECS" in K.RE_HLS_CODECS.sub("", '#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1920x1080,CODECS="hvc1.2.4.L120.B01,mp4a.40.2",AUDIO="a"'):
+        fails.append("master.m3u8: CODECS не прибирається")
+
     # Дія з формою: додати й прибрати з «Мого списку» (на копії бази).
     if iid:
         page = get(f"/kino/{iid}")
