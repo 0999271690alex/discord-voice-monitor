@@ -491,6 +491,38 @@ def seed_rate(db, t: dict) -> float:
     return (up - old[1]) / 2**30 * (24 / hours) if hours >= 6 else 0.0
 
 
+def snap_uploads(db, mine: list, st: dict) -> None:
+    """Для «Рейтингу роздач»: раз на прохід (3 год) — знімок за сьогодні (усього роздано/скачано qBittorrent і кожна
+    автороздача) і журнал роздач, який лишається й після того, як роздачу прибрали."""
+    day = time.strftime("%Y-%m-%d")
+    snap = {"ul": st.get("alltime_ul") or 0, "dl": st.get("alltime_dl") or 0,
+            "t": {t["hash"]: t.get("uploaded") or 0 for t in mine}}
+    db.set_meta(f"upday:{day}", json.dumps(snap))
+    old = time.strftime("%Y-%m-%d", time.localtime(time.time() - 400 * DAY))
+    db.x("DELETE FROM meta WHERE key LIKE 'upday:%' AND key < ?", (f"upday:{old}",))
+    for t in mine:
+        key = f"seedlog:{t['hash']}"
+        try:
+            row = json.loads(db.meta(key) or "{}")
+        except ValueError:
+            row = {}
+        row.update({"name": t.get("name") or row.get("name") or "?", "tid": seed_tid(t), "size": t.get("size") or 0,
+                    "added": int(t.get("added_on") or row.get("added") or 0), "up": t.get("uploaded") or 0, "gone": 0})
+        db.set_meta(key, json.dumps(row))
+
+
+def seedlog_gone(db, t: dict) -> None:
+    key = f"seedlog:{t['hash']}"
+    try:
+        row = json.loads(db.meta(key) or "{}")
+    except ValueError:
+        row = {}
+    row.update({"name": t.get("name") or row.get("name") or "?", "tid": seed_tid(t), "size": t.get("size") or 0,
+                "added": int(t.get("added_on") or row.get("added") or 0), "up": t.get("uploaded") or 0,
+                "gone": int(time.time())})
+    db.set_meta(key, json.dumps(row))
+
+
 def seed_good(db, h: str) -> bool:
     """Роздача зараз «добре дає» (за останніми знімками) — без нового знімка."""
     try:
@@ -545,6 +577,11 @@ async def autoseed(db, gid: int) -> list[str]:
     now_ = time.time()
     ts = await q.all()
     mine = [t for t in ts if SEED_TAG in (t.get("tags") or "").split(", ")]
+    try:
+        st = (await q.call("GET", "/sync/maindata")).json().get("server_state", {})
+    except (kino.KinoError, httpx.HTTPError, ValueError):
+        st = {}
+    snap_uploads(db, mine, st)
     keep = []
     for t in mine:
         age = now_ - (t.get("added_on") or now_)
@@ -603,6 +640,7 @@ def adopted_iid(db, h: str) -> int | None:
 
 async def _unseed(db, t: dict) -> bool:
     """Зняти з роздавача. Якщо його забрали в кінозал — лише прибрати теги (файли потрібні кінозалу). → лишився в кінозалі?"""
+    seedlog_gone(db, t)
     q = qbit()
     h = t["hash"]
     tid = seed_tid(t)

@@ -333,3 +333,16 @@ body.kn-body.kn-light .kn-dlg { background: #fff; color: #15171b; }
 .kn-favx { margin: 0; }
 .kn-mini { border: 0; background: none; color: var(--text-3); font: inherit; font-size: 13px; padding: 4px 0; cursor: pointer; }
 .kn-mini:hover, .kn-mini:focus-visible { color: var(--text); text-decoration: underline; }
+
+/* ── Рейтинг роздач ── */
+.kn-rkv { max-width: none; margin-top: 14px; }
+.kn-tw { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; margin: 8px 0 18px; }
+.kn-tbl { width: 100%; border-collapse: collapse; font-size: 15px; }
+.kn-tbl th { text-align: left; font-size: 13px; font-weight: 600; color: var(--text-3); padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.kn-tbl td { padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.kn-tbl tr:last-child td { border-bottom: 0; }
+.kn-tbl td a { color: inherit; font-weight: 600; }
+.kn-tbl .bar { margin-top: 6px; max-width: 320px; }
+.kn-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th.kn-num { text-align: right; }
+.kn-rn { color: var(--text-3); width: 2.5em; font-variant-numeric: tabular-nums; }

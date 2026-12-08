@@ -127,7 +127,7 @@ I = {
 }
 RAIL = [("/kino/find", "search", "Пошук"), ("/kino", "home", "Афіша"), ("/kino/catalog", "series", "Каталог"),
         ("/kino/seeds", "seed", "Роздаємо"), ("/kino/history", "hist", "Історія"), ("/kino/manage", "add", "Додати фільм")]
-MORE = [("/kino/torrents", "rating", "Рейтинг роздач", "що роздаємо, скільки роздали"),
+MORE = [("/kino/rating", "rating", "Рейтинг роздач", "що роздаємо, скільки роздали"),
         ("/kino/fav", "fav", "Улюблене", "моє, спільне бажане й інших"),
         ("/kino/recs", "recs", "Що подивитись", "підбірки під тебе"),
         ("/kino/wish#kroll", "dice", "Рулетка", "випадковий фільм на вечір"),
@@ -436,6 +436,129 @@ async def kino_fav(request: Request, t: str = "mine"):
             + ("".join(secs) or '<p class="muted">Поки ніхто не відкрив свій список. У вкладці «Моє» є перемикач '
                                 '«Бачу лише я / бачать усі» — можеш бути першим.</p>'))
     return K.kpage("Улюблене", body, user)
+
+
+# ─── Рейтинг роздач ─────────────────────────────────────────────────────────
+
+PERIODS = [("week", "Тиждень", 7), ("month", "Місяць", 30), ("all", "Весь час", 0)]
+
+
+def _snaps() -> dict:
+    out = {}
+    for r in core.db.q("SELECT key, value FROM meta WHERE key LIKE 'upday:%' ORDER BY key"):
+        try:
+            out[r["key"][6:]] = json.loads(r["value"])
+        except ValueError:
+            pass
+    return out
+
+
+def _seedlog() -> dict:
+    out = {}
+    for r in core.db.q("SELECT key, value FROM meta WHERE key LIKE 'seedlog:%'"):
+        try:
+            out[r["key"][8:]] = json.loads(r["value"])
+        except ValueError:
+            pass
+    return out
+
+
+@app.get("/kino/rating", response_class=HTMLResponse)
+async def kino_rating(request: Request, p: str = "week"):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    p = p if p in {k for k, *_ in PERIODS} else "week"
+    days = next(d for k, _, d in PERIODS if k == p)
+    q = kino_engine.qbit()
+    st, ts, tl = {}, [], {}
+    async with httpx.AsyncClient() as c:
+        try:
+            st = (await asyncio.wait_for(q.call("GET", "/sync/maindata"), 8)).json().get("server_state", {})
+            ts = await asyncio.wait_for(q.all(), 8)
+        except (kino.KinoError, httpx.HTTPError, ValueError, asyncio.TimeoutError):
+            pass
+        try:
+            tl = await asyncio.wait_for(kino.worker("GET", "/toloka_me", c), 6)
+        except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError):
+            tl = {}
+    mine = [t for t in ts if kino_engine.SEED_TAG in (t.get("tags") or "").split(", ")]
+    today = time.strftime("%Y-%m-%d")
+    snaps = _snaps()
+    if st and today not in snaps:                 # перший раз за день — одразу знімок, не чекаючи роздавача
+        kino_engine.snap_uploads(core.db, mine, st)
+        snaps = _snaps()
+    log = _seedlog()
+    for t in mine:                               # живі цифри — свіжіші за журнал
+        log[t["hash"]] = {**log.get(t["hash"], {}), "name": t.get("name") or "?", "up": t.get("uploaded") or 0,
+                          "size": t.get("size") or 0, "added": int(t.get("added_on") or 0), "gone": 0,
+                          "pct": t.get("progress") or 0}
+    start_ts = time.time() - days * 86400 if days else 0
+    base, since = None, ""
+    if days and snaps:
+        want = time.strftime("%Y-%m-%d", time.localtime(start_ts))
+        older = [d for d in snaps if d <= want]
+        key = older[-1] if older else min(snaps)
+        base = snaps[key]
+        if not older:
+            since = key
+    ul_now, dl_now = st.get("alltime_ul") or 0, st.get("alltime_dl") or 0
+    ul = ul_now - (base["ul"] if base else 0) if st else 0
+    dl = dl_now - (base["dl"] if base else 0) if st else 0
+    rows = []
+    for h, r in log.items():
+        if days and r.get("gone") and r["gone"] < start_ts:
+            continue
+        up = r.get("up") or 0
+        if base:
+            up -= (base.get("t") or {}).get(h, 0) if (r.get("added") or 0) < start_ts or h in (base.get("t") or {}) else 0
+        rows.append((max(0, up), h, {**r, "per": max(0, up)}))
+    if not any(u for u, *_ in rows):              # історії ще нема (перший день) — сортуємо й малюємо за «усього»
+        rows = [(r.get("up") or 0, h, r) for _, h, r in rows]
+    rows.sort(key=lambda x: -x[0])
+    adopted = {r["hash"]: r["id"] for r in core.db.q(
+        "SELECT id, hash, ts FROM kino_items WHERE state NOT IN ('removed','error') AND hash IS NOT NULL")
+        if r["hash"] in log and (not days or (r["ts"] or 0) >= start_ts)}
+    seeding_size = sum(t.get("size") or 0 for t in mine)
+    ratio = f"{ul / dl:.2f}" if dl > 2**20 else "—"
+    tl_ratio = (tl.get("ratio") or "").split("(")[0].strip() if tl and "error" not in tl else ""
+    kv = (f'<div class="kn-kv kn-rkv"><span><small>Роздали{" за " + PERIODS[[k for k, *_ in PERIODS].index(p)][1].lower() if days else ""}</small>'
+          f'{kino.gb(ul) if st else "—"}</span>'
+          f'<span><small>Скачали</small>{kino.gb(dl) if st else "—"}</span>'
+          f'<span><small>Роздано / скачано</small>{ratio}</span>'
+          f'<span><small>Рейтинг на Толоці</small>{esc(tl_ratio) or "—"}</span>'
+          f'<span><small>Роздаємо зараз</small>{len(mine)} · {kino.gb(seeding_size)}</span>'
+          f'<span><small>Забрали в кінозал</small>{len(adopted)}</span></div>')
+    note = ""
+    if since:
+        note = f'<p class="kn-hint">Історію почали збирати {esc(since)} — до повного періоду цифри будуть меншими.</p>'
+    if not st:
+        note += '<p class="kn-hint">qBittorrent зараз не відповідає — показую лише журнал.</p>'
+    peak = max((u for u, *_ in rows), default=0) or 1
+    trs = []
+    for i, (u, h, r) in enumerate(rows[:60], 1):
+        if h in adopted:
+            href, state = f"/kino/{adopted[h]}", "✓ у кінозалі"
+        elif not r.get("gone"):
+            pct = int(100 * (r.get("pct") or 0))
+            href, state = f"/kino/seed/{h}", ("🌱 роздаємо" if pct >= 100 else f"⬇ {pct}%")
+        else:
+            href, state = "", "прибрали " + time.strftime("%d.%m", time.localtime(r["gone"]))
+        name = esc(kino_engine.guess_title(r.get("name") or "?")[0] or r.get("name") or "?")
+        title = f'<a href="{href}">{name}</a>' if href else name
+        trs.append(f'<tr><td class="kn-rn">{i}</td><td>{title}{W.bar(u, peak)}</td>'
+                   f'<td class="kn-num">{kino.gb(r["per"])}</td><td class="kn-num">{kino.gb(r.get("up") or 0)}</td>'
+                   f'<td class="kn-num">{kino.gb(r.get("size") or 0)}</td><td>{state}</td></tr>')
+    table = ('<div class="kn-tw"><table class="kn-tbl"><caption class="kn-sr">Роздачі за «роздали»</caption><thead><tr>'
+             '<th scope="col">#</th><th scope="col">Роздача</th><th scope="col" class="kn-num">За період</th>'
+             '<th scope="col" class="kn-num">Усього</th><th scope="col" class="kn-num">Розмір</th><th scope="col">Стан</th>'
+             f'</tr></thead><tbody>{"".join(trs)}</tbody></table></div>') if trs else \
+        '<p class="muted">Поки порожньо — роздач ще не було.</p>'
+    body = (_head("Рейтинг роздач", "що роздаємо й скільки віддали", '<a class="kn-btn kn-ghost" href="/kino/torrents">'
+                  'Детально (qBittorrent)</a>')
+            + f'<div class="kn-sh">{_pills("/kino/rating", p, [(k, v) for k, v, _ in PERIODS], "p")}</div>'
+            + kv + note + table + K.seed_why())
+    return K.kpage("Рейтинг роздач", body, user)
 
 
 # ─── Каталог: усі фільми й серіали ──────────────────────────────────────────
