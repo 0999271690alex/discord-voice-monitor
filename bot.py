@@ -400,6 +400,7 @@ class MonitorBot(commands.Bot):
         self.announce: dict[int, list[str]] = {}           # guild → оголошення (досягнення, рекорди)
         self.last_left: dict[tuple[int, int], int] = {}    # (guild, user) → коли вийшов з войсу
         self.trap_joins: dict[tuple[int, int], list[int]] = {}   # (guild, user) → коли заходив у «10й» (ачівка 😈 666)
+        self.trap_from: dict[tuple[int, int], object] = {}       # (guild, user) → з якого каналу потрапив у «10й»
         self.audit_seen: dict[int, dict[int, int]] = {}    # guild → {id запису аудиту: врахована к-сть}
         self.audit_lock: dict[int, asyncio.Lock] = {}
 
@@ -732,6 +733,51 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
     key = (g.id, member.id)
     seq = next(bot.seq)
     bot.first_seen.setdefault(key, before.channel.id if before.channel else None)
+
+    # «10й» — пастка адмін-бота: те, що там відбувається, у стату не йде. Хто туди потрапив з іншого каналу
+    # (засідка Чорної мітки), для статистики так і сидить у тому каналі; викидання й перекидання ботом —
+    # не «кік» і не «переміщення». Записи в аудиті від адмін-бота «з'їдаємо», щоб не приписати їх модераторам.
+    trap_b = before.channel is not None and before.channel.name == TRAP_CHANNEL
+    trap_a = after.channel is not None and after.channel.name == TRAP_CHANNEL
+    if trap_a and not trap_b:
+        if before.channel:
+            bot.trap_from[key] = before.channel
+            spawn(find_actor(g, discord.AuditLogAction.member_move, ts, channel=after.channel.id))
+        trap_try(g, member.id, ts)
+        return
+    if trap_b and not trap_a:
+        frm = bot.trap_from.pop(key, None)
+        spawn(find_actor(g, discord.AuditLogAction.member_move if after.channel else discord.AuditLogAction.member_disconnect,
+                         ts, channel=after.channel.id if after.channel else None))
+        if frm is not None and after.channel is not None and after.channel.id == frm.id:
+            return                                   # повернули туди, де був, — сесія й не переривалась
+        if frm is None and after.channel is None:
+            return                                   # був лише в «10й» — нічого й не було
+        if after.channel is None:                    # сам пішов у «10й» з каналу, і його викинуло — просто вийшов
+            dur = tracker.stop(key, ts)
+            record(g.id, ts, "leave", member.id, None, frm.id, None, dur, seq=seq)
+            try:
+                after_voice_change(g, member.id, frm, None, dur, ts)
+            except Exception:  # noqa: BLE001
+                log.exception("achievements/records failed")
+            return
+        before_channel = frm                         # з «10й» — в інший канал: як перехід з того, де був
+    elif trap_a and trap_b:
+        return
+    else:
+        before_channel = before.channel
+    if trap_b:
+        dur = tracker.stop(key, ts) if before_channel else None
+        tracker.start(g.id, member.id, after.channel.id, after, ts)
+        if before_channel is None:
+            record(g.id, ts, "join", member.id, None, after.channel.id)
+        else:
+            record(g.id, ts, "switch", member.id, None, after.channel.id, before_channel.id, seq=seq)
+        try:
+            after_voice_change(g, member.id, before_channel, after.channel, dur, ts)
+        except Exception:  # noqa: BLE001
+            log.exception("achievements/records failed")
+        return
 
     if before.channel != after.channel:
         dur = tracker.stop(key, ts) if before.channel else None
@@ -2879,11 +2925,6 @@ def after_voice_change(g: discord.Guild, uid: int, before_ch, after_ch, dur: int
             flags["dawn"] = lt.hour == 5
             left = bot.last_left.get(key)
             flags["boomerang"] = left is not None and ts - left <= 30
-        if after_ch.name == TRAP_CHANNEL and (before_ch is None or before_ch.id != after_ch.id):
-            tries = bot.trap_joins[key] = [t for t in bot.trap_joins.get(key, []) if ts - t < HOUR] + [ts]
-            if len(tries) >= 6:
-                bot.trap_joins.pop(key, None)
-                flags["trap666"] = True
         in_guild = [(u, seg) for (gid, u), seg in tracker.open.items() if gid == g.id]
         update_record(g, "max_concurrent", len(in_guild), None, ts)
         here = [u for u, seg in in_guild if seg.channel_id == after_ch.id]
@@ -2892,7 +2933,17 @@ def after_voice_change(g: discord.Guild, uid: int, before_ch, after_ch, dur: int
             for u in here:
                 if u != uid:
                     check_achievements(g, u, party=True)
-    if any(a.key == "666" for a in check_achievements(g, uid, **flags)) and (m := g.get_member(uid)):
+    check_achievements(g, uid, **flags)
+
+
+def trap_try(g: discord.Guild, uid: int, ts: int) -> None:
+    """Спроба зайти в «10й»: у стату не йде, лише рахуємо для прихованої ачівки 😈 666."""
+    key = (g.id, uid)
+    tries = bot.trap_joins[key] = [t for t in bot.trap_joins.get(key, []) if ts - t < HOUR] + [ts]
+    if len(tries) < 6:
+        return
+    bot.trap_joins.pop(key, None)
+    if any(a.key == "666" for a in check_achievements(g, uid, trap666=True)) and (m := g.get_member(uid)):
         spawn(dm_666(m))
 
 
