@@ -11,6 +11,7 @@ import asyncio
 import html
 import json
 import time
+from urllib.parse import urlencode
 
 import httpx
 from fastapi import Request
@@ -19,6 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 import kino
 import kino_engine
 import kinofun
+import kinorecs
 import kinotmdb
 import kinoweb as K
 import web as W
@@ -29,6 +31,10 @@ CREATE TABLE IF NOT EXISTS kino_ui(uid INTEGER PRIMARY KEY, v TEXT, light INTEGE
 CREATE TABLE IF NOT EXISTS kino_report(id INTEGER PRIMARY KEY, uid INTEGER, ts INTEGER, path TEXT, title TEXT,
   kind TEXT, text TEXT, pos INTEGER, sent INTEGER DEFAULT 0);
 """)
+try:                             # «Мій список бачать усі» (Улюблене → Інших)
+    core.db.c.execute("ALTER TABLE kino_ui ADD COLUMN pub INTEGER DEFAULT 0")
+except Exception:  # noqa: BLE001 — колонка вже є
+    pass
 OFFER_AGAIN = 7 * 86400          # «Пізніше» / повернувся на старий — знову запропонуємо через тиждень
 
 
@@ -36,7 +42,7 @@ OFFER_AGAIN = 7 * 86400          # «Пізніше» / повернувся н�
 
 def pref(uid: int) -> dict:
     r = core.db.q("SELECT * FROM kino_ui WHERE uid=?", (uid,)) if uid else []
-    return dict(r[0]) if r else {"uid": uid, "v": None, "light": 0, "offer": 0}
+    return dict(r[0]) if r else {"uid": uid, "v": None, "light": 0, "offer": 0, "pub": 0}
 
 
 def is_new(uid: int) -> bool:
@@ -46,8 +52,8 @@ def is_new(uid: int) -> bool:
 def set_pref(uid: int, **kw) -> None:
     p = pref(uid)
     p.update(kw)
-    core.db.x("INSERT OR REPLACE INTO kino_ui(uid, v, light, offer) VALUES(?,?,?,?)",
-              (uid, p["v"], int(p["light"] or 0), int(p["offer"] or 0)))
+    core.db.x("INSERT OR REPLACE INTO kino_ui(uid, v, light, offer, pub) VALUES(?,?,?,?,?)",
+              (uid, p["v"], int(p["light"] or 0), int(p["offer"] or 0), int(p.get("pub") or 0)))
 
 
 def want_offer(uid: int) -> bool:
@@ -77,6 +83,8 @@ async def kino_ui_set(request: Request):
         set_pref(uid, offer=now)
     elif v == "theme":
         set_pref(uid, light=0 if pref(uid)["light"] else 1)
+    elif v == "pub":
+        set_pref(uid, pub=0 if pref(uid)["pub"] else 1)
     return RedirectResponse(_safe_next((form.get("next") or ["/kino"])[0]), status_code=303)
 
 
@@ -120,8 +128,7 @@ I = {
 RAIL = [("/kino/find", "search", "Пошук"), ("/kino", "home", "Афіша"), ("/kino/catalog", "series", "Каталог"),
         ("/kino/seeds", "seed", "Роздаємо"), ("/kino/history", "hist", "Історія"), ("/kino/manage", "add", "Додати фільм")]
 MORE = [("/kino/torrents", "rating", "Рейтинг роздач", "що роздаємо, скільки роздали"),
-        ("/kino/later", "fav", "Улюблене", "мій список «подивитись пізніше»"),
-        ("/kino/wish", "wish", "Спільне бажане", "що хочемо всі, з голосами"),
+        ("/kino/fav", "fav", "Улюблене", "моє, спільне бажане й інших"),
         ("/kino/recs", "recs", "Що подивитись", "підбірки під тебе"),
         ("/kino/wish#kroll", "dice", "Рулетка", "випадковий фільм на вечір"),
         ("/kino/quality", "quality", "Якість і стиснення", "що ми робимо з файлами"),
@@ -140,6 +147,8 @@ def _active(path: str) -> str:
 
 def shell(body: str, uid: int) -> str:
     path = W._path.get().split("?")[0]
+    if path in ("/kino/wish", "/kino/later"):         # старі сторінки — тепер вкладки «Улюбленого»
+        body = fav_tabs("common" if path == "/kino/wish" else "mine") + body
     full = W._path.get()
     act = _active(path)
     light = bool(pref(uid)["light"])
@@ -366,6 +375,67 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
                      'через кілька днів роздача зникне, якщо не натиснути «Забрати назавжди».</span></span>'
                      f'<a class="kn-all" href="/kino/seeds">Усі {len(grs)} ›</a></h2><div class="kn-grid">{cards}</div></section>')
     return K.kpage("Кінозал", "".join(parts), user)
+
+
+# ─── Улюблене: Моє · Спільне · Інших ────────────────────────────────────────
+
+FAV_TABS = [("mine", "Моє", "/kino/fav"), ("common", "Спільне", "/kino/wish"), ("others", "Інших", "/kino/fav?t=others")]
+
+
+def fav_tabs(cur: str) -> str:
+    return ('<nav class="kn-pills kn-favtabs" aria-label="Улюблене">' + "".join(
+        f'<a href="{h}"{" aria-current=page class=on" if k == cur else ""}>{v}</a>' for k, v, h in FAV_TABS) + "</nav>")
+
+
+def _fav_card(r: dict, n: int) -> str:
+    if r["iid"]:
+        href, tag = f"/kino/{r['iid']}", "▶ є в нас"
+    elif r.get("tmdb_id") and r.get("kind") in ("movie", "series"):
+        href, tag = f"/kino/t/{r['kind']}/{r['tmdb_id']}", ""
+    else:
+        href, tag = "/kino/find?" + urlencode({"q": r["title"]}), ""
+    it = {"id": r["iid"] or n, "title": r["title"], "year": r["year"], "poster": r["poster"]}
+    sub = " · ".join(b for b in (str(r["year"] or ""), "серіал" if r.get("kind") == "series" else "") if b)
+    return card(href, it, tag, sub)
+
+
+@app.get("/kino/fav", response_class=HTMLResponse)
+async def kino_fav(request: Request, t: str = "mine"):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    uid, gid = user["id"], W.guild_id()
+    if t != "others":
+        rows = kinorecs.later_list(core.db, gid, uid)
+        tok = K.csrf_token(request)
+        cells = "".join(
+            f'<div class="kn-favc">{_fav_card(r, i)}<form method="post" action="/kino/later" class="kn-favx">'
+            f'<input type="hidden" name="csrf" value="{esc(tok)}"><input type="hidden" name="key" value="{esc(r["key"])}">'
+            f'<input type="hidden" name="back" value="/kino/fav"><button type="submit" class="kn-mini" '
+            f'aria-label="Прибрати {esc(r["title"])} з мого списку">✕ Прибрати</button></form></div>'
+            for i, r in enumerate(rows))
+        pub = bool(pref(uid)["pub"])
+        toggle = _form("pub", ("👁 Мій список бачать усі" if pub else "🔒 Бачу лише я"), "kn-btn kn-ghost", "/kino/fav")
+        body = (fav_tabs("mine") + _head("Мій список", plural(len(rows), "фільм", "фільми", "фільмів") if rows else "", toggle)
+                + '<p class="kn-hint">Що збираєшся подивитись. Додається кнопкою «🕓 Подивитись пізніше» в ⋯ на сторінці '
+                  'фільму чи в «Що подивитись». ' + ("Інші бачать цей список у вкладці «Інших»." if pub else
+                  "Зараз його бачиш лише ти — перемикач угорі відкриє його для всіх.") + '</p>'
+                + (f'<div class="kn-grid">{cells}</div>' if cells else
+                   '<p class="muted">Поки порожньо. Відкрий фільм → ⋯ → «🕓 Подивитись пізніше».</p>'))
+        return K.kpage("Улюблене", body, user)
+    people = [r["uid"] for r in core.db.q("SELECT uid FROM kino_ui WHERE pub=1 AND uid<>?", (uid,))]
+    secs = []
+    for p in people:
+        rows = kinorecs.later_list(core.db, gid, p)
+        if rows:
+            cards = "".join(_fav_card(r, i) for i, r in enumerate(rows[:24]))
+            secs.append(f'<section class="kn-sec"><div class="kn-sh"><h2>{esc(W.dirs.name(p))}</h2>'
+                        f'<span class="kn-hs">{plural(len(rows), "фільм", "фільми", "фільмів")}</span></div>'
+                        f'<div class="kn-grid">{cards}</div></section>')
+    body = (fav_tabs("others") + _head("Списки інших", "хто відкрив свій «Мій список»")
+            + ("".join(secs) or '<p class="muted">Поки ніхто не відкрив свій список. У вкладці «Моє» є перемикач '
+                                '«Бачу лише я / бачать усі» — можеш бути першим.</p>'))
+    return K.kpage("Улюблене", body, user)
 
 
 # ─── Каталог: усі фільми й серіали ──────────────────────────────────────────

@@ -118,7 +118,8 @@ def main() -> None:
         if r.status_code != 200 or "kn-rail" not in r.text:
             fails.append(f"POST /kino/ui v=new: {r.status_code}, меню зліва {'є' if 'kn-rail' in r.text else 'нема'}")
         new_pages = ["/kino", "/kino/catalog", "/kino/catalog?t=series&s=az", "/kino/catalog?t=movie", "/kino/seeds", "/kino/seeds?s=soon", "/kino/find", "/kino/find?q=дюна",
-                     "/kino/api/find?q=дюна", "/kino/t/movie/693134", "/kino/history", "/kino/quality", "/kino/manage"]
+                     "/kino/api/find?q=дюна", "/kino/t/movie/693134", "/kino/history", "/kino/quality", "/kino/manage",
+                     "/kino/fav", "/kino/fav?t=others", "/kino/wish", "/kino/later"]
         if iid:
             new_pages.append(f"/kino/{iid}")
         for p in new_pages:
@@ -151,6 +152,18 @@ def main() -> None:
             if r.status_code != 200 or not r.json().get("ok") or not sent or "1:15" not in sent[0]:
                 fails.append(f"POST /kino/api/report: {r.status_code} {r.text[:120]} {sent[:1]}")
             print("  скарга:", (sent or ["—"])[0].replace(chr(10), " | ")[:140])
+        fv = get("/kino/fav")
+        m3 = re.search(r'name="csrf" value="([^"]+)"', fv)
+        if "kn-favtabs" not in fv or not m3:
+            fails.append("/kino/fav: нема вкладок Улюбленого")
+        else:
+            was = "бачать усі" in fv
+            r = cl.post("/kino/ui", data={"csrf": m3.group(1), "v": "pub", "next": "/kino/fav"}, headers={"origin": HOST},
+                        follow_redirects=True)
+            if ("бачать усі" in r.text) == was:
+                fails.append("«Мій список бачать усі» не перемикається")
+        if "kn-favtabs" not in get("/kino/wish"):
+            fails.append("/kino/wish: нема вкладок Улюбленого в новому вигляді")
         m2 = re.search(r'name="csrf" value="([^"]+)"', get("/kino"))
         if m2:
             r = cl.post("/kino/ui", data={"csrf": m2.group(1), "v": "theme", "next": "/kino"}, headers={"origin": HOST},

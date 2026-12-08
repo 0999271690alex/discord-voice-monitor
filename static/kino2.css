@@ -326,3 +326,10 @@ body.kn-body.kn-light .kn-dlg { background: #fff; color: #15171b; }
   background: transparent; color: inherit; resize: vertical; }
 .kn-repmsg { margin: 12px 0 0; font-weight: 600; }
 .kn-dlgb { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+
+/* ── Улюблене ── */
+.kn-favtabs { margin: 4px 0 8px; }
+.kn-favc { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.kn-favx { margin: 0; }
+.kn-mini { border: 0; background: none; color: var(--text-3); font: inherit; font-size: 13px; padding: 4px 0; cursor: pointer; }
+.kn-mini:hover, .kn-mini:focus-visible { color: var(--text); text-decoration: underline; }
