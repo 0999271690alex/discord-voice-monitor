@@ -291,8 +291,11 @@ html.app .kn-seedst.kn-js .kn-pl { display: block; padding-top: 16px; }         
   .kn-fhero h1 { font-size: 34px; }
   .kn-pl { padding: 0; }
   .kn-plx { margin-left: 14px; }
-  .kn-menu { width: min(300px, 86vw); }
+  .kn-menu { position: fixed; left: 10px; right: 10px; bottom: 76px; width: auto; max-height: calc(100vh - 100px); overflow-y: auto; }
   .kn-tabs { gap: 18px; }
+  .kn-main, .kn-stage, .kn-pl, .k-player { min-width: 0; max-width: none; }
+  .kn-pl .k-player { width: 100%; }
+  .kn-i { flex: 1 1 0; min-width: 0; max-width: 52px; }
 }
 
 .kn-pseed { color: #e2ff9a; }
@@ -418,3 +421,24 @@ body.kn-body.kn-light .kn-main .card .card { background: rgba(0, 0, 0, .03); }
 .kn-rst { font-size: 14px; color: var(--text-2); white-space: nowrap; }
 @media (max-width: 640px) { .kn-rst { grid-column: 2; justify-self: start; } }
 @media (max-width: 640px) { .kn-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; padding: 14px 16px; } }
+
+/* ── банери на телефоні: картинка зверху, текст під нею (а не поверх кадру) ── */
+@media (max-width: 640px) {
+  .kn-hero, .kn-fhero { display: block; min-height: 0; background: #121316; }
+  .kn-hero .kn-bd, .kn-fhero .kn-bd { position: relative; inset: auto; display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; }
+  .kn-hero .kn-bdp, .kn-fhero .kn-bdp { aspect-ratio: 16 / 9; }
+  .kn-hshade { inset: 0 0 auto 0; height: calc(100vw * 9 / 16 + 2px);
+    background: linear-gradient(transparent 45%, rgba(18, 19, 22, .6) 75%, #121316 100%); }
+  .kn-htx { padding: 0 16px 22px; margin-top: -28px; gap: 10px; max-width: none; }
+  .kn-hero h1, .kn-fhero h1 { font-size: 30px; line-height: 1.05; overflow-wrap: anywhere; }
+  .kn-facts, .kn-ffacts p { font-size: 14px; }
+  .kn-ov { font-size: 15px; line-height: 1.5; -webkit-line-clamp: 5; }
+  .kn-acts { gap: 8px; }
+  .kn-acts .kn-btn, .kn-acts .kn-f .kn-btn { height: 44px; padding: 0 16px; font-size: 15px; }
+  .kn-back { top: 12px; left: 12px; height: 36px; padding: 0 12px; font-size: 14px; background: rgba(0, 0, 0, .55); }
+  .kn-pill { font-size: 13px; }
+  /* підказка «?» — по ширині екрана над нижнім меню, щоб не вилазила за край */
+  .kn-q [role=tooltip] { position: fixed; left: 12px; right: 12px; top: auto; bottom: 78px; width: auto; }
+}
+/* у програмі на телефоні є своя «← Назад» угорі — друга не потрібна */
+html.app .kn-back { display: none; }
