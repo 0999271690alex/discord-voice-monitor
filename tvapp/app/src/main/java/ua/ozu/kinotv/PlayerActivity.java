@@ -41,8 +41,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import okhttp3.Response;
@@ -79,15 +81,22 @@ public class PlayerActivity extends Activity {
     private Room st;                       // останній відомий стан кімнати
     private long rttMs, ignoreUntil, lastSave;
     private final Set<String> who = new HashSet<>();
+    private final Map<String, String> names = new HashMap<>();   // id → ім'я, щоб сказати, хто саме вийшов
 
     private static final class Room {
         final boolean playing;
         final double pos;
+        final double hold;                 // скільки секунд від отримання годинник кімнати ще стоїть на pos (<0 — уже йде)
         final long recv;
 
         Room(boolean playing, double pos) {
+            this(playing, pos, 0);
+        }
+
+        Room(boolean playing, double pos, double hold) {
             this.playing = playing;
             this.pos = pos;
+            this.hold = hold;
             this.recv = SystemClock.elapsedRealtime();
         }
     }
@@ -128,8 +137,11 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
         mp.setMargins(m, dp(24), dp(24), m);
         root.addView(mute, mp);
-        view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) vis ->
-                mute.setVisibility(vis == View.VISIBLE && !ffFirst ? View.VISIBLE : View.GONE));
+        view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) vis -> {
+            mute.setVisibility(vis == View.VISIBLE && !ffFirst ? View.VISIBLE : View.GONE);
+            if (vis == View.VISIBLE) shownAt = SystemClock.elapsedRealtime();
+            else focusSkip();                                    // панель сховалась — фокус на кнопку поверх відео
+        });
         root.addView(problemPanel(), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         makePlayer();
 
@@ -229,7 +241,15 @@ public class PlayerActivity extends Activity {
         if (skipMode == 1 && intro != null) {
             introDismissed = true;
             showSkip(0);
-            player.seekTo((long) (intro[1] * 1000));     // свій перемот — піде в кімнату як «seek»
+            // у кімнату шлемо самі, а не через onPositionDiscontinuity: там перемот губився,
+            // якщо натиснули в «тихе» вікно після чужої дії (ignoring)
+            ignore(1500);
+            if (!player.getPlayWhenReady()) {                    // на паузі: спершу ▶, щоб відлуння перемоту вже несло playing
+                player.play();
+                local("play");
+            }
+            player.seekTo((long) (intro[1] * 1000));
+            local("seek");
         } else if (skipMode == 2) {
             goNext();
         }
@@ -255,7 +275,34 @@ public class PlayerActivity extends Activity {
         }
         skip.setText(mode == 1 ? "⏭  Пропустити заставку" : "Наступна серія  ➜");
         skip.setVisibility(View.VISIBLE);
-        if (!view.isControllerFullyVisible()) skip.requestFocus();
+        if (!view.isControllerFullyVisible()) focusSkip();
+        else if (controllerStuck()) {                            // панель лишилась сама по собі — сховати, щоб OK тиснув кнопку
+            view.hideController();
+            focusSkip();
+        }
+    }
+
+    /** Фокус на кнопку поверх відео — лише коли вона є і нічого іншого на екрані нема. Єдине місце з цією перевіркою. */
+    private void focusSkip() {
+        if (skipMode == 0 || problem || closed || inPip() || isFinishing()) return;
+        skip.requestFocus();
+    }
+
+    // Коли востаннє тиснули пульт / торкались екрана і коли з'явилась панель — для автоховання панелі
+    private long lastKeyAt, shownAt;
+
+    /**
+     * Панель застрягла на екрані під час перегляду. Відкрите меню налаштувань/субтитрів Media3 — це PopupWindow
+     * з фокусом: наше вікно тоді без фокуса (і натискання в меню сюди не доходять) — не чіпаємо.
+     * Після показу панелі нічого не тиснули — ховаємо через 5 с (над заставкою — 2 с); тиснули — ховає сама
+     * Media3 (4 с), а над заставкою підстраховуємо через 5 с тиші.
+     */
+    private boolean controllerStuck() {
+        if (!view.isControllerFullyVisible() || !hasWindowFocus() || !player.getPlayWhenReady()
+                || player.getPlaybackState() != Player.STATE_READY) return false;
+        long now = SystemClock.elapsedRealtime();
+        if (lastKeyAt < shownAt) return now - shownAt > (skipMode == 1 ? 2000 : 5000);
+        return skipMode == 1 && now - lastKeyAt >= 5000;
     }
 
     /** Що показати зараз: заставка — поки вона йде, «наступна» — з титрів (або останні 60 с). */
@@ -264,7 +311,7 @@ public class PlayerActivity extends Activity {
         double t = pos();
         long d = player.getDuration();
         double dur = d != C.TIME_UNSET && d > 0 ? d / 1000.0 : dur0;
-        if (intro != null && !introDismissed && t >= intro[0] && t < intro[1] - 1) { showSkip(1); return; }
+        if (intro != null && !introDismissed && t >= intro[0] - 1 && t < intro[1] - 1) { showSkip(1); return; }   // як на сайті: за 1 с до
         boolean credits = outro > 0 ? t >= outro - 0.5 : dur > 120 && dur - t <= 60;
         if (nextN != null && !nextDismissed && credits && t > 5) { showSkip(2); return; }
         showSkip(0);
@@ -295,7 +342,9 @@ public class PlayerActivity extends Activity {
             if (closed) return;
             if ("login".equals(err)) { expired(); return; }
             if (reloading) { backoff(err); return; }             // оновлювали посилання, а мережа впала — пробуємо ще
-            toast("Не вийшло: " + err);
+            android.util.Log.w("KinoTV", "load failed: " + err);   // технічна причина — лише в журнал
+            Toast.makeText(getApplicationContext(),
+                    "Не вдалося відкрити серію. Перевір інтернет і Tailscale та спробуй ще раз.", Toast.LENGTH_LONG).show();
             finish();
         });
     }
@@ -351,10 +400,13 @@ public class PlayerActivity extends Activity {
             st = null;
             firstState = true;
             who.clear();
+            names.clear();
             closeWs();                                           // двічі start() (повтор load) — без зайвого з'єднання
             connect();
         } catch (Exception e) {
-            toast("Дивна відповідь сервера");
+            android.util.Log.w("KinoTV", "bad play json", e);
+            Toast.makeText(getApplicationContext(),
+                    "Сервер відповів несподівано. Спробуй ще раз пізніше.", Toast.LENGTH_LONG).show();
             finish();
         }
     }
@@ -390,7 +442,7 @@ public class PlayerActivity extends Activity {
             if (state == Player.STATE_READY) {
                 if (bufFrom > 0) {
                     double w = (SystemClock.elapsedRealtime() - bufFrom) / 1000.0;
-                    if (w > 0.3) diag("stall", w, "buffer");
+                    if (w > 0.3) { stallN++; stallSec += w; }        // у журнал — підсумком, раз на хвилину
                 }
                 bufFrom = 0;
                 errTries = 0;
@@ -424,7 +476,9 @@ public class PlayerActivity extends Activity {
 
     private double expected() {
         if (st == null) return 0;
-        return st.pos + (st.playing ? (SystemClock.elapsedRealtime() - st.recv) / 1000.0 : 0);
+        if (!st.playing) return st.pos;
+        // після перемоту/старту сервер «тримає» годинник на pos ще hold с (поки всі довантажуються)
+        return st.pos + Math.max(0, (SystemClock.elapsedRealtime() - st.recv) / 1000.0 - st.hold);
     }
 
     private boolean ignoring() {
@@ -469,13 +523,22 @@ public class PlayerActivity extends Activity {
     // Стрибок — лише коли розійшлись далеко або людина сама перемотала / поставила паузу.
     private static final double FAR = 4.0;
 
-    /** Підігнати програвач під стан кімнати. why — що сталось: play/pause/seek (дія людини), join/leave, load. */
     private void apply(String why) {
+        apply(why, "");
+    }
+
+    /**
+     * Підігнати програвач під стан кімнати. why — що сталось: play/pause/seek (дія людини), join/leave, load.
+     * Стрибаємо лише на дію людини; решту (load, join, leave…) доганяє tick — плавно або стрибком із запасом.
+     * Свій же перемот, що повернувся від сервера, — не стрибаємо вдруге, лише ▶/⏸.
+     */
+    private void apply(String why, String by) {
         if (st == null || player.getPlaybackState() == Player.STATE_IDLE || problem || bg) return;
         ignore(600);
         double exp = expected();
-        boolean act = "play".equals(why) || "pause".equals(why) || "seek".equals(why) || "resume".equals(why) || !st.playing;
-        if (Math.abs(pos() - exp) > (act ? 1.0 : FAR) && (act || !jumpedRecently())) {
+        boolean act = "play".equals(why) || "pause".equals(why) || "seek".equals(why) || "resume".equals(why);
+        boolean mine = "seek".equals(why) && !me.isEmpty() && me.equals(by);
+        if (act && !mine && Math.abs(pos() - exp) > 1.0) {
             diag("jump", pos() - exp, why);
             jump(exp + (st.playing ? 1 : 0), false);   // +1 с на довантаження
         }
@@ -490,8 +553,11 @@ public class PlayerActivity extends Activity {
             if (closed) return;
             h.postDelayed(this, 1000);
             if (player.isPlaying()) savePos(false);
+            flushStalls();
             if (problem) return;                                 // на екрані повідомлення — кімнату не доганяємо
             updateSkip();
+            // Панель керування інколи лишалась на екрані під час перегляду (і закривала «Пропустити заставку») — ховаємо самі
+            if (controllerStuck()) view.hideController();
             if (st == null || ws == null || player.getPlaybackState() != Player.STATE_READY) return;
             double d = pos() - expected();
             if (st.playing) {
@@ -599,7 +665,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void alone() {
-        toast("Спільний перегляд недоступний — дивишся сам(-а)");
+        toast("Дивитись разом не вдалося — дивишся сам(-а). Перевір Tailscale.");
         if (!problem && !bg && !player.getPlayWhenReady()) player.play();
     }
 
@@ -640,20 +706,33 @@ public class PlayerActivity extends Activity {
         }
         if (!"state".equals(t)) return;
         boolean playing = d.optBoolean("playing");
-        st = new Room(playing, d.optDouble("pos") + (playing ? rttMs / 2000.0 : 0));
+        // hold (нові сервери): годинник кімнати стоїть на pos ще hold с від відправки; до нас лист ішов ~rtt/2.
+        // Без hold (старі сервери) — 0: виходить pos + rtt/2 + скільки минуло, як і раніше.
+        double hold = d.optDouble("hold", 0);
+        if (Double.isNaN(hold) || hold < 0) hold = 0;
+        st = new Room(playing, d.optDouble("pos"), playing ? hold - rttMs / 2000.0 : 0);
 
         JSONArray list = d.optJSONArray("who");
         Set<String> now = new HashSet<>();
+        Map<String, String> nowNames = new HashMap<>();
         for (int i = 0; list != null && i < list.length(); i++) {
             JSONObject p = list.optJSONObject(i);
             if (p == null) continue;
             String id = p.optString("id");
+            String nm = p.optString("name", "");
             now.add(id);
-            if (!firstState && !who.contains(id) && !id.equals(me)) toast("👋 " + p.optString("name") + " приєднується");
+            if (!nm.isEmpty()) nowNames.put(id, nm);
+            if (!firstState && !who.contains(id) && !id.equals(me))
+                toast("👋 " + (nm.isEmpty() ? "Хтось" : nm) + " зайшов(-ла)");
         }
         String why = d.optString("why"), by = d.optString("by");
         if (!firstState && ("join".equals(why) || "leave".equals(why))) {
-            for (String id : who) if (!now.contains(id)) { toast("🚪 Хтось вийшов"); break; }
+            for (String id : who) {
+                if (now.contains(id)) continue;
+                String nm = names.get(id);
+                toast("🚪 " + (nm == null || nm.isEmpty() ? "Хтось" : nm) + " вийшов(-ла)");
+                break;
+            }
         } else if (!by.isEmpty() && !"0".equals(by) && !by.equals(me)) {
             String name = d.optString("byName");
             if ("pause".equals(why)) toast("⏸ " + name + " — пауза");
@@ -662,6 +741,8 @@ public class PlayerActivity extends Activity {
         }
         who.clear();
         who.addAll(now);
+        names.clear();
+        names.putAll(nowNames);
 
         if (firstState) {
             firstState = false;
@@ -669,23 +750,42 @@ public class PlayerActivity extends Activity {
                 st = new Room(true, st.pos);
                 send(obj("t", "play", "pos", st.pos));
             } else if (now.size() > 1) {
-                toast("👥 Дивишся разом з іншими: " + (now.size() - 1));
+                toast("👥 З тобою дивляться: " + (now.size() - 1));
             }
         }
-        apply(why);
+        apply(why, by);
     }
 
     // ── Діагностика: коли чекали завантаження або стрибали — у журнал сайту ───
 
     private long bufFrom, lastDiag;
+    private int stallN;                    // скільки разів чекали довантаження з минулого звіту
+    private double stallSec;               // і скільки секунд разом
+    private long stallFrom = SystemClock.elapsedRealtime();   // з якого моменту рахуємо
 
-    private void diag(String kind, double val, String why) {
+    private boolean diag(String kind, double val, String why) {
         long now = SystemClock.elapsedRealtime();
-        if (!open || now - lastDiag < 2000) return;          // до «hello» сервер прийняв би це за привітання
+        if (!open || now - lastDiag < 2000) return false;    // до «hello» сервер прийняв би це за привітання
         lastDiag = now;
         send(obj("t", "diag", "k", kind, "v", Math.round(val * 10) / 10.0,
                 "w", why == null ? "" : why, "pos", Math.round(pos())));
+        return true;
     }
+
+    /** Частота зависань: не більше одного «stall» на хвилину — v = секунд чекали разом, w = «buf xN/Ms». */
+    private void flushStalls() {
+        long now = SystemClock.elapsedRealtime();
+        if (stallN == 0) { stallFrom = now; return; }           // вікно рахуємо від першого зависання, а не від старту
+        if (lastStallSent > 0 && now - lastStallSent < 60_000) return;
+        long win = Math.max(1, (now - stallFrom) / 1000);
+        if (!diag("stall", stallSec, "buf x" + stallN + "/" + win + "s")) return;   // не пішло — спробуємо в наступному tick
+        lastStallSent = now;
+        stallFrom = now;
+        stallN = 0;
+        stallSec = 0;
+    }
+
+    private long lastStallSent;
 
     // ── Віконце поверх інших програм (телефон) ─────────────────────────────
 
@@ -706,7 +806,7 @@ public class PlayerActivity extends Activity {
                     .setAspectRatio(new android.util.Rational((int) Math.round(r * 1000), 1000));
             enterPictureInPictureMode(b.build());
         } catch (Exception e) {
-            toast("Віконце не відкрилось");
+            toast("Не вдалося відкрити віконце. Спробуй ще раз.");
         }
     }
 
@@ -719,6 +819,7 @@ public class PlayerActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration c) {
         super.onPictureInPictureModeChanged(inPip, c);
+        swallowUp = 0;
         view.setUseController(!inPip && !problem);               // у віконці — лише відео й субтитри
         if (inPip) { view.hideController(); showSkip(0); return; }
         // віконце закрили хрестиком (а не розгорнули): Android зупиняє програвач — виходимо, як раніше
@@ -735,11 +836,28 @@ public class PlayerActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
+        lastKeyAt = SystemClock.elapsedRealtime();
+        if (swallowUp != 0 && k == swallowUp) {                  // утримання (повтори) й відпускання клавіші, яку вже обробили
+            if (e.getAction() == KeyEvent.ACTION_UP) swallowUp = 0;
+            return true;
+        }
         if (k == KeyEvent.KEYCODE_MEDIA_NEXT) {                  // кнопка ⏭ на пульті
             if (e.getAction() == KeyEvent.ACTION_DOWN && nextN != null) goNext();
             return true;
         }
         if (problem) return super.dispatchKeyEvent(e);          // повідомлення: стрілки й OK — по його кнопках
+        if (k == KeyEvent.KEYCODE_DPAD_DOWN && e.getAction() == KeyEvent.ACTION_DOWN && skipMode != 0
+                && view.isControllerFullyVisible() && !skip.hasFocus()) {
+            // ↓ з нижнього ряду панелі — на кнопку поверх відео (нижче в панелі нікуди)
+            View f = getCurrentFocus();
+            View nx = f != null ? f.focusSearch(View.FOCUS_DOWN) : null;
+            if (nx == null || nx == f || nx == skip || !inside(nx, view)) {
+                view.hideController();
+                focusSkip();
+                swallowUp = k;                                   // інакше відпускання знову показало б панель
+                return true;
+            }
+        }
         if (skipMode != 0 && !view.isControllerFullyVisible()) {
             // кнопка поверх відео: OK — натиснути, «Назад» (goBack) — сховати до кінця серії
             if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) {
@@ -769,9 +887,33 @@ public class PlayerActivity extends Activity {
         return view.dispatchKeyEvent(e) || super.dispatchKeyEvent(e);
     }
 
-    /** «Назад»: кнопка поверх відео — сховати її до кінця серії, інакше — вийти з програвача. */
+    private int swallowUp;
+
+    private static boolean inside(View v, View parent) {
+        for (android.view.ViewParent p = v.getParent(); p != null; p = p.getParent()) if (p == parent) return true;
+        return false;
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        lastKeyAt = SystemClock.elapsedRealtime();               // телефон: дотик — теж «людина тут», панель не ховаємо
+        return super.dispatchTouchEvent(e);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        swallowUp = 0;                                           // відпускання могло піти вже не нам
+    }
+
+    /**
+     * «Назад», коли є кнопка поверх відео: відкрита панель — сховати панель (фокус перейде на кнопку),
+     * інакше — сховати кнопку до кінця серії. Кнопки нема — вийти з програвача, як у 2.0.
+     */
     private void goBack() {
-        if (skipMode != 0 && !view.isControllerFullyVisible()) {
+        if (skipMode != 0 && view.isControllerFullyVisible()) {
+            view.hideController();
+        } else if (skipMode != 0) {
             if (skipMode == 1) introDismissed = true; else nextDismissed = true;
             showSkip(0);
         } else finish();
@@ -835,16 +977,18 @@ public class PlayerActivity extends Activity {
         backoff(e.getErrorCodeName());
     }
 
+    /** why — технічна причина (назва помилки): лише в журнал, людям — словами. */
     private void backoff(String why) {
+        android.util.Log.w("KinoTV", "playback error: " + why + " (try " + errTries + ")");
         if (errTries < BACKOFF.length) {
             int sec = BACKOFF[errTries++];
-            toast("Помилка відтворення (" + why + ") — пробую ще через " + sec + " с…");
+            toast("Відео не вантажиться — пробую ще через " + sec + " с…");
             h.removeCallbacks(retryPrep);
             h.postDelayed(retryPrep, sec * 1000L);
             return;
         }
-        showProblem("Не вдається завантажити відео (" + why + ").\nПеревір інтернет і Tailscale.",
-                "🔄 Спробувати ще", () -> {
+        showProblem("Відео не завантажується.\nПеревір інтернет і Tailscale на цьому пристрої.",
+                "🔄 Спробувати ще раз", () -> {
                     hideProblem();
                     errTries = 0;
                     retryNow();
@@ -888,9 +1032,10 @@ public class PlayerActivity extends Activity {
     }
 
     private void cantPlay(String what, boolean audioOk) {
-        showProblem("Цей пристрій не тягне це відео" + (what.isEmpty() ? "" : " (" + what + ")") + ".",
+        showProblem("Цей пристрій не може показати це відео" + (what.isEmpty() ? "" : " (" + what + ")")
+                        + ".\nУ VLC воно має піти.",
                 "📺 Відкрити у VLC", () -> { if (src != null) MainActivity.openVlc(this, src); },
-                audioOk ? "🎧 Слухати без картинки" : null, () -> {
+                audioOk ? "🎧 Лише звук" : null, () -> {
                     hideProblem();
                     resync(true);
                 });
@@ -1092,6 +1237,7 @@ public class PlayerActivity extends Activity {
     private void shutdown() {
         if (closed) return;
         savePos(true);
+        flushStalls();                                           // що назбиралось — поки з'єднання ще живе
         closed = true;
         h.removeCallbacksAndMessages(null);
         closeWs();

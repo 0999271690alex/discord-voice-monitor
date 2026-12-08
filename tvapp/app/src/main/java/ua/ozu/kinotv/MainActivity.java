@@ -265,6 +265,28 @@ public class MainActivity extends Activity {
      */
     private void goBack() {
         if (fullView != null) { exitFull(); return; }
+        // Спершу питаємо сторінку: ТВ-вигляд сайту сам закриває свої вікна/меню (knBack() → true).
+        // Старий сайт без knBack → "false"/"null" → як раніше. Відповіді нема за 1 с (зайнята сторінка) — теж як раніше, рівно один раз.
+        final boolean[] done = {false};
+        Runnable once = () -> {
+            if (done[0] || isFinishing()) return;
+            done[0] = true;
+            navBack();
+        };
+        backHandler.postDelayed(once, 1000);
+        web.evaluateJavascript("!!(window.knBack&&knBack())", v -> {
+            if (done[0]) return;
+            backHandler.removeCallbacks(once);
+            if ("true".equals(v)) done[0] = true;                // сторінка обробила «Назад» сама
+            else once.run();
+        });
+    }
+
+    private final android.os.Handler backHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /** «Назад» без участі сторінки (як було до 2.1). */
+    private void navBack() {
+        if (fullView != null) { exitFull(); return; }
         String cur = web.getUrl();
         if (isHome(cur)) { finish(); return; }
         android.webkit.WebBackForwardList h = web.copyBackForwardList();
@@ -295,6 +317,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        backHandler.removeCallbacksAndMessages(null);
         web.destroy();
         super.onDestroy();
     }
