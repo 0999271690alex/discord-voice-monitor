@@ -513,7 +513,6 @@ async def kino_catalog(request: Request):
                              f'<span class="muted small">{what}{extra} · додав(-ла) {esc(W.dirs.name(it["added_by"]))}</span>'
                              f'<span class="bar{" k-check" if it["state"] == "processing" else ""}"><i class="w{pct}"></i></span></div>')
         parts.append(f'<section class="card"><h2>Зараз готується</h2><div class="k-dls">{"".join(rows_html)}</div></section>')
-    parts.append(await seed_shelf(request))
 
     if ready:
         cards = []
@@ -545,6 +544,7 @@ async def kino_catalog(request: Request):
                      '<p class="muted" id="knone" hidden>Нічого не знайшлося.</p></section>')
     elif not busy:
         parts.append(W.empty("Поки порожньо. Знайди щось командою /кіно знайти у Discord.", "🍿"))
+    parts.append(await seed_shelf(request))         # роздачі — під нашою бібліотекою
     return kpage("Кінозал", "".join(parts), user, dock="/kino")
 
 
