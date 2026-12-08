@@ -2318,6 +2318,11 @@ async def kino_login_start(request: Request):
     now = time.time()
     _login_rate[:] = [t for t in _login_rate if now - t < 600]
     recent = core.db.q("SELECT 1 FROM kino_login WHERE uid=? AND ts>?", (uid, int(now) - 60))
+    mine = request.session.get("klogin")                 # вже чекаємо цей запит (повернувся «Назад» і натиснув ще раз) —
+    if recent and mine:                                   # не лякати «зачекай», а повернути на сторінку очікування:
+        r0 = core.db.q("SELECT state, uid FROM kino_login WHERE token=?", (mine,))   # якщо вже підтвердив у ЛС — увійде
+        if r0 and r0[0]["uid"] == uid and r0[0]["state"] in ("pending", "ok"):
+            return RedirectResponse("/kino/login/wait", status_code=303)
     if recent or len(_login_rate) >= 20:
         return kpage("Зачекай", '<div class="card center-card"><span class="big" aria-hidden="true">⏳</span>'
                      '<h1>Запит уже надіслано</h1><p>Глянь ЛС від mon або спробуй за хвилину.</p>'
