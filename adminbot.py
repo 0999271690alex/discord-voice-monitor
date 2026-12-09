@@ -1419,7 +1419,8 @@ async def on_ready():
                 t.add_done_callback(_trap_tasks.discard)
         if not any(c.name == TRAP_NAME for c in [*g.voice_channels, *g.stage_channels]):
             try:                               # «10й» зник (видалили, поки бот не бачив) — створюємо знову
-                nc = await g.create_voice_channel(TRAP_NAME, reason="10й не можна видалити 😈")
+                cat = next((c.category for c in reversed(g.voice_channels) if c.category), None)   # у ту саму категорію, що й інші голосові
+                nc = await g.create_voice_channel(TRAP_NAME, category=cat, reason="10й не можна видалити 😈")
                 trap_ids_add(nc.id)
                 log.info("10й: каналу не було — створив (%s)", nc.id)
             except discord.HTTPException as e:
