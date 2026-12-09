@@ -146,8 +146,8 @@ section.card + .k-del { display: block; margin-top: 14px; }
 
 /* ── програма для телевізора (window.KinoTV): керування пультом ── */
 .tv body { padding: 0 24px; }
-.app .top, .app header, .app .nav, .app footer, .app .skip, .app .k-appl, .tv .k-del, .tv .k-ctl, .tv .k-hevc, .tv .skip { display: none !important; }
-.tv a:focus, .tv button:focus, .tv input:focus, .tv select:focus, .tv summary:focus {
+.app:not(.tv) header, .tv header:not(.kn-h), .app .top, .app .nav, .app footer, .app .skip, .app .k-appl, .tv .k-del, .tv .k-ctl, .tv .k-hevc, .tv .skip { display: none !important; }
+.tv body:not(.kn-body) a:focus, .tv body:not(.kn-body) button:focus, .tv body:not(.kn-body) input:focus, .tv body:not(.kn-body) select:focus, .tv body:not(.kn-body) summary:focus {
   outline: 4px solid var(--k-accent, #e6ff6a) !important; outline-offset: 3px; }
 .tv .k-film:focus .k-poster { transform: scale(1.05); transition: transform .12s; }
 .tv .k-player { display: grid; place-items: center; min-height: 260px; }

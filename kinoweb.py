@@ -573,6 +573,7 @@ async def seed_shelf(request: Request) -> str:
     if not kino_engine.SEED_ON:
         return ""
     if time.monotonic() - _seed_cache["ts"] > 60:
+        _seed_cache["ts"] = time.monotonic()   # до await: без паралельних запитів від кількох ТВ
         try:
             _seed_cache["list"] = await asyncio.wait_for(kino_engine.seed_list(core.db), 8)
         except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError, ValueError):
@@ -1401,7 +1402,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         ne = next((e for e in every if e["iid"] == nx[0] and e["n"] == nx[1]), None)
         nlabel = ep_label(ne["f"], ne["n"]) if ne else ""
         nname = (tm_eps.get(((ne["key"][0] or 1), ne["key"][1])) or {}).get("name") if ne else None
-        card = (f'<a class="card k-nextcard" href="{esc(next_href)}"@ID@>'
+        card = (f'<a class="card k-nextcard" href="{esc(next_href)}" data-iid="{nx[0]}" data-n="{nx[1]}"@ID@>'
                 f'<span class="k-nc-t">⏭ Наступна серія</span>'
                 f'<span class="k-nc-s">{esc(nlabel)}{" · " + esc(nname) if nname else ""}</span></a>')
         card0 = card.replace("@ID@", ' id="knextcard"')
@@ -1463,7 +1464,7 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) ->
     for e in every:
         by_s.setdefault(e["key"][0] or 1, []).append(e)
     cur_s = next((e["key"][0] or 1 for e in every if e["iid"] == iid and e["n"] == n), None)
-    groups = []
+    groups, tvl = [], []
     for s, eps_s in sorted(by_s.items()):
         links, seen = [], 0
         for e in eps_s:
@@ -1476,7 +1477,10 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) ->
             img = (f'<img src="{esc(te["still"])}" alt="" loading="lazy" decoding="async">' if te.get("still")
                    else '<span class="k-nostill" aria-hidden="true"></span>') if tm_eps else ""
             title = f'<span>{esc(te["name"])}</span>' if te.get("name") else ""
-            links.append(f'<a class="k-ep2" href="/kino/{e["iid"]}?n={e["n"]}"{cur}>{img}<b>{esc(num)}{mark}</b>{title}</a>')
+            links.append(f'<a class="k-ep2" href="/kino/{e["iid"]}?n={e["n"]}" data-iid="{e["iid"]}" data-n="{e["n"]}" data-sea="{s}"{cur}>'
+                         f'{img}<b>{esc(num)}{mark}</b>{title}</a>')
+            tvl.append((s, f'<a class="kn-eprow{" kn-cur" if cur else ""}" href="/kino/{e["iid"]}?n={e["n"]}" data-iid="{e["iid"]}" '
+                           f'data-n="{e["n"]}"><span class="kn-epn">{esc(num)}{mark}</span><span class="kn-ept">{title.replace("<span>", "").replace("</span>", "")}</span></a>'))
         cnt = len(eps_s)
         stat = f' · ✓ {seen}' if seen else ""
         delete = "" if kino_limited(VIEWER.get()) else (f'<form method="post" action="/kino/{iid}/season/{s}/delete" class="k-del k-sdel" '
@@ -1487,6 +1491,14 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) ->
         groups.append(f'<details class="k-season"{opened}><summary><b>Сезон {s}</b>'
                       f'<span class="muted small">{core.plural(cnt, "серія", "серії", "серій")}{stat}</span></summary>'
                       f'<nav class="k-eps k-eps2" aria-label="Сезон {s}">{"".join(links)}</nav>{delete}</details>')
+    if kinonew.on_tv():                                 # ТВ (макет 05): пілюлі сезонів (перемикаються на фокус) + список серій сезону
+        shown_s = cur_s if cur_s in by_s else min(by_s)
+        pills = "".join(f'<button type="button" class="kn-spill{" on" if s_ == shown_s else ""}" data-sea="{s_}">Сезон {s_}</button>'
+                        for s_ in sorted(by_s)) if len(by_s) > 1 else ""
+        lists = "".join(f'<div class="kn-sealist" data-sea="{s_}"{"" if s_ == shown_s else " hidden"}>'
+                        + "".join(h for k_, h in tvl if k_ == s_) + '</div>' for s_ in sorted(by_s))
+        return (f'<section class="kn-epsec"><h2>Серії · {len(every)}</h2>'
+                + (f'<div class="kn-spills" role="tablist" aria-label="Сезони">{pills}</div>' if pills else "") + lists + '</section>')
     return (f'<section class="card k-epcard"><h2>Серії · {len(every)}'
             f'{" · " + core.plural(len(by_s), "сезон", "сезони", "сезонів") if len(by_s) > 1 else ""}</h2>'
             f'{"".join(groups)}</section>')
@@ -2454,6 +2466,8 @@ async def kino_manage(request: Request, q: str = ""):
     user, deny = await kgate(request)
     if deny:
         return deny
+    if kinonew.on_tv():
+        return await kinonew.manage_tv(request, user, q)
     tok = csrf_token(request)
     gid = W.guild_id()
     parts = [W.head("➕ Додати й керувати", '<a href="/kino">← до кінозалу</a>',
@@ -2968,6 +2982,24 @@ async def kino_space_unseed(request: Request, iid: int):
         flash(request, f"🌱 Роздачу «{it['title']}» зупинено — дивитись можна й далі.")
         core.log.info("kino: %s stopped seeding item %s via site", user["id"], iid)
     return RedirectResponse("/kino/space", status_code=303)
+
+
+@app.get("/kino/api/live")
+async def kino_api_live(request: Request):
+    """«Зараз дивляться друзі» на Афіші ТВ: оновлення кожні 15 с (kino2.js). Кімнати лише читаємо."""
+    user, deny = await kgate(request)
+    if deny:
+        return JSONResponse({"html": "", "keys": []}, status_code=403)
+    if kino_engine.SEED_ON and time.monotonic() - _seed_cache["ts"] > 60 and any(
+            isinstance(k[0], str) for k in rooms):     # кімната на роздачі: кеш списку мав застаріти
+        _seed_cache["ts"] = time.monotonic()   # до await: без паралельних запитів від кількох ТВ
+        try:
+            _seed_cache["list"] = await asyncio.wait_for(kino_engine.seed_list(core.db), 8)
+        except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError, ValueError):
+            pass
+        _seed_cache["ts"] = time.monotonic()
+    inner, keys = kinonew.live_inner(user["id"])
+    return JSONResponse({"html": inner, "keys": keys}, headers={"Cache-Control": "no-store"})
 
 
 def del_form(it, tok: str, back: str, cls: str, label: str) -> str:
