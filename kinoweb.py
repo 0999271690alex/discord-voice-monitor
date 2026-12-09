@@ -1821,6 +1821,8 @@ async def kino_app_page(request: Request):
                          f'«Оновити». На телевізорі без браузера — у Downloader адреса {esc(url)}. Прогрес і вхід збережуться.</p>')
             else:
                 body += (f'<p>Цю версію треба поставити вручну (далі оновлення буде однією кнопкою):</p>'
+                         f'<p><a class="btn" href="{esc(url)}" target="_blank" rel="noopener">⬇️ Скачати {esc(latest)}{size}</a></p>'
+                         f'<p class="muted small">Якщо кнопка не качає — відкрий це посилання в браузері телефона або в Downloader (на ТВ).</p>'
                          f'<ol class="k-steps"><li>Відкрий <b>Downloader</b> (на телефоні — браузер).</li>'
                          f'<li>Введи адресу: <code class="k-url">{esc(url)}</code></li>'
                          f'<li>«Встановити» → «Оновити». Прогрес і вхід збережуться.</li></ol>')
