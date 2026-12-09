@@ -34,6 +34,8 @@ TOKEN_TTL = 12 * 3600          # с: скільки живе посилання 
 LOGIN_TTL = 180                # с: скільки чекаємо підтвердження входу в ЛС
 SECRET = hashlib.sha256(b"kino-media|" + W._secret_key().encode()).digest()
 TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+# Адреса сервера в домашній мережі: ТВ-програма бере відео звідти напряму (без шифрування Tailscale, що вантажить слабкий ТВ).
+LAN_URL = os.getenv("KINO_LAN_URL", "").rstrip("/")
 MEDIA_TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".m4s": "video/iso.segment", ".mp4": "video/mp4",
                ".vtt": "text/vtt; charset=utf-8"}
 RE_FILE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -1058,7 +1060,7 @@ async def kino_api_seedplay(request: Request, h: str, i: int | None = None):
     return JSONResponse({
         "seed": h, "n": v["i"], "me": str(uid), "title": title, "episode": seed_ep(v["name"]),
         "src": f"{W.WEB_URL}/kino/sv/{tok}/{h}/{v['i']}/{quote(os.path.basename(v['name']))}",
-        "raw": True, "resume": round(seed_resume(h, uid, v["i"]), 1), "dur": 0, "next": nx["i"] if nx else None, "intro": None, "outro": None, "subs": [],
+        "raw": True, "lan": LAN_URL, "resume": round(seed_resume(h, uid, v["i"]), 1), "dur": 0, "next": nx["i"] if nx else None, "intro": None, "outro": None, "subs": [],
     }, headers={"Cache-Control": "no-store"})
 
 
@@ -1802,6 +1804,11 @@ async def kino_media(tok: str, iid: int, n: int, name: str):
     return FileResponse(path, media_type=MEDIA_TYPES[ext], headers={"Cache-Control": cache})
 
 
+@app.get("/kino/lanping")
+async def kino_lanping():
+    return Response("ok", media_type="text/plain", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/kino/vlc/{iid:int}/{n:int}.m3u")
 async def kino_vlc(request: Request, iid: int, n: int):
     user, deny = await kgate(request)
@@ -1884,7 +1891,7 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
     return JSONResponse({
         "iid": iid, "n": n, "me": str(uid), "title": title,
         "episode": ep_label(f, n) if it["kind"] == "series" else "",
-        "src": base + "master.m3u8", "resume": round(resume, 1), "dur": f.get("duration") or 0,
+        "src": base + "master.m3u8", "lan": LAN_URL, "resume": round(resume, 1), "dur": f.get("duration") or 0,
         "next": nx[1] if nx else None, "next_iid": nx[0] if nx else None,
         "intro": [round(float(x), 1) for x in intro] if len(intro) == 2 else None,
         "outro": round(float(f["outro"]), 1) if f.get("outro") else None,
@@ -1895,6 +1902,8 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
+    (13, "2.2", ["Удома відео йде напряму з сервера по домашній мережі, без Tailscale: менше навантаження на телевізор "
+                 "і менше підгальмовувань на старті. Поза домом усе працює як раніше."]),
     (12, "2.1", ["Кнопка «Пропустити заставку» з'являється вчасно — натисни OK на пульті, і заставка пропуститься для всієї кімнати.",
                  "Панель керування сама ховається, коли ти не користуєшся пультом.",
                  "Дивитись разом стало рівніше: менше стрибків і зависань після перемотування.",

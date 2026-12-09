@@ -76,4 +76,42 @@ final class Net {
             @Override public void onResponse(Call call, Response r) { r.close(); }
         });
     }
+
+    /** Єдина адреса в домашній мережі, куди дозволено відкритий трафік (див. network_security_config.xml). */
+    private static final String LAN_PREFIX = "http://192.168.1.198";
+    private static final OkHttpClient LAN = HTTP.newBuilder()
+            .connectTimeout(800, TimeUnit.MILLISECONDS).readTimeout(1500, TimeUnit.MILLISECONDS).build();
+    private static long lanBadUntil;                 // удома нема — не питаємо знову кілька хвилин
+
+    /**
+     * Удома відео беремо напряму з сервера по локальній мережі: через Tailscale весь потік шифрує процесор ТВ
+     * (≈ ціле ядро), і слабкий ТВ гальмує. Не вдома чи сервер не відповів — лишаємо звичайну адресу.
+     * Кладе в відповідь "lan_ok" (адреса сервера в локалці) — решта коду підміняє нею початок посилання.
+     */
+    static void lanize(JSONObject j, Runnable done) {
+        String lan = j.optString("lan", "");
+        if (!lan.startsWith(LAN_PREFIX) || System.currentTimeMillis() < lanBadUntil) { done.run(); return; }
+        LAN.newCall(new Request.Builder().url(lan + "/kino/lanping").header("User-Agent", "KinoTV/1").build())
+                .enqueue(new Callback() {
+                    @Override public void onFailure(Call call, IOException e) {
+                        lanBadUntil = System.currentTimeMillis() + 5 * 60_000;
+                        MAIN.post(done);
+                    }
+
+                    @Override public void onResponse(Call call, Response r) {
+                        boolean ok = false;
+                        try (ResponseBody b = r.body()) { ok = r.isSuccessful() && "ok".equals(b.string()); }
+                        catch (Exception ignored) { }
+                        if (ok) { try { j.put("lan_ok", lan); } catch (Exception ignored) { } }
+                        else lanBadUntil = System.currentTimeMillis() + 5 * 60_000;
+                        MAIN.post(done);
+                    }
+                });
+    }
+
+    /** Посилання на потік: удома (lan_ok) — з локальної адреси, інакше як є. */
+    static String viaLan(JSONObject j, String url) {
+        String lan = j.optString("lan_ok", "");
+        return !lan.isEmpty() && url.startsWith(BASE) ? lan + url.substring(BASE.length()) : url;
+    }
 }

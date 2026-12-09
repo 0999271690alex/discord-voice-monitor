@@ -14,6 +14,7 @@ import datetime as dt
 import hashlib
 import html
 import json
+import ipaddress
 import os
 import re
 import secrets
@@ -122,6 +123,25 @@ CSP = ("default-src 'self'; media-src 'self' blob:; img-src 'self' https://image
        "form-action 'self'; object-src 'none'")
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+_LAN = tuple(ipaddress.ip_network(n) for n in ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"))
+_LAN_OK = ("/kino/m/", "/kino/sv/", "/kino/lanping")
+
+
+@app.middleware("http")
+async def lan_guard(request: Request, call_next):
+    """Сайт слухає й у домашній мережі (відео для ТВ напряму, без Tailscale). Звідти пускаємо лише потік і перевірку
+    зв'язку — решта (вхід, сторінки, API) лише через Tailscale/Funnel, як і раніше."""
+    c = request.client.host if request.client else ""
+    if c and not request.headers.get("x-forwarded-for") and not request.headers.get("tailscale-funnel-request"):
+        try:
+            a = ipaddress.ip_address(c)
+        except ValueError:
+            a = None
+        if a and not a.is_loopback and any(a in n for n in _LAN) and not request.url.path.startswith(_LAN_OK):
+            return Response("Forbidden", status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")

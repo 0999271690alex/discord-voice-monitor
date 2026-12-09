@@ -976,4 +976,5 @@ html.tv .kn-empty .kn-eact .kn-btn { margin: 0 6px; }
 @media (max-width: 560px) { .kn-main .k-ctl .k-sp { display: none; } .kn-main .k-ctl .k-sel select { max-width: 150px; } }
 
 /* ТВ, сторінка роздачі: плитки «Стан / Сідів / … / У нас» — довгі слова («скачано, роздаємо», «поки роздається») не вилазять за плитку */
+html.tv .kn-kv:not(.kn-rkv) { align-items: flex-start; }
 html.tv .kn-kv:not(.kn-rkv) span { font-size: 22px; overflow-wrap: anywhere; word-break: break-word; }

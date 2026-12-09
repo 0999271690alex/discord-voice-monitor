@@ -1994,12 +1994,18 @@ def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: 
     stage = (f'<section class="kn-stage kn-seedst" id="knstage">{hero}<div class="kn-pl" id="knpl">'
              f'<button type="button" class="kn-btn kn-ghost kn-plx" id="knplx">‹ До опису</button>{player}</div></section>')
     variants = K.seed_variants(x, lst)
-    details = (f'<div class="kn-kv"><span><small>Стан</small>{"скачано, роздаємо" if pct >= 100 else f"качається {pct}%"}</span>'
-               f'<span><small>Сідів</small>{x["seeds"]}</span><span><small>Качають</small>{x["leech"]}</span>'
-               f'<span><small>Ми роздали</small>{kino.gb(x["uploaded"])}{esc(up)}</span>'
-               f'<span><small>У нас</small>{esc(until)}</span></div>'
-               + (f'<p>🔥 Добре роздається — тримаємо довше, ніж {kino_engine.SEED_DAYS} днів.</p>' if good else "")
-               + f'<p class="kn-cs">📦 {esc(x["name"])}</p>' + _why())
+    if tv:                                             # ТВ: без довгих пояснень і лічильників — лише суть
+        details = (f'<div class="kn-kv"><span><small>Стан</small>{"скачано" if pct >= 100 else f"{pct}%"}</span>'
+                   f'<span><small>Сідів</small>{x["seeds"]}</span>'
+                   f'<span><small>У нас</small>{esc(until)}</span></div>'
+                   f'<p class="kn-cs">📦 {esc(x["name"])}</p>')
+    else:
+      details = (f'<div class="kn-kv"><span><small>Стан</small>{"скачано, роздаємо" if pct >= 100 else f"качається {pct}%"}</span>'
+                 f'<span><small>Сідів</small>{x["seeds"]}</span><span><small>Качають</small>{x["leech"]}</span>'
+                 f'<span><small>Ми роздали</small>{kino.gb(x["uploaded"])}{esc(up)}</span>'
+                 f'<span><small>У нас</small>{esc(until)}</span></div>'
+                 + (f'<p>🔥 Добре роздається — тримаємо довше, ніж {kino_engine.SEED_DAYS} днів.</p>' if good else "")
+                 + f'<p class="kn-cs">📦 {esc(x["name"])}</p>' + _why())
     about = ((f'<p class="kn-lead">{esc(it["overview"])}</p>' if it["overview"] else "")
              + (f'<p class="kn-cs"><b>Режисер:</b> {esc(tl["director"])}</p>' if tl.get("director") else "")
              + (f'<p class="kn-cs"><b>У ролях:</b> {esc(tl["cast"])}</p>' if tl.get("cast") and not tm else "")

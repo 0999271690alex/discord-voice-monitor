@@ -338,7 +338,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void load(Integer which) {
-        Net.getJson(apiPath(which), this::start, err -> {
+        Net.getJson(apiPath(which), jj -> Net.lanize(jj, () -> start(jj)), err -> {
             if (closed) return;
             if ("login".equals(err)) { expired(); return; }
             if (reloading) { backoff(err); return; }             // оновлювали посилання, а мережа впала — пробуємо ще
@@ -376,7 +376,7 @@ public class PlayerActivity extends Activity {
             JSONArray sa = j.optJSONArray("subs");
             for (int i = 0; sa != null && i < sa.length(); i++) {
                 JSONObject s = sa.getJSONObject(i);
-                subs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.getString("url")))
+                subs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(Net.viaLan(j, s.getString("url"))))
                         .setMimeType(MimeTypes.TEXT_VTT)
                         .setLanguage(s.optString("lang", null))
                         .setLabel(s.optString("label", null))
@@ -384,7 +384,7 @@ public class PlayerActivity extends Activity {
             }
             src = j.getString("src");
             MediaItem item = new MediaItem.Builder()
-                    .setUri(src)
+                    .setUri(Net.viaLan(j, src))        // удома — напряму по локальній мережі (src лишається для VLC)
                     // роздача — сам файл (MKV/MP4), тип програвач визначить сам; кінозал — HLS
                     .setMimeType(j.optBoolean("raw") ? null : MimeTypes.APPLICATION_M3U8)
                     .setSubtitleConfigurations(subs)
