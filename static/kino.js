@@ -1165,6 +1165,7 @@
     var sg = ++startGen;                               // перемкнули серію, поки чекали відповідь, — стару відкидаємо
     wsGen++; if (ws) ws.close(); ws = null; st = null; first = true; who = {};
     info = null; load.gen++; v.removeAttribute('src'); v.load();   // і недороблену перемотку старої серії — теж
+    off = 0; loading = false; target = 0; skipTo = 0; pend = '';     // позиція старої серії не має потрапити в кімнату нової (hello шле pos())
     say('Готую…');
     fetch('/kino/api/seedweb/' + h + '/' + cur, {credentials: 'same-origin'}).then(function (r) {
       if (!r.ok) throw new Error(r.status); return r.json();
