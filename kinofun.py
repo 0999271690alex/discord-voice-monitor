@@ -22,7 +22,6 @@ from web import app, core, esc
 
 # Реакції: від милих до кончених. Порядок = порядок кнопок і клавіш 1–9.
 REACTS = ["😂", "😱", "🔥", "💀", "😭", "🤡", "💩", "🤮", "🖕", "🍑", "🍆", "🗿", "👀", "😴", "🤯", "❤️", "👏", "🥴"]
-HEAT_BUCKETS = 60
 
 core.db.c.executescript("""
 CREATE TABLE IF NOT EXISTS kino_react(item_id INTEGER, n INTEGER, uid INTEGER, pos REAL, emoji TEXT, ts INTEGER);
@@ -137,54 +136,6 @@ async def kino_react(request: Request):
 
 _solo_rate: dict[int, list[float]] = {}
 
-
-def fmt_t(sec: float) -> str:
-    sec = int(sec)
-    h, m = divmod(sec // 60, 60)
-    return f"{h}:{m:02d}:{sec % 60:02d}" if h else f"{m}:{sec % 60:02d}"
-
-
-def heatmap(iid: int, n: int, dur: float) -> str:
-    """Смужка під плеєром: де найбільше реагували (клік — перейти туди) і топ моменти."""
-    dur = dur or 0
-    rows = core.db.q("SELECT pos, emoji FROM kino_react WHERE item_id=? AND n=?", (iid, n)) if dur > 0 else []
-    size = dur / HEAT_BUCKETS if dur else 1
-    counts = [0] * HEAT_BUCKETS
-    emo: list[dict[str, int]] = [{} for _ in range(HEAT_BUCKETS)]
-    for r in rows:
-        i = min(HEAT_BUCKETS - 1, max(0, int((r["pos"] or 0) / size)))
-        counts[i] += 1
-        emo[i][r["emoji"]] = emo[i].get(r["emoji"], 0) + 1
-    peak = max(counts) or 1
-    cells = []
-    for i, c in enumerate(counts):
-        lvl = 0 if not c else max(1, round(8 * c / peak))
-        top = max(emo[i], key=emo[i].get) if emo[i] else ""
-        t = int(i * size)
-        tip = f"{fmt_t(t)}" + (" · " + " ".join(f"{e}×{k}" for e, k in sorted(emo[i].items(), key=lambda x: -x[1])[:4])
-                               if c else " · тиша")
-        cells.append(f'<button type="button" class="k-hb h{lvl}" data-t="{t}" data-c="{c}" title="{esc(tip)}" '
-                     f'aria-label="{esc(tip)}"><i></i>{f"<span>{top}</span>" if lvl >= 6 else ""}</button>')
-    best = sorted((i for i in range(HEAT_BUCKETS) if counts[i] >= 2), key=lambda i: -counts[i])[:3]
-    moments = "".join(
-        f'<button type="button" class="k-mom" data-t="{int(i * size)}">🔥 {fmt_t(i * size)} — '
-        f'{esc(" ".join(f"{e}×{k}" for e, k in sorted(emo[i].items(), key=lambda x: -x[1])[:3]))}</button>'
-        for i in sorted(best))
-    note = (f'<span class="muted small">{core.plural(len(rows), "реакція", "реакції", "реакцій")}</span>' if rows
-            else '<span class="muted small">Ще ніхто не реагував — тисни емодзі під час перегляду (або клавіші 1–9)</span>')
-    return (f'<section class="card k-heatcard"><h2>🌡️ Теплова карта {note}</h2>'
-            f'<div class="k-heat" id="kheat" data-dur="{int(dur)}" data-buckets="{HEAT_BUCKETS}">{"".join(cells)}</div>'
-            + (f'<div class="k-moms">{moments}</div>' if moments else "") + "</section>")
-
-
-def react_bar() -> str:
-    btns = "".join(f'<button type="button" data-e="{e}" title="{e}{f" · клавіша {i + 1}" if i < 9 else ""}">{e}</button>'
-                   for i, e in enumerate(REACTS))
-    return (f'<div class="k-reacts" id="kreacts" role="group" aria-label="Реакції">{btns}'
-            '<button type="button" class="k-fs" id="kfs" title="На весь екран — з реакціями">⛶</button></div>')
-
-
-# ─── Хто зараз дивиться (для бота: статус і повідомлення з кнопкою «Приєднатись») ─
 
 def live_update(iid: int, n: int, room, force: bool = False) -> None:
     uids = list(dict.fromkeys(room.peers.values()))
@@ -401,7 +352,7 @@ async def wish_page(request: Request):
         lis = "".join(f'<li>{esc(w["title"])} <a href="/kino/manage/{w["item_id"]}" class="muted small">→ у кінозалі</a></li>'
                       for w in taken)
         parts.append(f'<section class="card"><h2>Уже взяли</h2><ul class="k-taken">{lis}</ul></section>')
-    return K.kpage("Список бажаного", "".join(parts), user, dock="/kino/wish")
+    return K.kpage("Список бажаного", "".join(parts), user)
 
 
 # ─── Що подивитись (рекомендації) і «Подивитись пізніше» ────────────────────
@@ -507,7 +458,7 @@ async def later_page(request: Request):
                      "на сторінці фільму чи в «💡 Що подивитись».", '<a class="k-btn" href="/kino/recs">💡 Що подивитись</a>')
             + (f'<section class="card"><ul class="k-recs">{"".join(items)}</ul></section>' if items else
                W.empty("Поки порожньо. Відкрий фільм і натисни «🕓 Подивитись пізніше».", "🕓")))
-    return K.kpage("Мій список", body, user, dock="/kino/later")
+    return K.kpage("Мій список", body, user)
 
 
 def rec_card(tok: str, uid: int, kind: str, tid: int, title: str, year, poster, rating, because: list, rel: dict | None,
@@ -580,7 +531,7 @@ async def recs_page(request: Request):
                      + '</section>')
     elif RECS_BUSY["on"]:
         parts.append('<section class="card"><p>⏳ Шукаю поради для клубу на Толоці — хвилинка, онови сторінку.</p></section>')
-    return K.kpage("Що подивитись", "".join(parts), user, dock="/kino/recs")
+    return K.kpage("Що подивитись", "".join(parts), user)
 
 
 async def recs_refresh_job() -> None:

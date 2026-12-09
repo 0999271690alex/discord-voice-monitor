@@ -1218,8 +1218,8 @@ def check_seed_ui(R: Run) -> list[str]:
         R.back()
     R.c.ev("document.querySelector('.kn-tab[data-tab=details]').click()")
     R.settle()
-    if not R.c.ev("!!document.querySelector('#knpane-details .kn-scrl')"):
-        P.append("у «Деталі роздачі» нема блоку з прокруткою («Чому тимчасово?»)")
+    if not R.c.ev("!!document.querySelector('#knpane-details .kn-kv')"):
+        P.append("у «Деталі роздачі» на ТВ нема спрощеного блоку станів (.kn-kv)")
     if R.c.ev("!!document.querySelector('.kn-menu a[href*=\"vlc\"], .kn-menu a[download]')"):
         P.append("у ⋯ роздачі є VLC")
     return P
@@ -1618,8 +1618,8 @@ def main() -> int:
         tv_html, de_html = fetch("/kino/history", TV_UA), fetch("/kino/history", DESK_UA)
         if 'class="tv app"' not in tv_html or "kn-rail" not in tv_html or "kn-hrow" not in tv_html:
             srv_p.append("ТВ-запит (власник із вибором «старий») не отримав новий вигляд із класом tv")
-        if "kn-rail" in de_html or "kn-hrow" in de_html:
-            srv_p.append("комп'ютерний запит власника зі «старим» виглядом отримав новий вигляд / ТВ-розмітку")
+        if "kn-rail" not in de_html or 'class="tv app"' in de_html:
+            srv_p.append("комп'ютерний запит власника: має бути новий каркас з меню, але без ТВ-розмітки")
         phone = fetch("/kino/history", "Mozilla/5.0 (Linux; Android 12) Chrome/120 KinoTV/1 v15")
         if "kn-hrow" in phone or 'class="tv app"' in phone:
             srv_p.append("телефон у програмі (без «TV» в UA) отримав ТВ-розмітку")

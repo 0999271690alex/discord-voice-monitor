@@ -601,43 +601,6 @@ def seed_variants(x: dict, lst: list[dict]) -> str:
             f'<ul class="k-varlist">{"".join(rows)}</ul></section>')
 
 
-_tl_tint: dict[str, str] = {}
-
-
-async def toloka_hero(x: dict, it: dict, name: str, sub: str) -> str:
-    """Смуга фільму для релізу, якого нема на TMDB: постер, жанр, країна, тривалість, режисер, актори, сюжет — з Толоки."""
-    tl = (x.get("meta") or {}).get("toloka") or {}
-    if not (it["poster"] or it["overview"] or tl.get("genre")):
-        return ""
-    color = "#24221f"
-    if tl.get("poster") and x.get("tid"):
-        color = _tl_tint.get(x["tid"]) or color
-        if x["tid"] not in _tl_tint:
-            try:
-                with open(os.path.join(kino_engine.SEED_POSTERS, f'{x["tid"]}.img'), "rb") as f:
-                    color = await asyncio.to_thread(kinotmdb._dominant, f.read())
-            except Exception:  # noqa: BLE001 — без кольору теж гарно
-                pass
-            _tl_tint[x["tid"]] = color
-    poster = (f'<img class="k-hero-poster" src="{esc(it["poster"])}" alt="" decoding="async">' if it["poster"] else "")
-    bits = [esc(v) for v in (tl.get("genre", "").lower(), tl.get("country", ""), tl.get("runtime", "")) if v]
-    links = []
-    if tl.get("imdb"):
-        links.append(f'<a href="https://www.imdb.com/title/{esc(tl["imdb"])}/" target="_blank" rel="noopener noreferrer">IMDb ↗</a>')
-    if x.get("tid"):
-        links.append(f'<a href="https://toloka.to/t{esc(x["tid"])}" target="_blank" rel="noopener">Толока ↗</a>')
-    people = ""
-    if tl.get("director"):
-        people += f'<p class="k-hero-by"><b>Режисер:</b> {esc(tl["director"])}</p>'
-    if tl.get("cast"):
-        people += f'<p class="k-hero-by"><b>У ролях:</b> {esc(tl["cast"])}</p>'
-    ov = f'<h2>Опис</h2><p class="k-hero-ov">{esc(it["overview"])}</p>' if it["overview"] else ""
-    return (f'<section class="k-hero" id="khero" data-tint="{esc(color)}"><div class="k-hero-in">{poster}'
-            f'<div class="k-hero-info"><h1>{esc(name)}</h1><p class="k-facts">{" · ".join(bits)}</p>'
-            f'<p class="k-ext small">{" · ".join(links)}</p><p class="k-hero-sub">{esc(sub)}</p>{ov}{people}'
-            '<p class="k-hero-by">Додав(-ла) 🌱 роздавач — сам, з Толоки · опис зі сторінки роздачі</p></div></div></section>')
-
-
 @app.get("/kino/seed/poster/{tid}")
 async def kino_seed_poster(request: Request, tid: str):
     """Постер зі сторінки Толоки, збережений у нас (для роздач, яких немає на TMDB)."""
@@ -686,9 +649,8 @@ async def kino_seed_page(request: Request, h: str):
     # Сторінка — як у фільму з кінозалу; відмінність — підпис «роздача, у нас до …»
     sub = f"{sub} · 🌱 роздача, у нас {until}"
     color = await kinotmdb.tint(it["poster"] or (tm or {}).get("backdrop"))
-    hero = kinotmdb.hero(tm, it, name, esc(sub), color, f"🌱 роздавач (з Толоки) · тимчасово, {until}")
-    if not hero:                       # TMDB не знає — така ж смуга, але з того, що написано на Толоці
-        hero = await toloka_hero(x, it, name, sub)
+    tl = (x.get("meta") or {}).get("toloka") or {}
+    has_text = bool(tm or it["poster"] or it["overview"] or tl.get("genre"))     # є що показати в описі (TMDB або Толока)
     voices = list(dict.fromkeys(v.strip() for v in (x.get("meta") or {}).get("voices") or [] if (v or "").strip(" ?")))  # «???» — Толока не вказала
     tok = csrf_token(request)
     warn4k = ('<p class="k-note">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати або не піти зовсім. '
@@ -735,54 +697,11 @@ async def kino_seed_page(request: Request, h: str):
                   '«▶ Дивитись у VLC» або «🎬 Забрати в кінозал — назавжди» (там усе перевірено й готово заздалегідь).</p></section>')
     else:
         player = ""
-    temp = ('<p class="k-note k-temp">⏳ <b>Це роздача — у нас тимчасово</b>, '
-            + ("поки її добре качають з Толоки" if good else f"приблизно до <b>{gone}</b>")
-            + '. Потім роздавач її прибере, а якщо забракне місця — то й раніше. '
-            + ('Цей фільм уже є в кінозалі — там він назавжди.</p>' if x.get("iid")
-               else 'Хочеш, щоб лишився, — «🎬 Забрати в кінозал».</p>'))
-
-    # ── бокова колонка — як у кінозалі: картки дій, далі деталі ──
-    if x.get("iid"):
-        keepc = (f'<a class="card k-nextcard" href="/kino/{x["iid"]}"><span class="k-nc-t">✅ Уже в кінозалі</span>'
-                 '<span class="k-nc-s">Там назавжди, з «продовжити» й історією. Видалиш одне — друге не зачепить.</span></a>')
-    else:
-        keepc = (f'<form method="post" action="/kino/seed/{esc(h)}" class="card k-autof"><input type="hidden" name="csrf" value="{tok}">'
-                 '<button class="k-btn k-big" type="submit">🎬 Забрати в кінозал — назавжди</button>'
-                 '<span class="muted small">Уже скачане: кінозал лише підготує (кілька хвилин), і воно лишиться.</span></form>')
-    vlcc = ""
-    if pct >= 100:
-        vurl = seed_vlc_url(user["id"], h)
-        vlcc = (f'<div class="card"><a class="k-btn k-vlcbig" href="{esc(vurl)}" download="rozdacha.m3u">▶ Дивитись у VLC</a>'
-                f'<p class="muted small">Оригінал як є — VLC грає все (4K, DTS). На телефоні: <a href="vlc://{esc(vurl)}">відкрити у VLC</a>. '
-                'Без спільної паузи. <a href="/kino/quality#seedwatch">Що де працює →</a></p></div>')
-    drop = ""
-    if not kino_limited(user["id"]):
-        drop = ('<div class="card">' + f'<form method="post" action="/kino/seed/{esc(h)}/drop" class="k-del k-seeddrop" data-confirm="'
-                + ("Прибрати з роздачі? У кінозалі фільм лишиться." if x.get("iid") else "Прибрати з роздачі? Файли зітруться.")
-                + f'"><input type="hidden" name="csrf" value="{tok}">'
-                f'<button type="submit" class="k-x">🗑️ Прибрати з роздачі{" (кінозал лишиться)" if x.get("iid") else ""}</button></form></div>')
-    side = f"""<aside class="k-side">{seed_variants(x, lst)}
-{keepc}
-{vlcc}
-<section class="card k-seedcard"><h2>🌱 Роздача</h2>
-{"" if hero else poster_html(it, "side") + f'<h1 class="k-h1">{esc(name)}</h1>'}
-<p><b>{"✅ Скачано — роздаємо" if pct >= 100 else f"⬇ Качається: {pct}%"}</b> · у нас <b>{until}</b></p>
-<p class="muted small">На Толоці: сідів {x["seeds"]}, лічерів {x["leech"]}. Ми вже роздали {kino.gb(x["uploaded"])}{up}.</p>
-{f'<p class="small">🔥 Добре роздається — тримаємо довше, ніж {kino_engine.SEED_DAYS} днів.</p>' if good else ""}
-{f'<p class="small">🎙 Озвучки: {esc(", ".join(voices[:6]))}</p>' if voices else ""}
-<p class="small k-rel">📦 {esc(x["name"])}</p>
-{warn4k}
-{f'<p class="small"><a href="https://toloka.to/t{x["tid"]}" target="_blank" rel="noopener">Сторінка роздачі на Толоці ↗</a></p>' if x["tid"] else ""}
-</section>
-{seed_who(h, vids)}
-<section class="card">{seed_why()}</section>
-{drop}
-</aside>"""
     ours = {r["tmdb_id"]: r["id"] for r in core.db.q(
         "SELECT tmdb_id, id FROM kino_items WHERE state='ready' AND tmdb_id IS NOT NULL")}
     yt = (tm or {}).get("trailer") or ((x.get("meta") or {}).get("toloka") or {}).get("trailer")
     extra = kinotmdb.trailer({"trailer": yt} if yt else None) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
-    if not extra and hero:
+    if not extra and has_text:
         extra = ('<section class="card"><p class="muted">Трейлера й акторів з фото тут нема: цього релізу немає на TMDB, '
                  'тож опис узято зі сторінки роздачі на Толоці.</p></section>')
     if not extra:
@@ -1043,11 +962,11 @@ DOCK = [("/kino", "🎬", "Каталог"), ("/kino/recs", "💡", "Порад�
 
 
 def kpage(title: str, body: str, user: dict | None, status: int = 200, player: bool = False,
-          refresh: int = 0, dock: str = "") -> HTMLResponse:
-    """Звичайна сторінка сайту + стилі й скрипти кінозалу. dock — шлях активного пункту нижнього меню (телефон)."""
+          refresh: int = 0) -> HTMLResponse:
+    """Сторінка кінозалу в новому каркасі (меню; без входу — лише вміст) + стилі й скрипти кінозалу."""
     uid = VIEWER.get() if user else 0
     new = kinonew.is_new(uid)
-    plain = not user and kinonew.on_tv()             # ТВ без входу (сторінки входу): без меню, лише вміст і клавіатура
+    plain = not user                                 # без входу (сторінки входу): без меню, лише вміст (на ТВ — і клавіатура)
     if plain:
         body = kinonew.shell_plain(body)
     elif new:                                        # меню зліва (рейка) замість нижнього
@@ -1096,9 +1015,9 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     if kinonew.on_tv() and (not it or it["state"] == "removed" or it["state"] != "ready"):
         return kinonew.film_state_tv(it, user)
     if not it or it["state"] == "removed":
-        return W.page("Не знайдено", '<div class="card center-card"><span class="big" aria-hidden="true">🕳️</span>'
-                      '<h1>Такого фільму вже немає</h1><p><a class="btn" href="/kino">До кінозалу</a></p></div>',
-                      user, status=404)
+        return kpage("Не знайдено", '<div class="card center-card"><span class="big" aria-hidden="true">🕳️</span>'
+                     '<h1>Такого фільму вже немає</h1><p><a class="btn" href="/kino">До кінозалу</a></p></div>',
+                     user, status=404)
     name = it["title"] + (f" ({it['year']})" if it["year"] else "")
     if it["state"] != "ready":
         pct = int(100 * (it["pct"] or 0))
@@ -1225,7 +1144,6 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     if f.get("duration"):
         sub.append(fmt_time(f["duration"]))
     color = await kinotmdb.tint(it["poster"] or (tm or {}).get("backdrop"))
-    hero = kinotmdb.hero(tm, it, name, " · ".join(sub), color, W.dirs.name(it["added_by"]))
     rtm = None
     if tm:
         if it["kind"] == "series":
@@ -1234,7 +1152,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         else:
             rtm = tm.get("rating") or None
     rate = kinofun.rate_section(it, n, uid, rtm)
-    rate0, card0 = rate, ""
+    card0 = ""
     # наступна серія — першою праворуч від плеєра: на телевізорі з відео ▶ на пульті одразу сюди
     if nx:
         ne = next((e for e in every if e["iid"] == nx[0] and e["n"] == nx[1]), None)
@@ -1247,47 +1165,14 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         ndur = fmt_time(ne["f"]["duration"]) if ne and ne["f"].get("duration") else ""
         player = player.replace(' id="knext" ', f' id="knext" data-label="{esc(nlabel)}" data-name="{esc(nname or "")}"'
                                 f' data-dur="{esc(ndur)}" ', 1)
-        rate = card0 + rate
         # на телефоні бокова колонка опиняється в самому низу — копія одразу під плеєром
         player += '<div class="k-nextm">' + card.replace("@ID@", "") + '</div>'
-    rate += kinofun.later_button(uid, it, csrf_token(request))
-    if it["kind"] == "series":                      # автоскачування нових серій
-        grp_items = kino_engine.group_items(core.db, it)
-        on = any(x["auto_new"] for x in grp_items)
-        rate += (f'<form method="post" action="/kino/{iid}/auto" class="card k-autof">'
-                 f'<input type="hidden" name="csrf" value="{esc(csrf_token(request))}">'
-                 f'<input type="hidden" name="on" value="{0 if on else 1}">'
-                 f'<button type="submit" class="k-btn">{"☑️" if on else "⬜"} Нові серії — качати самі</button>'
-                 f'<span class="muted small">{"Бот раз на 2 години дивиться роздачу на Толоці й докачує нові серії." if on else "Увімкни — і нові серії з Толоки зʼявлятимуться самі."}</span></form>')
-    if hero:          # назва, факти й опис — у широкій смузі зверху; збоку оцінка, глядачі й видалення
-        side = f"""<aside class="k-side">
-{rate}
-<section class="card"><h2>{"Хто дивився цю серію" if it["kind"] == "series" else "Хто дивився"}</h2>{who}</section>
-<div class="card">{del_form(it, csrf_token(request), "/kino", "k-x", "🗑️ Видалити з кінозалу")}</div>
-</aside>"""
-    else:
-        side = f"""<aside class="k-side">
-<div class="card">{poster_html(it, "side")}
-<h1 class="k-h1">{esc(name)}</h1>
-{kinotmdb.facts(tm)}
-<p class="muted small">{" · ".join(sub)}</p>
-{kinotmdb.next_air(tm)}
-{f'<p class="small">{esc(it["overview"])}</p>' if it["overview"] else ""}
-<p class="muted small">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>
-{del_form(it, csrf_token(request), "/kino", "k-x", "🗑️ Видалити з кінозалу")}</div>
-{rate}
-<section class="card"><h2>{"Хто дивився цю серію" if it["kind"] == "series" else "Хто дивився"}</h2>{who}</section>
-</aside>"""
     note = "" if via_tailnet(request) else tailnet_note()
-    heat = ""                                        # теплову карту й панель емодзі прибрано (за бажанням власника)
     extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
     qual = await item_quality(it, f, n)
     hold = (it["hash"] and core.db.meta(f"seedhold:{it['hash']}") == "1")
-    if hold:
-        rate += (f'<a class="card k-nextcard" href="/kino/seed/{esc(it["hash"])}"><span class="k-nc-t">🌱 Ще й на роздачі</span>'
-                 '<span class="k-nc-s">Сторінка роздачі лишається окремо — видалення звідси роздачу не чіпає</span></a>')
     body = kinonew.film_page(request, it, name=name, tm=tm, f=f, n=n, sub=sub, player=player, ep_html=ep_html,
-                             eps=eps, qual=qual, heat=heat, who=who, rate=rate0, next_card=card0, resume=resume,
+                             eps=eps, qual=qual, who=who, rate=rate, next_card=card0, resume=resume,
                              color=color, extra=extra, hold=bool(hold), note=note, next_href=next_href, every=every)
     return kpage(name, body, user, player=True)
 
@@ -1309,7 +1194,7 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) ->
             num = f"Серія {e['key'][1]}" if e["key"][1] else ep_label(e["f"], e["n"])
             te = tm_eps.get((s, e["key"][1])) or {}
             img = (f'<img src="{esc(te["still"])}" alt="" loading="lazy" decoding="async">' if te.get("still")
-                   else '<span class="k-nostill" aria-hidden="true"></span>') if tm_eps else ""
+                   else '<span class="k-nostill" aria-hidden="true"></span>')
             title = f'<span>{esc(te["name"])}</span>' if te.get("name") else ""
             links.append(f'<a class="k-ep2" href="/kino/{e["iid"]}?n={e["n"]}" data-iid="{e["iid"]}" data-n="{e["n"]}" data-sea="{s}"{cur}>'
                          f'{img}<b>{esc(num)}{mark}</b>{title}</a>')
@@ -2469,7 +2354,7 @@ async def kino_manage(request: Request, q: str = ""):
                     f'aria-label="Видалити {esc(it["title"])}">🗑️</button></form></div></li>')
     parts.append(f'<section class="card"><h2>Усе в кінозалі</h2>{disk}'
                  f'<ul class="k-items" id="kitems">{"".join(rows) or "<li class=muted>Поки порожньо.</li>"}</ul></section>')
-    return kpage("Керування кінозалом", "".join(parts), user, dock="/kino/manage")   # стан оновлює kino.js кожні 5 с
+    return kpage("Керування кінозалом", "".join(parts), user)   # стан оновлює kino.js кожні 5 с
 
 
 ACTIVE_UA = ("meta", "downloading", "processing")

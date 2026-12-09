@@ -6,8 +6,6 @@
   --k-t2: var(--text-2, #c4beb2); --k-t3: var(--text-3, #9d978b); --k-disp: var(--display, inherit);
 }
 
-.k-search { background: var(--k-s1); border: 1px solid var(--k-line2); color: inherit; border-radius: 10px;
-  padding: 10px 14px; font: inherit; width: 280px; max-width: 100%; }
 .k-note { background: rgba(232, 184, 74, .12); border: 1px solid rgba(232, 184, 74, .4); border-radius: 12px;
   padding: 12px 16px; margin-bottom: 16px; }
 section + section, .card + section, section + .card { margin-top: 18px; }
@@ -23,7 +21,7 @@ section + section, .card + section, section + .card { margin-top: 18px; }
 .k-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .k-poster img + .k-ttl { display: none; }
 .k-ttl { position: relative; font: 800 16px/1.15 var(--k-disp); text-shadow: 0 2px 12px rgba(0, 0, 0, .6); overflow-wrap: anywhere; }
-.k-seen { position: absolute; top: 8px; right: 8px; background: rgba(0, 0, 0, .65); border-radius: 999px; padding: 2px 9px; font-size: 12px; }
+
 .k-name { font-weight: 700; line-height: 1.25; }
 .k-tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .k-q { font: 700 11px/1.6 var(--font, inherit); padding: 0 7px; border-radius: 6px; background: var(--k-s3); color: var(--k-t2);
@@ -46,16 +44,10 @@ section + section, .card + section, section + .card { margin-top: 18px; }
 .k-poster.mini { padding: 6px; border-radius: 8px; }
 .k-poster.mini .k-ttl { font-size: 9px; }
 .k-thin { height: 4px; }
-.k-thin i, .k-dl .bar i { background: var(--k-accent); }
-.k-dls { display: grid; gap: 16px; }
-.k-dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: center; }
-.k-dl .bar { grid-column: 1 / -1; }
-.k-dl .k-check i { background: var(--gold, #e8b84a); }
-.k-pct { font: 700 15px var(--k-disp); }
+.k-thin i { background: var(--k-accent); }
 
 /* Сторінка фільму */
-.k-watch { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start; }
-.k-main { display: grid; gap: 10px; min-width: 0; }
+
 .k-player { position: relative; background: #000; border-radius: 14px; overflow: hidden; border: 1px solid var(--k-line); }
 .k-player video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
 .k-over { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .7); text-align: center; padding: 20px; }
@@ -76,11 +68,7 @@ section + section, .card + section, section + .card { margin-top: 18px; }
 .k-btn:hover { text-decoration: none; border-color: var(--k-accent); }
 .k-hevc { background: rgba(255, 138, 122, .1); border: 1px solid rgba(255, 138, 122, .4); border-radius: 12px; padding: 12px 16px; line-height: 1.7; }
 .k-url { width: 100%; background: var(--k-s1); color: inherit; border: 1px solid var(--k-line2); border-radius: 8px; padding: 6px 8px; font: 12px monospace; }
-.k-side { display: grid; gap: 14px; }
-.k-side .card + section, .k-side section + section { margin-top: 0; }
-.k-poster.side { aspect-ratio: 16 / 10; margin-bottom: 12px; }
-.k-poster.side img { object-position: center 20%; }
-.k-h1 { font-size: 20px; margin: 0 0 4px; }
+
 .k-who { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .k-who li { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 .k-eps { display: flex; flex-wrap: wrap; gap: 6px; max-height: 340px; overflow: auto; }
@@ -98,29 +86,29 @@ section + section, .card + section, section + .card { margin-top: 18px; }
 .k-code { font: 800 40px var(--k-disp); letter-spacing: .05em; margin: 10px 0; }
 
 @media (max-width: 900px) {
-  .k-watch { grid-template-columns: 1fr; }
+  
   .k-player { border-radius: 0; margin: 0 -14px; border-left: 0; border-right: 0; }
 }
 @media (max-width: 720px) {
   .k-grid { grid-template-columns: repeat(2, 1fr); gap: 14px 10px; }
-  .k-search { width: 100%; }
+  
   .k-code { font-size: 32px; }
 }
 .k-film[hidden], .k-cell[hidden] { display: none; }
-@media (max-width: 900px) { .k-poster.side { display: none; } }
 
 /* Керування */
-.k-headr { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.k-headr .btn { min-height: 42px; font-size: 15px; padding: 0 16px; }
+
 .k-form { display: flex; gap: 8px; flex-wrap: wrap; }
 .k-in { flex: 1; min-width: 220px; background: var(--k-s1); border: 1px solid var(--k-line2); color: inherit;
   border-radius: 10px; padding: 11px 14px; font: inherit; }
-.k-form button, .k-rel button, .k-pickbtn { border-radius: 10px; padding: 0 18px; min-height: 44px; font: 700 15px var(--font, inherit); }
+.k-form button,
+.k-rel button { border-radius: 10px; padding: 0 18px; min-height: 44px; font: 700 15px var(--font, inherit); }
 .k-err { color: var(--bad, #ff8a7a); }
 .k-rels, .k-items { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 8px; }
 .k-rel, .k-item { display: flex; gap: 12px; align-items: center; justify-content: space-between; background: var(--k-s2);
   border: 1px solid var(--k-line); border-radius: 12px; padding: 10px 12px; }
 .k-rel > div, .k-item > div:first-child { display: grid; gap: 4px; min-width: 0; }
+.k-rel > .k-acts, .k-item > .k-acts { display: flex; flex-wrap: wrap; }
 .k-rel b, .k-item b { overflow-wrap: anywhere; }
 .k-acts { display: flex; gap: 8px; align-items: center; flex: none; }
 .k-del { display: inline; margin: 0; }
@@ -138,22 +126,26 @@ section.card + .k-del { display: block; margin-top: 14px; }
 /* кнопка видалення на картці каталогу */
 .k-cell { position: relative; }
 .k-cell .k-del { position: absolute; top: 6px; left: 6px; }
-.k-xmini { width: 36px; height: 36px; padding: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .6);
-  border: 1px solid rgba(255, 255, 255, .18); opacity: 0; transition: opacity .15s; }
-.k-cell:hover .k-xmini, .k-xmini:focus-visible { opacity: 1; }
-@media (hover: none) { .k-xmini { opacity: .85; } }
-.k-side .k-del { display: block; margin-top: 12px; }
 
 /* ── програма для телевізора (window.KinoTV): керування пультом ── */
 .tv body { padding: 0 24px; }
-.app:not(.tv) header, .tv header:not(.kn-h), .app .top, .app .nav, .app footer, .app .skip, .app .k-appl, .tv .k-del, .tv .k-ctl, .tv .k-hevc, .tv .skip { display: none !important; }
+.app:not(.tv) header,
+.tv header:not(.kn-h),
+.app .top,
+.app .nav,
+.app footer,
+.app .skip,
+.tv .k-del,
+.tv .k-ctl,
+.tv .k-hevc,
+.tv .skip { display: none !important; }
 .tv body:not(.kn-body) a:focus, .tv body:not(.kn-body) button:focus, .tv body:not(.kn-body) input:focus, .tv body:not(.kn-body) select:focus, .tv body:not(.kn-body) summary:focus {
   outline: 4px solid var(--k-accent, #e6ff6a) !important; outline-offset: 3px; }
 .tv .k-film:focus .k-poster { transform: scale(1.05); transition: transform .12s; }
 .tv .k-player { display: grid; place-items: center; min-height: 260px; }
 .k-tvplay { font: 700 26px/1 inherit; padding: 22px 46px; border-radius: 16px; border: 0; cursor: pointer;
   background: var(--k-accent, #e6ff6a); color: #111; }
-.k-headr .k-appl { margin-left: 6px; }
+
 .k-steps { padding-left: 22px; display: grid; gap: 10px; }
 .k-steps .k-url { width: 100%; max-width: 520px; margin-top: 6px; }
 /* адреса APK текстом: переноситься, видно повністю; один дотик виділяє всю */
@@ -165,8 +157,6 @@ code.k-url { display: block; box-sizing: border-box; font-size: 14px; line-heigh
 .app main { padding-top: 14px; }
 /* серії під плеєром */
 .k-epcard { margin-top: 16px; }
-.k-epcard .k-eps { max-height: none; overflow: visible; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
-.k-epcard .k-eps a { text-align: center; padding: 10px 8px; }
 /* історія переглядів */
 .k-hist { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
 .k-hist li { display: grid; gap: 4px; padding-bottom: 12px; border-bottom: 1px solid var(--k-line); }
@@ -209,41 +199,20 @@ button:disabled { opacity: .6; cursor: progress; }
   12% { transform: translate(0, -20px) scale(1.25) rotate(var(--rot)); opacity: 1; }
   80% { opacity: 1; }
   100% { transform: translate(var(--dx), -260px) scale(1) rotate(var(--rot)); opacity: 0; } }
-.k-reacts { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; background: var(--k-s1, #1b1a18);
-  border-top: 1px solid var(--k-line, #2a2926); }
-.k-reacts button { background: transparent; border: 1px solid transparent; border-radius: 10px; font-size: 22px; line-height: 1;
-  padding: 6px 7px; min-height: 40px; cursor: pointer; color: inherit; transition: transform .1s; }
-.k-reacts button:hover { background: rgba(255,255,255,.08); transform: scale(1.15); filter: none; }
-.k-reacts button:active { transform: scale(.9); }
-.k-reacts .k-fs { margin-left: auto; font-size: 18px; border-color: var(--k-line2, #3a3935); }
+
 .k-player:fullscreen { display: block; background: #000; border: 0; border-radius: 0; }
 .k-player:fullscreen video { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; max-height: none; }
 .k-player:fullscreen .k-fly { font-size: 64px; }
 /* на весь екран: емодзі — напівпрозора «пігулка» по центру над шкалою перемотки; ховається разом з керуванням */
-.k-player:fullscreen .k-reacts { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 5;
-  flex-wrap: nowrap; gap: 2px; padding: 6px 10px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 999px;
-  background: rgba(10, 10, 10, .62); backdrop-filter: blur(10px); max-width: calc(100% - 32px); overflow-x: auto;
-  scrollbar-width: none; transition: opacity .25s, transform .25s; }
-.k-player:fullscreen .k-reacts button { font-size: 26px; min-height: 44px; padding: 6px 8px; }
-.k-player:fullscreen .k-reacts .k-fs { margin-left: 8px; border-color: rgba(255, 255, 255, .25); }
-.k-player:fullscreen.k-idle .k-reacts { opacity: 0; transform: translate(-50%, 12px); pointer-events: none; }
+
 .k-player:fullscreen.k-idle { cursor: none; }
 .k-player:fullscreen .k-skipintro { bottom: 150px; right: 32px; }
-.k-heatcard h2 { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
-.k-heat { display: flex; align-items: flex-end; gap: 2px; height: 64px; padding-top: 18px; }
-.k-hb { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; position: relative;
-  display: flex; align-items: flex-end; border-radius: 3px; }
-.k-hb i { display: block; width: 100%; border-radius: 3px 3px 1px 1px; background: rgba(255,255,255,.08); height: 4%; }
-.k-hb:hover i { outline: 1px solid var(--k-accent, #c6ef5f); }
-.k-hb span { position: absolute; top: -18px; left: 50%; transform: translateX(-50%); font-size: 15px; pointer-events: none; }
-.k-hb.h1 i { height: 14%; background: #5a4a2a; } .k-hb.h2 i { height: 24%; background: #7a5a26; }
-.k-hb.h3 i { height: 36%; background: #9a6a22; } .k-hb.h4 i { height: 48%; background: #c27a1d; }
-.k-hb.h5 i { height: 60%; background: #e08a1a; } .k-hb.h6 i { height: 72%; background: #f0701e; }
-.k-hb.h7 i { height: 86%; background: #f25a2a; } .k-hb.h8 i { height: 100%; background: #ff3d3d; }
-.k-moms { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-.k-mom { background: var(--k-s2, #222); border: 1px solid var(--k-line2, #3a3935); color: inherit; border-radius: 999px;
-  padding: 6px 12px; font-size: 14px; cursor: pointer; }
-.k-mom:hover { border-color: var(--k-accent, #c6ef5f); filter: none; }
+
+ 
+ 
+ 
+ 
+
 .k-wishb { background: var(--k-s3, #2a2926); color: inherit; border: 1px solid var(--k-line2, #3a3935); }
 .k-vote { background: var(--k-s3, #2a2926); color: inherit; border: 1px solid var(--k-line2, #3a3935); border-radius: 10px;
   min-height: 44px; padding: 0 14px; font-weight: 700; }
@@ -267,35 +236,7 @@ button:disabled { opacity: .6; cursor: progress; }
 .k-skipintro[hidden] { display: none; }
 
 /* TMDB: смуга зверху, факти, серії, актори, схоже, трейлер */
-html:has(.k-hero) { overflow-x: clip; }
-.k-hero { --tint: #24221f; position: relative; width: 100vw; margin: -36px 0 24px calc(50% - 50vw); overflow: hidden;
-  background: var(--tint); color: #fff; }
-.k-hero-bg { position: absolute; top: 0; right: 0; height: 100%; width: min(100%, 1400px); object-fit: cover;
-  object-position: center 20%; display: block; }
-.k-hero::before { content: ""; position: absolute; inset: 0; z-index: 1;
-  background: linear-gradient(to right, var(--tint) 0%, var(--tint) calc(50vw - 420px),
-    color-mix(in srgb, var(--tint) 86%, transparent) 55%, color-mix(in srgb, var(--tint) 72%, transparent) 100%); }
-.k-hero-in { position: relative; z-index: 2; max-width: 1240px; margin: 0 auto; padding: 32px 20px;
-  display: flex; gap: 36px; align-items: center; }
-.k-hero-poster { width: 240px; flex: none; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 10px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
-.k-hero-info { min-width: 0; max-width: 820px; }
-.k-hero h1 { margin: 0 0 6px; font-size: clamp(24px, 3.2vw, 36px); line-height: 1.15; color: #fff; }
-.k-hero h2 { margin: 14px 0 4px; font-size: 17px; color: #fff; }
-.k-hero .k-facts, .k-hero-sub, .k-hero-by { color: rgba(255, 255, 255, .85); }
-.k-hero-sub, .k-hero-by { font-size: .88rem; margin: 4px 0; }
-.k-hero-by { opacity: .75; margin-top: 12px; }
-.k-hero-ov { margin: 0; line-height: 1.55; color: rgba(255, 255, 255, .92); }
-.k-hero .k-ext a { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
-.k-hero .k-tagline { color: rgba(255, 255, 255, .75); }
-.k-hero .k-next { background: rgba(255, 255, 255, .12); color: #fff; }
-.k-hero .k-cert { border-color: rgba(255, 255, 255, .6); }
-@media (max-width: 700px) {
-  .k-hero { margin-top: -24px; }
-  .k-hero-in { flex-direction: column; align-items: flex-start; gap: 16px; padding: 20px 16px; }
-  .k-hero-poster { width: 120px; }
-  .k-hero::before { background: color-mix(in srgb, var(--tint) 88%, transparent); }
-}
+
 .k-facts { margin: 4px 0; font-size: .92rem; }
 .k-rate { font-weight: 700; color: #f5c518; }
 .k-cert { display: inline-block; padding: 0 6px; border: 1px solid currentColor; border-radius: 4px; font-size: .8rem; font-weight: 600; }
@@ -369,15 +310,14 @@ html:has(.k-hero) { overflow-x: clip; }
 .k-season > summary:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 2px; border-radius: 6px; }
 .k-season .k-eps2 { max-height: none; overflow: visible; }
 .k-sdel { display: flex; justify-content: flex-end; margin: 10px 0 12px; }
-.k-nextep { text-decoration: none; font-size: 1.05rem; }
+
 .k-nextcard { display: flex; flex-direction: column; gap: 4px; text-decoration: none; color: inherit; margin-bottom: 16px;
   border: 1px solid var(--k-accent); }
 .k-nextcard:hover, .k-nextcard:focus-visible { background: var(--k-soft); outline: 3px solid var(--k-accent); outline-offset: 2px; }
 .k-nc-t { font-weight: 700; font-size: 1.1rem; color: var(--k-accent); }
 .k-nc-s { opacity: .85; font-size: .9rem; }
 /* оновлення програми */
-.k-headr .k-updl { display: none; }
-.app .k-headr .k-updl { display: inline-flex; margin-left: 6px; }
+
 .k-upd.ok h2 { color: #8fd18f; }
 .k-upd.old h2 { color: #ffb454; }
 .k-ver h3 { margin: 14px 0 4px; font-size: 1rem; }
@@ -395,8 +335,7 @@ html:has(.k-hero) { overflow-x: clip; }
 /* озвучки (студії) з опису роздачі */
 .k-voices { display: block; font-size: .85rem; color: var(--k-accent); margin: 2px 0; }
 .k-auto { display: inline-flex; gap: 8px; align-items: center; }
-.k-autof { display: grid; gap: 6px; }
-.k-autof .k-btn { justify-content: flex-start; }
+
 /* «Що подивитись» і «Мій список» */
 .k-recs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px; }
 .k-rec { display: grid; grid-template-columns: 84px 1fr; gap: 12px; align-items: start; background: var(--k-s2); border: 1px solid var(--k-line2); border-radius: 12px; padding: 10px; }
@@ -412,28 +351,21 @@ html:has(.k-hero) { overflow-x: clip; }
 h2 .muted.small { font-weight: 400; margin-left: 8px; }
 
 /* нижнє меню на телефоні (на ширших екранах і в телевізорі його нема) */
-.k-dock { display: none; }
+
 @media (max-width: 700px) {
-  .k-dock { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; justify-content: space-around;
-    padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); background: rgba(21, 20, 18, .94);
-    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-top: 1px solid rgba(127, 127, 127, .25);
-    transition: transform .25s ease; }
-  .k-dock a { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 2px;
-    min-height: 48px; justify-content: center; border-radius: 10px; color: inherit; text-decoration: none;
-    font-size: 11px; line-height: 1.1; opacity: .75; }
-  .k-dock a span { font-size: 21px; }
-  .k-dock a[aria-current] { opacity: 1; color: var(--k-accent, #c6ef5f); font-weight: 700; background: rgba(198, 239, 95, .1); }
-  .k-dock a:active { background: rgba(127, 127, 127, .2); }
+  
+  
+  
+  
+  
   /* кнопки вгорі каталогу — у нижньому меню; лишаємо пошук і червону «Є оновлення програми» */
-  .k-headr a { display: none; }
-  .k-headr a.k-appl { display: inline-flex; margin-left: 0; }     /* у браузері — де скачати програму */
-  .app .k-headr a.k-updl.btn { display: inline-flex; margin-left: 0; }
-  .app .k-headr a.k-updl.k-btn { display: inline-flex; margin-left: 0; }
-  body .k-applink { display: block; text-align: center; margin: 28px 0 8px; font-size: 14px; }
-  body:has(.k-dock) { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+  
+       /* у браузері — де скачати програму */
+  
+  
+  
+  
 }
-.k-applink { display: none; }
-@media (max-width: 700px) and (prefers-reduced-motion: reduce) { .k-dock { transition: none; } }
 
 /* «Знайти або додати»: пояснення під полем */
 .k-help{margin:.6rem 0 .2rem;line-height:1.5}
@@ -444,17 +376,13 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
 .k-hist summary { cursor: pointer; font-weight: 700; color: var(--k-t2); }
 .k-hist ol { margin: 8px 0 4px; padding-left: 20px; max-height: 220px; overflow: auto; }
 .k-hist li { padding: 2px 0; }
-.k-dl .k-4k { grid-column: 1 / -1; display: block; margin: 2px 0; padding: 6px 10px; font-size: 14px; }
+
 .k-why { margin: 8px 0 12px; padding: 10px 14px; background: var(--k-s2); border: 1px solid var(--k-line2); border-radius: 12px; }
 .k-why summary { cursor: pointer; font-weight: 700; color: var(--k-t2); }
 .k-why p, .k-why ul { margin: 8px 0; line-height: 1.5; }
 .k-why li { margin: 4px 0; }
-@media (max-width: 700px) { .k-dl form { grid-column: 1 / -1; } }
+
 .k-q.k-q4k { background: rgba(232, 184, 74, .18); color: #e8b84a; }
-.k-seedcard .bar { display: block; margin: 4px 0 8px; }
-.k-seedcard .bar i { background: var(--k-accent); }
-.k-seedcard .k-rel { word-break: break-word; color: var(--k-t2); }
-.k-btn.k-big { width: 100%; justify-content: center; padding: 12px 16px; font-size: 17px; margin: 6px 0; }
 
 /* блок «🎞 Якість» */
 .k-qual h2 { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
@@ -465,7 +393,7 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
 .k-ql { margin: 0; padding: 0; list-style: none; }
 .k-ql li { margin: 0 0 3px; }
 @media (max-width: 520px) { .k-qual dl { grid-template-columns: 1fr; gap: 2px; } .k-qual dd { margin-bottom: 6px; } }
-.k-moved { margin: 8px 0; padding: 8px 12px; border-radius: 10px; background: rgba(80, 180, 110, .14); }
+
 .k-seeddrop { margin-top: 10px; }
 .k-seeddrop .k-x { width: 100%; }
 .k-qhelp { margin-left: auto; font-weight: 400; font-size: .75rem; color: var(--k-t3); }
@@ -505,8 +433,8 @@ details.k-hist[hidden] { display: none; }
 
 /* ТВ: пошук ліворуч під назвою — пульт іде зверху вниз: пошук → постери, без «виходу» з поля */
 .tv .head { flex-direction: column; align-items: flex-start; justify-content: flex-start; }
-.tv .k-headr { justify-content: flex-start; width: 100%; }
-.tv .k-headr .k-search { order: -1; width: min(560px, 60vw); font-size: 20px; padding: 12px 16px; }
+
+.k-nextep { text-decoration: none; font-size: 1.05rem; }
 .k-seedplays{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0}
 .k-seedplays .k-seedplay{flex:1 1 auto}
 .k-varlist{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
@@ -546,7 +474,7 @@ details.k-hist[hidden] { display: none; }
  #ksw.k-idle:not(:fullscreen) .k-swbox{cursor:auto}
 }
 .k-swt{font-variant-numeric:tabular-nums;min-width:44px}
-.k-temp{border-left:3px solid #e0b34a}
+
 .k-swbox .k-toast{position:absolute;top:12px;left:50%;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:rgba(0,0,0,.8);color:#fff}
 .k-swctl[hidden],.k-swmsg[hidden],.k-swbox .k-toast[hidden],.k-swgo[hidden]{display:none}
 /* плеєр роздачі: гучність і повний екран разом з кнопками */

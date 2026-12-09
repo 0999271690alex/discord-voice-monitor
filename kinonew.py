@@ -78,7 +78,6 @@ async def kino_ui_set(request: Request):
         return RedirectResponse("/kino", status_code=303)
     v = (form.get("v") or [""])[0]
     uid = user["id"]
-    now = int(time.time())
     if v == "theme":
         set_pref(uid, light=0 if pref(uid)["light"] else 1)
     elif v == "pub":
@@ -173,7 +172,10 @@ def tv_sov() -> str:
 
 def shell_plain(body: str) -> str:
     """ТВ, сторінки без меню (вхід): лише вміст і екранна клавіатура — смуги меню нема (єдиний виняток із правила меню вгорі)."""
-    return f'<div class="kn kn-plain"><div class="kn-main">{body}</div></div>' + tv_sov()
+    if on_tv():
+        return f'<div class="kn kn-plain"><div class="kn-main">{body}</div></div>' + tv_sov()
+    logo = '<a class="kn-plainlogo" href="/kino"><span class="kn-k">К</span><span>Кінозал</span></a>'
+    return f'<div class="kn kn-plain"><div class="kn-main">{logo}{body}</div></div>'
 
 
 def tv_state(icon: str, title: str, text: str, actions: list, extra: str = "") -> str:
@@ -1437,7 +1439,7 @@ def calm(body: str, bd: str | None = None) -> str:
 
 
 def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: int, sub: list, player: str, ep_html: str,
-              eps: str, qual: str, heat: str, who: str, rate: str, next_card: str, resume: float, color: str, extra: str,
+              eps: str, qual: str, who: str, rate: str, next_card: str, resume: float, color: str, extra: str,
               hold: bool, note: str, next_href: str, every: list) -> str:
     """Банер як у макеті A: ▶ відкриває плеєр на місці банера (сам плеєр і кімната — ті самі, з kinoweb і kino.js);
     під ним вкладки «Серії · Про фільм · Якість · Хто дивився»; другорядне — у «⋯»."""
@@ -1495,7 +1497,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
             f'<div class="kn-menu" role="menu">{menu}</div></details></div></div></div>')
     stage = (f'<section class="kn-stage" id="knstage">{hero}'
              f'<div class="kn-pl" id="knpl"><button type="button" class="kn-btn kn-ghost kn-plx" id="knplx">‹ До опису</button>'
-             f'{player}{heat}</div></section>')
+             f'{player}</div></section>')
     n_who = who.count("<li>")
     tabs = []
     panes = []

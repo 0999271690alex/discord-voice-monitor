@@ -326,19 +326,6 @@ async def tint(url: str | None) -> str:
     return (d or {}).get("c") or "#24221f"
 
 
-def hero(tm: dict | None, it, name: str, sub: str, color: str, added_by: str) -> str:
-    """Широка смуга як на TMDB: кадр під кольором постера, зліва постер, справа назва, факти й опис."""
-    if not tm:
-        return ""
-    bg = (f'<img class="k-hero-bg" src="{esc(tm["backdrop"])}" alt="" decoding="async">' if tm.get("backdrop") else "")
-    poster = (f'<img class="k-hero-poster" src="{esc(it["poster"])}" alt="" decoding="async">'
-              if (it["poster"] or "").startswith(IMG) else "")
-    ov = f'<h2>Опис</h2><p class="k-hero-ov">{esc(it["overview"])}</p>' if it["overview"] else ""
-    return (f'<section class="k-hero" id="khero" data-tint="{esc(color)}">{bg}<div class="k-hero-in">{poster}'
-            f'<div class="k-hero-info"><h1>{esc(name)}</h1>{facts(tm)}<p class="k-hero-sub">{sub}</p>'
-            f'{next_air(tm)}{ov}<p class="k-hero-by">Додав(-ла) {esc(added_by)}</p></div></div></section>')
-
-
 def facts(tm: dict | None) -> str:
     """Рядок під назвою: ★ рейтинг · жанри · тривалість · вік + посилання на IMDb і TMDB."""
     if not tm:

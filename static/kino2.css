@@ -215,13 +215,6 @@ body.kn-light .kn-ghost { background: rgba(0, 0, 0, .08); }
 .kn-rels .k-rels { margin-top: 0; }
 
 /* ── пропозиція в старому вигляді ── */
-.kn-offer { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 16px 20px; margin-bottom: 18px; border-radius: 16px;
-  background: linear-gradient(90deg, rgba(198, 239, 95, .16), rgba(198, 239, 95, .04)); border: 1px solid rgba(198, 239, 95, .45); }
-.kn-otx { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 240px; }
-.kn-otx b { font-size: 17px; }
-.kn-otx span { color: var(--text-2, #c4beb2); font-size: 14px; line-height: 1.45; }
-.kn-oact { display: flex; gap: 8px; }
-.kn-offer .kn-btn { height: 44px; font-size: 15px; }
 
 /* ── ТВ: більше, фокус пультом ── */
 html.tv .kn-main { padding: 0 64px 64px; }
@@ -411,28 +404,49 @@ th.kn-num { text-align: right; }
 }
 .kn-hb .bar i, .kn-tbl .bar i { background: #c6ef5f; }
 
-/* ── старі сторінки всередині нового вигляду: ті самі деталі, новий стиль ── */
+/* ── єдиний набір для службових сторінок (Торенти, Додати, Рейтинг, Улюблене, Рулетка, Порадь…) і блоків під плеєром:
+   ті самі токени, що в Афіші — заголовок із лінією, картки-поверхні, піл-кнопки, піл-поля, рядки зі згладженими кутами ── */
 .kn-main .head { display: flex; align-items: flex-end; gap: 12px 18px; padding: 34px 0 16px; margin-bottom: 24px;
   border-bottom: 2px solid var(--text); flex-wrap: wrap; justify-content: flex-start; }
 .kn-main .head > div:first-child { flex: 1 1 320px; }
 .kn-main .head h1 { margin: 0; font-family: var(--display, serif); font-weight: 800; font-size: 40px; line-height: 1.05; }
 .kn-main .head p { color: var(--text-3); font-size: 15px; margin: 8px 0 0; max-width: 70ch; }
 .kn-main .head form { margin: 0; }
-.kn-main .card { background: none; border: 1px solid var(--line); border-radius: 16px; padding: 20px 22px; box-shadow: none; }
-.kn-main .card .card { background: rgba(128, 128, 128, .06); }
+.kn-main .card { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: 22px 24px; box-shadow: none; }
+.kn-main .card .card { background: var(--surface-2); border-color: transparent; border-radius: 16px; }
 .kn-main section.card > h2, .kn-main .card > h2 { font-family: var(--display, serif); font-size: 22px; font-weight: 800; margin: 0 0 12px; }
-.kn-main .k-btn, .kn-main .btn, .kn-main .k-later { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 18px;
-  border-radius: 999px; border: 0; background: rgba(128, 128, 128, .18); color: inherit; font: inherit; font-size: 14px;
-  font-weight: 700; text-decoration: none; cursor: pointer; white-space: nowrap; }
-.kn-main .k-btn:hover, .kn-main .btn:hover, .kn-main .k-later:hover { background: rgba(128, 128, 128, .3); text-decoration: none; }
-.kn-main .k-later.on { background: rgba(198, 239, 95, .2); color: inherit; }
-.kn-main button[type=submit]:not(.kn-btn):not(.kn-mi):not(.kn-mini):not(.k-btn):not(.btn):not(.kn-fi) { border-radius: 999px; }
-.kn-main input[type=search], .kn-main input[type=text], .kn-main input[name=q], .kn-main textarea, .kn-main select {
-  border-radius: 12px; }
+.kn-main .k-btn, .kn-main .btn, .kn-main .k-later, .kn-main .k-x, .kn-main .k-tl, .kn-main .k-vote { display: inline-flex; align-items: center;
+  justify-content: center; gap: 8px; min-height: 40px; padding: 0 18px; box-sizing: border-box; border-radius: 999px; border: 0;
+  background: rgba(128, 128, 128, .18); color: inherit; font: inherit; font-size: 14px; font-weight: 700; text-decoration: none;
+  cursor: pointer; white-space: nowrap; }
+.kn-main .k-btn:hover, .kn-main .btn:hover, .kn-main .k-later:hover, .kn-main .k-x:hover, .kn-main .k-tl:hover, .kn-main .k-vote:hover {
+  background: rgba(128, 128, 128, .3); text-decoration: none; filter: none; }
+.kn-main .k-x:hover { color: var(--bad, #ff8a7a); }
+.kn-main .k-later.on, .kn-main .k-vote.on { background: rgba(198, 239, 95, .2); color: inherit; }
+.kn-main .k-btn:focus-visible, .kn-main .btn:focus-visible, .kn-main .k-x:focus-visible, .kn-main .k-tl:focus-visible,
+.kn-main .k-vote:focus-visible, .kn-main .k-person:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.kn-main button[type=submit]:not(.kn-btn):not(.kn-mi):not(.kn-mini):not(.k-btn):not(.btn):not(.kn-fi):not(.k-x):not(.k-vote) { border-radius: 999px; }
+.kn-main input[type=search], .kn-main input[type=text], .kn-main input[name=q], .kn-main .k-in, .kn-main .k-nick input,
+.kn-main select { box-sizing: border-box; min-height: 44px; padding: 0 18px; background: var(--surface-2); color: inherit;
+  border: 1px solid var(--line-2); border-radius: 999px; font: inherit; }
+.kn-main textarea { background: var(--surface-2); color: inherit; border: 1px solid var(--line-2); border-radius: 16px; padding: 12px 16px; font: inherit; }
+.kn-main input:focus-visible, .kn-main select:focus-visible, .kn-main textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.kn-main .k-item, .kn-main .k-rel, .kn-main .k-rec, .kn-main .k-cont, .kn-main .k-person, .kn-main .k-why, .kn-main .k-hist {
+  background: var(--surface-2); border: 0; border-radius: 16px; }
+.kn-main .k-cont:hover, .kn-main .k-person:hover, .kn-main .k-person:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.kn-main .k-picked { outline: 2px solid var(--accent); }
+.kn-main .k-best { background: rgba(198, 239, 95, .14); }
+.kn-main .k-note, .kn-main .k-hevc, .kn-main .k-tlwarn { border-radius: 16px; }
+.kn-main .k-q { border: 0; border-radius: 999px; padding: 0 9px; }
 .kn-main .kpis .kpi { background: none; border: 1px solid var(--line); }
-.kn-main .empty { border: 1px dashed var(--line-2); border-radius: 16px; background: none; }
-.kn-main .tbl-wrap { border: 1px solid var(--line); border-radius: 14px; }
-body.kn-body.kn-light .kn-main .card .card { background: rgba(0, 0, 0, .03); }
+.kn-main .empty { border: 1px dashed var(--line-2); border-radius: 20px; background: none; }
+.kn-main .tbl-wrap { border: 1px solid var(--line); border-radius: 16px; }
+.kn-main .k-login { max-width: 640px; margin: 8vh auto 0; text-align: center; }
+.kn-main .k-people { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); }
+.kn-main .k-person { font-weight: 700; padding: 16px 8px; }
+body.kn-body.kn-light .kn-main .card .card { background: var(--surface-2); }
+html:not(.tv) .kn-plain { min-height: 100vh; }
+html:not(.tv) .kn-plain .kn-main { max-width: 980px; margin: 0 auto; }
 .kn-why { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 8px 7px; font-size: 12px; line-height: 1.25; color: #fff;
   background: linear-gradient(transparent, rgba(0, 0, 0, .85)); border-radius: 0 0 12px 12px; }
 .kn-btn.kn-on { background: rgba(198, 239, 95, .22); }
@@ -476,12 +490,13 @@ html.app .kn-back { display: none; }
   margin: 0 0 14px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 .kn-panes .muted.small { color: var(--text-3); font-size: 13px; }
 /* «Наступна серія» — рядок зі стрілкою */
-.kn-panes .k-nextcard { flex-direction: row; align-items: center; gap: 4px 12px; flex-wrap: wrap; padding: 14px 18px; margin: 0 0 28px;
+.kn-main .k-nextcard { flex-direction: row; align-items: center; gap: 4px 12px; flex-wrap: wrap; padding: 14px 18px; margin: 0 0 28px;
   border: 1px solid var(--line); border-radius: 14px; }
-.kn-panes .k-nextcard::after { content: "›"; margin-left: auto; font-size: 24px; line-height: 1; color: var(--text-3); }
-.kn-panes .k-nextcard:hover, .kn-panes .k-nextcard:focus-visible { background: var(--kn-hover); outline: 0; border-color: var(--text-3); }
-.kn-panes .k-nc-t { font-size: 13px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
-.kn-panes .k-nc-s { font-size: 16px; font-weight: 700; opacity: 1; }
+.kn-main .k-nextcard::after { content: "›"; margin-left: auto; font-size: 24px; line-height: 1; color: var(--text-3); }
+.kn-main .k-nextcard:hover, .kn-main .k-nextcard:focus-visible { background: var(--kn-hover); outline: 0; border-color: var(--text-3); }
+.kn-main .k-nc-t { font-size: 13px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
+.kn-main .k-nc-s { font-size: 16px; font-weight: 700; opacity: 1; }
+.kn-main .k-nextm .k-nextcard { margin: 14px 0 0; }
 /* поточна серія */
 .kn-panes .k-ep { gap: 20px; align-items: center; }
 .kn-panes .k-ep h2 { font-size: 20px; margin: 0 0 6px; }
@@ -517,6 +532,22 @@ html.app .kn-back { display: none; }
 .kn-panes .k-rbtns button:hover, .kn-panes .k-rbtns button:focus-visible { border-color: var(--text-3); background: var(--kn-hover); }
 .kn-panes .k-rbtns button.on { background: var(--kn-hover); border-color: var(--accent); color: var(--accent); }
 .kn-panes .k-rbtns button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink, #111); }
+/* «Хто дивився»: рядки-піли з відсотком */
+.kn-panes .k-who { gap: 8px; max-width: 640px; }
+.kn-panes .k-who li { background: var(--surface-2); border-radius: 16px; padding: 10px 16px; min-height: 44px; box-sizing: border-box; }
+.kn-panes .k-who li > .muted { font-variant-numeric: tabular-nums; }
+/* серії: сезон — піл-заголовок зі стрілкою, кадр без кадру — сіра пластина */
+.kn-panes .k-season > summary { align-items: center; }
+.kn-panes .k-season > summary b { font: 800 18px var(--display, serif); }
+.kn-panes .k-season > summary::before { color: var(--text-3); }
+.kn-panes .k-eps2 a:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; border-radius: 12px; }
+.kn-panes .k-nostill { background: var(--surface-2); }
+.kn-panes .k-sdel .k-x { min-height: 36px; font-size: 13px; }
+/* під плеєром: історія кімнати, пояснення про H.265, 4K і «не додано» — спокійні плашки */
+.kn-pl .k-hist, .kn-pl .k-hevc, .kn-pl .k-note { margin: 12px 0 0; padding: 12px 16px; border: 0; background: var(--surface-2); border-radius: 16px;
+  font-size: 14px; line-height: 1.5; }
+.kn-pl .k-hist summary { color: var(--text-2); }
+.kn-pl .k-skip { margin: 10px 2px 0; }
 /* трейлер: кадр з фільму + кругла кнопка */
 .kn-panes .k-tr { position: relative; overflow: hidden; max-width: 640px; border-radius: 14px;
   background: linear-gradient(135deg, #22252b, #0d0e11); }
@@ -637,6 +668,11 @@ html.tv .k-q { white-space: nowrap; font-size: 11px; overflow: hidden; text-over
 html.tv .kn-h h1 { font-size: 28px; line-height: 1.1; }
 html.tv .kn-hs { margin-left: 16px; padding-bottom: 3px; }
 html.tv .kn-h .kn-hq { display: none; }                 /* пошук — у смузі; поле тут відкривало б пошук від самого фокуса */
+/* службові сторінки на ТВ: заголовок і дії в рядок (старе правило колонки розтягувало шапку на 320px і кидало кнопку вниз) */
+html.tv .kn-main .head { flex-direction: row; align-items: flex-end; justify-content: flex-start; gap: 10px 24px; padding: 22px 0 0;
+  margin-bottom: 18px; border-bottom: 0; }
+html.tv .kn-main .head > div:first-child { flex: 0 1 auto; }
+html.tv .kn-main .head h1 { font-size: 28px; line-height: 1.1; }
 html.tv .kn-sec { margin-top: 32px; }
 html.tv .kn-sec h2 { font-size: 20px; margin-bottom: 14px; }
 html.tv .k-poster img { top: 0; left: 0; right: 0; bottom: 0; }   /* inset: 0 — з Chrome 87 */
@@ -893,8 +929,8 @@ html.tv .kn-eprow:focus { background: var(--surface-3, #2e2b27); box-shadow: var
 html.tv .kn-epn { -webkit-flex: none; flex: none; width: 130px; font-weight: 800; font-size: 17px; }
 html.tv .kn-ept { -webkit-flex: 1; flex: 1; min-width: 0; font-size: 16px; color: var(--text-2, #c4beb2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html.tv .kn-eprow.kn-cur .kn-epn { color: var(--accent, #c6ef5f); }
-html.tv .kn-panes .k-nextcard { display: block; }
-html.tv .kn-panes .k-nextcard:focus { box-shadow: var(--kn-ring); background: var(--surface-3, #2e2b27); outline: 0; }
+html.tv .kn-main .k-nextcard { display: block; }
+html.tv .kn-main .k-nextcard:focus { box-shadow: var(--kn-ring); background: var(--surface-3, #2e2b27); outline: 0; }
 html.tv .kn-vars { padding: 0 48px; }
 html.tv .kn-pill { display: inline-block; margin-bottom: 8px; padding: 4px 12px; border-radius: 14px; font-size: 14px; font-weight: 700;
   background: rgba(198, 239, 95, .16); color: var(--accent, #c6ef5f); }
@@ -978,3 +1014,9 @@ html.tv .kn-empty .kn-eact .kn-btn { margin: 0 6px; }
 /* ТВ, сторінка роздачі: плитки «Стан / Сідів / … / У нас» — довгі слова («скачано, роздаємо», «поки роздається») не вилазять за плитку */
 html.tv .kn-kv:not(.kn-rkv) { align-items: flex-start; }
 html.tv .kn-kv:not(.kn-rkv) span { font-size: 22px; overflow-wrap: anywhere; word-break: break-word; }
+
+/* сторінки без меню (вхід у браузері): лише знак «Кінозал» і вміст по центру */
+.kn-plainlogo { display: inline-flex; align-items: center; gap: 12px; margin: 28px 0 0; color: var(--text); text-decoration: none;
+  font: 800 20px var(--display, serif); }
+.kn-plainlogo .kn-k { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--accent);
+  color: var(--accent-ink, #10130a); font-size: 20px; }
