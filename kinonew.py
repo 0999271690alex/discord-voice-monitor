@@ -246,6 +246,10 @@ def film_state_tv(it, user: dict):
         pct = int(100 * (it["pct"] or 0))
         name = it["title"] + (f" ({it['year']})" if it["year"] else "")
         bar = f'<span class="bar kn-ebar"><i class="w{pct}"></i></span>'
+        if it["state"] == "choosing":
+            body = tv_state(ico(I["seed"], 34), name, "Серії ще не вибрані. Обери їх у кінозалі на телефоні чи комп'ютері.",
+                            [("До кінозалу", "/kino", True)])
+            return K.kpage(name, body, user, refresh=20)
         body = tv_state(ico(I["seed"], 34), name, f"Ще готується — {pct}%. Бот напише в Discord, коли можна дивитись.",
                         [("До кінозалу", "/kino", True)], bar)
         return K.kpage(name, body, user, refresh=20)

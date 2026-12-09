@@ -1276,9 +1276,17 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     name = it["title"] + (f" ({it['year']})" if it["year"] else "")
     if it["state"] != "ready":
         pct = int(100 * (it["pct"] or 0))
-        body = (f'<div class="card center-card"><span class="big" aria-hidden="true">⏳</span><h1>{esc(name)}</h1>'
-                f'<p>Ще готується — {pct}%. Бот напише в Discord, коли можна дивитись.</p>'
-                f'<span class="bar"><i class="w{pct}"></i></span><p><a class="btn" href="/kino">До кінозалу</a></p></div>')
+        if it["state"] == "choosing":              # серії ще не вибрані — качати нічого, тож «готується» тут бреше
+            body = (f'<div class="card center-card"><span class="big" aria-hidden="true">📺</span><h1>{esc(name)}</h1>'
+                    f'<p>Серії ще не вибрані — поки нічого не качається.</p>'
+                    f'<p><a class="btn" href="/kino/manage/{iid}">Вибрати серії</a> <a href="/kino">До кінозалу</a></p></div>')
+        elif it["state"] == "error":
+            body = (f'<div class="card center-card"><span class="big" aria-hidden="true">❌</span><h1>{esc(name)}</h1>'
+                    f'<p>Не вийшло: {esc(it["error"] or "невідома помилка")}</p><p><a class="btn" href="/kino">До кінозалу</a></p></div>')
+        else:
+            body = (f'<div class="card center-card"><span class="big" aria-hidden="true">⏳</span><h1>{esc(name)}</h1>'
+                    f'<p>Ще готується — {pct}%. Бот напише в Discord, коли можна дивитись.</p>'
+                    f'<span class="bar"><i class="w{pct}"></i></span><p><a class="btn" href="/kino">До кінозалу</a></p></div>')
         return kpage(name, body, user)
 
     it = await sync_intro(it)
