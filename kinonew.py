@@ -654,7 +654,7 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
     uid, gid = user["id"], W.guild_id()
     groups = _ready_groups(gid)
     seen = _seen_counts()
-    parts = [K.take_flash(request), _head("Афіша", plural(len(groups), "назва", "назви", "назв"), SEARCH_BOX)]
+    parts = [K.take_flash(request), _head("Афіша", "", SEARCH_BOX)]
     if not K.via_tailnet(request):
         parts.append(K.tailnet_note())
     in_app, is_tv = app_ua(request)
