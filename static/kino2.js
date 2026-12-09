@@ -581,6 +581,8 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     reveal(el);
     if (el.classList.contains('kn-scrl')) scrlMark(el);
     if (!el.closest('.kn-rail') && !layer()) lastMain = el;
+    var rows = document.querySelectorAll('.kn-row');        // ряд, з якого пішли, не лишаємо зсунутим убік
+    for (var i = 0; i < rows.length; i++) { if (rows[i].scrollLeft && !rows[i].contains(el)) rows[i].scrollLeft = 0; }
   }
   window.knFocusEl = function (el) { if (el) go(el); };
   function navTarget() {                                  // поточний пункт смуги, інакше — найлівіший

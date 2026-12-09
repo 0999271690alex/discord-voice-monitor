@@ -632,7 +632,8 @@ html.tv .kn-mhr { border: 0; height: 1px; background: var(--line); margin: 6px 8
 /* ── вміст ── */
 html.tv .kn-main { padding: 0 48px 56px; }
 html.tv body.kn-body .k-appback { display: none; }      /* «Назад» — кнопкою пульта */
-html.tv .kn-h { gap: 0; padding: 8px 0 0; margin-bottom: 18px; border-bottom: 0; }
+html.tv .kn-h { gap: 0; padding: 22px 0 0; margin-bottom: 18px; border-bottom: 0; }
+html.tv .k-q { white-space: nowrap; font-size: 11px; overflow: hidden; text-overflow: ellipsis; max-width: calc(100% - 12px); }   /* «поки роздається» — в один рядок */
 html.tv .kn-h h1 { font-size: 28px; line-height: 1.1; }
 html.tv .kn-hs { margin-left: 16px; padding-bottom: 3px; }
 html.tv .kn-h .kn-hq { display: none; }                 /* пошук — у смузі; поле тут відкривало б пошук від самого фокуса */

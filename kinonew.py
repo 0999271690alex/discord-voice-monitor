@@ -435,8 +435,12 @@ def seed_card(grp: list) -> str:
     x = K.seed_main(grp)
     it, _ = K.seed_item(x)
     pct = int(100 * x["progress"])
-    if any(v.get("iid") for v in grp):
+    ids = [v["iid"] for v in grp if v.get("iid")]
+    if ids and core.db.q("SELECT 1 FROM kino_items WHERE id IN (%s) AND state NOT IN ('meta','choosing') LIMIT 1"
+                         % ",".join("?" * len(ids)), tuple(ids)):
         tag = "✓ у кінозалі"
+    elif ids:
+        tag = "⏳ готується"                      # додали, але серії ще не вибрані — у залі поки нема чого дивитись
     elif pct < 100:
         tag = f"⬇ {pct}%"
     else:
@@ -1578,8 +1582,8 @@ def _history_tv(rows: list, who_f: str, uid: int, pills: str) -> str:
         p["secs"] += _hsecs(r)
         p["done"] += _hdone(r)
         p["last"] = max(p["last"], r["ts"])
-    kv = (f'<div class="kn-kv kn-rkv"><span><small>Переглянуто{"" if who_f == "me" else " разом"}</small>{_hh(total)}</span>'
-          f'<span><small>Досмотрено</small>{len(eps_done)}</span>'
+    kv = (f'<div class="kn-kv kn-rkv"><span><small>Час перегляду{"" if who_f == "me" else " разом"}</small>{_hh(total)}</span>'
+          f'<span><small>Переглянуто</small>{len(eps_done)}</span>'
           f'<span><small>Різних назв</small>{len(titles)}</span>'
           + (f'<span><small>Глядачів</small>{len(people)}</span>' if who_f == "all" else "") + '</div>')
     parts = [head, kv]
@@ -1631,7 +1635,7 @@ def _history_tv(rows: list, who_f: str, uid: int, pills: str) -> str:
             lead = who[0]
             sub = f'{"ти" if lead["uid"] == uid else esc(W.dirs.name(lead["uid"]))} · {K.fmt_hours(_hsecs(lead))}'
             if len(who) == 1:
-                sub += " ✓ досмотрено" if _hdone(lead) else ""
+                sub += " ✓ переглянуто" if _hdone(lead) else ""
             else:
                 sub += (" ✓" if _hdone(lead) else "") + " · разом: " + ", ".join(
                     "ти" if x["uid"] == uid else esc(W.dirs.name(x["uid"])) for x in who[1:3]) + (
@@ -1685,8 +1689,8 @@ async def history(request: Request, user: dict):
         p["secs"] += secs(r)
         p["done"] += done(r)
         p["last"] = max(p["last"], r["ts"])
-    kv = (f'<div class="kn-kv kn-rkv"><span><small>Переглянуто{"" if who_f == "me" else " разом"}</small>{K.fmt_hours(total)}</span>'
-          f'<span><small>Досмотрено</small>{plural(len(eps_done), "серія чи фільм", "серії чи фільми", "серій і фільмів")}</span>'
+    kv = (f'<div class="kn-kv kn-rkv"><span><small>Час перегляду{"" if who_f == "me" else " разом"}</small>{K.fmt_hours(total)}</span>'
+          f'<span><small>Переглянуто</small>{plural(len(eps_done), "серія чи фільм", "серії чи фільми", "серій і фільмів")}</span>'
           f'<span><small>Різних назв</small>{len(titles)}</span>'
           + (f'<span><small>Глядачів</small>{len(people)}</span>' if who_f == "all" else "") + '</div>')
     parts = [head, f'<div class="kn-sh">{pills}</div>', kv]
@@ -1699,7 +1703,7 @@ async def history(request: Request, user: dict):
             for i, (u, p) in enumerate(sorted(people.items(), key=lambda kv: -kv[1]["secs"]), 1))
         parts.append('<details class="kn-sec kn-who2"><summary><h2>Хто скільки дивився</h2></summary><div class="kn-tw">'
                      '<table class="kn-tbl"><thead><tr><th scope="col">#</th><th scope="col">Хто</th>'
-                     '<th scope="col" class="kn-num">Годин</th><th scope="col" class="kn-num">Досмотрено</th>'
+                     '<th scope="col" class="kn-num">Годин</th><th scope="col" class="kn-num">Переглянуто</th>'
                      f'<th scope="col" class="kn-num">Востаннє</th></tr></thead><tbody>{trs}</tbody></table></div></details>')
     days: dict = {}
     for r in rows:
