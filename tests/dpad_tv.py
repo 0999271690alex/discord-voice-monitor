@@ -136,7 +136,7 @@ def seed(W, K, core) -> dict:
     kinonew.set_pref(OWNER, v="old", offer=now)
     # жива кімната на Афіші
     iid = ids["Шерлок"]
-    K.rooms[(iid, 2)] = SimpleNamespace(peers={object(): OLYA, object(): MAKS}, now_pos=lambda: 2533.0, playing=True)
+    K.rooms[(iid, 2)] = SimpleNamespace(peers={object(): OLYA, object(): MAKS}, now_pos=lambda: 2533.0, playing=True, by=0, hist=[])
     return ids
 
 

@@ -2038,6 +2038,8 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 continue
             stamps = [s for s in stamps if now - s < 5] + [now]
             if len(stamps) > 20:                       # хтось клацає як скажений — ігноруємо
+                if t in ("play", "pause", "seek"):     # але кажемо плеєру, що дію відкинуто: він чекає її відлуння
+                    await ws.send_json({"t": "drop", "a": t})
                 continue
             if t in ("play", "pause", "seek"):
                 pos = room.act(t, clamp(d.get("pos")), uid, seed=not live)

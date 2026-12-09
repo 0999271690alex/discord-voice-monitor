@@ -36,6 +36,8 @@ HOOK = r"""
   ['seeking', 'seeked', 'play', 'pause', 'waiting', 'playing'].forEach(function (e) {
     v.addEventListener(e, function () { window.__ev.push([Math.round(performance.now() - t0), e, +v.currentTime.toFixed(1)]); });
   });
+  var ws0 = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (x) { try { var o = JSON.parse(x); if (o.t !== 'ping' && o.t !== 'diag') window.__ev.push([Math.round(performance.now() - t0), 'WS', o.t, o.pos && +o.pos.toFixed(1)]); } catch (e) {} return ws0.call(this, x); };
   var d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
   Object.defineProperty(v, 'currentTime', { get: function () { return d.get.call(v); },
     set: function (x) { window.__ev.push([Math.round(performance.now() - t0), 'SET', +(+x).toFixed(1), (new Error().stack || '').split('\n')[2].trim().split('/').pop()]); d.set.call(v, x); } });
@@ -115,8 +117,13 @@ def main() -> int:
                         F.append(f"{name}: {label}")
                         print("    події:", ev("JSON.stringify(__ev.slice(-16))"))
                     continue
-                target = max(1.0, min(DUR - 20, before + delta)) if isinstance(delta, (int, float)) and abs(delta) < 1000 else delta
-                ev(f"__v.currentTime = {target}")
+                if isinstance(delta, list):                    # смуга Chrome: pointerdown — пауза, відпустив — місце й ▶ (якщо грало)
+                    target = max(1.0, min(DUR - 20, before + delta[0]))
+                    ev(f"(function(){{var p=!__v.paused; if(p) __v.pause(); __v.currentTime={target}; "
+                       f"setTimeout(function(){{ if(p) __v.play().catch(function(){{}}); }}, {delta[1]});}})()")
+                else:
+                    target = max(1.0, min(DUR - 20, before + delta)) if isinstance(delta, (int, float)) and abs(delta) < 1000 else delta
+                    ev(f"__v.currentTime = {target}")
                 time.sleep(5.5)                               # довантаження, тики підгонки (1 с), відповіді кімнати
                 after = ev("__v.currentTime")
                 ok = abs(after - target) < (9 if playing else 2)
@@ -129,10 +136,16 @@ def main() -> int:
             ev("__ev.length = 0")
 
         moves = [("вперед +60", 60), ("назад −40", -40), ("вперед +80", 80), ("назад −120", -120)]
-        for solo in (() if "--fast" in sys.argv else (True, False)):
+        for solo in (() if "--fast" in sys.argv or "--scrub" in sys.argv else (True, False)):
             for playing in (True, False):
                 scenario(("соло" if solo else "Разом") + (" грає" if playing else " пауза"), solo, playing, moves)
         fast = [("швидко +20,+40,+60", (80, [20, 40, 60])), ("швидко −10,−20,−30", (80, [-10, -20, -30])), ("двічі +60,+90", (150, [60, 90]))]
+        scrub = [("смуга назад −100", [-100, 120]), ("смуга вперед +70", [70, 120]), ("смуга тягну −50", [-50, 1500])]
+        for lag in (0, 400):
+            for playing in (True, False):
+                scenario(f"Разом, смуга Chrome, канал +{lag} мс, " + ("грає" if playing else "пауза"), False, playing, scrub, lag)
+        if "--scrub" in sys.argv:
+            return 1 if F else 0
         for lag in (0, 400):
             for playing in (True, False):
                 scenario(f"Разом, канал +{lag} мс, " + ("грає" if playing else "пауза"), False, playing, [("вперед +50", 50)] + fast, lag)

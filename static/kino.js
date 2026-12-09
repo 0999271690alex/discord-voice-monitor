@@ -581,7 +581,7 @@
     if (!st) return 0;
     return st.pos + (st.playing ? (performance.now() - st.recv) / 1000 : 0);
   }
-  function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+  function send(o) { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(o)); return true; } return false; }
   // для нового вигляду (kino2.js): картка кінця серії шле подію всій кімнаті; false — дивишся сам
   window.knRoomSend = function (o) { if (!room || !ws || ws.readyState !== 1) return false; send(o); return true; };
   // Діагностика для сервера: коли плеєр чекав завантаження або стрибав — щоб знайти, звідки підвисання
@@ -599,7 +599,18 @@
   function local(type) {               // своя дія: одразу оновлюємо стан, щоб не «відскакувало»
     if (!room || !st) return;
     st = { playing: type === 'play' ? true : type === 'pause' ? false : st.playing, pos: v.currentTime, recv: performance.now() };
-    send({ t: type, pos: v.currentTime });
+    if (send({ t: type, pos: v.currentTime })) { mineN++; mineT = performance.now(); }   // не дійшло — й відлуння не буде
+  }
+  // Свої дії ще летять до сервера: стани, які він розіслав ДО них (і відлуння попередніх своїх), уже застарілі —
+  // інакше перемотка «відскакувала» на старе місце (смуга Chrome ставить паузу на мить, і її відлуння тягло назад).
+  // Сервер шле стани по черзі, тож усе, що прийшло до відлуння останньої своєї дії, вона й так перекриває.
+  var mineN = 0, mineT = 0;
+  function stale(d) {
+    if (mineN && performance.now() - mineT > 4000) mineN = 0;       // відлуння загубилось — не чекаємо вічно
+    if (!mineN) return false;
+    var echo = d.by === me && (d.why === 'play' || d.why === 'pause' || d.why === 'seek');
+    if (echo) mineN--;
+    return !echo || mineN > 0;
   }
   function tryPlay() {
     var p = v.play();
@@ -700,11 +711,13 @@
     var d;
     try { d = JSON.parse(e.data); } catch (x) { return; }
     if (d.t === 'pong') { rtt = performance.now() - d.c; return; }
+    if (d.t === 'drop') { if (mineN) mineN--; return; }          // сервер відкинув дію (забагато за 5 с) — відлуння не чекаємо
     if (d.t === 'react') { fly(d.e, d.by === me ? '' : d.name); bump(d.pos); return; }
     if (d.t === 'end') { document.dispatchEvent(new CustomEvent('kn-end', { detail: d })); return; }
     if (d.t !== 'state') return;
+    var old = stale(d);
     var pos = d.pos + (d.playing ? rtt / 2000 : 0);
-    st = { playing: d.playing, pos: pos, recv: performance.now() };
+    if (!old) st = { playing: d.playing, pos: pos, recv: performance.now() };
     var names = d.who.map(function (p) { return p.id; });
     if (d.why === 'join' || d.why === 'leave') {
       d.who.forEach(function (p) { if (who.length && who.indexOf(p.id) < 0 && p.id !== me) toast('👋 ' + p.name + ' приєднується'); });
@@ -717,7 +730,7 @@
     who = names;
     showPeers(d.who);
     showHist(d.hist || []);
-    apply(d.why);
+    if (!old) apply(d.why);
   }
 
   // Телефон через мобільний інтернет часом не помічає, що з'єднання вже мертве (сайт перезапустився, змінилась
@@ -728,6 +741,7 @@
     clearInterval(pingTimer);
     if (ws) { ws.onclose = ws.onmessage = ws.onopen = null; try { ws.close(); } catch (x) {} }
     ws = null;
+    mineN = 0;                          // відлуння зі старого з'єднання вже не прийдуть
   }
   function again(ms) {
     clearTimeout(retryTimer);
