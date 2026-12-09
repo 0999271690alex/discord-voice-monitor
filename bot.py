@@ -729,6 +729,7 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
         presence.set(after.guild.id, after.id, is_online(after), now_ts())
 
 
+RENAME_ROLE = "Антон"   # службова роль-сигнал для ачівки 🧻 Гандон (adminbot дає на кілька секунд і забирає)
 SKELETON_ROLE = "💀"   # роль-скелетик; її дає адмін-бот після засідки на того, хто з Чорною міткою
 
 
@@ -737,6 +738,11 @@ async def on_member_update(before: discord.Member, after: discord.Member):
     if after.bot:
         return
     got = {r.name for r in after.roles} - {r.name for r in before.roles}
+    if RENAME_ROLE in got:       # adminbot на мить дає цю роль тому, хто сім разів перейменував «10й»
+        try:
+            check_achievements(after.guild, after.id, anton=True)
+        except Exception:  # noqa: BLE001
+            log.exception("anton achievement failed")
     if SKELETON_ROLE in got:
         try:
             check_achievements(after.guild, after.id, cursed=True)
@@ -2465,6 +2471,8 @@ _SHAME = [
         lambda p: p.get("trap666", False), secret=True, tier="shame"),
     Ach("cursed", "💀 Проклятий", "отримати Чорну мітку й пережити засідку в «10й»",
         lambda p: p.get("cursed", False), secret=True, tier="shame"),
+    Ach("anton", "🧻 Гандон", "перейменувати «10й» сім разів за добу, хоч він просив цього не робити",
+        lambda p: p.get("anton", False), secret=True, tier="shame"),
     Ach("ghost", "👻 Привид", "годину сидіти в каналі самому — і ніхто не прийшов", lambda p: p["ghost"]),
     Ach("alone2h", "🧍 Одинокий підар", "понад 2 години сидіти в каналі самому", lambda p: p["alone2h"],
         secret=True),

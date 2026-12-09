@@ -1063,6 +1063,77 @@ async def on_guild_channel_delete(ch: discord.abc.GuildChannel):
         log.warning("10й: не вийшло написати в чат: %s", e)
 
 
+REN_SAY = {          # що пише «10й», коли його перейменовують: 7 ступенів, кожен гостріший за попередній
+    1: ["{m}, а тобі було б класно, якби я тебе називав Антоном? Ото ж бо. Мене звати «10й»."],
+    2: ["{m}, Антоне, перестань."],
+    3: ["{m}, Антоне, я не жартую."],
+    4: ["{m}, Антоне, це вже вчетверте. Моє ім'я не міняється."],
+    5: ["{m}, Антоне, я починаю нервувати."],
+    6: ["{m}, Антоне. Востаннє. Ти ж пам'ятаєш, що буває з тими, хто мене дратує?"],
+    7: ["{m}, Антоне, ти мене взагалі чуєш? Гаразд. Тепер і я не зупинюсь: Антон, Антон, Антон."],
+}
+REN_TRIES = 7
+REN_WINDOW = 24 * 3600                    # перейменування рахуються за добу
+REN_SAY_TTL = 300
+_ren_tries: dict[int, list[float]] = defaultdict(list)
+
+
+async def who_renamed(ch) -> discord.Member | None:
+    await asyncio.sleep(1.5)              # запис в аудиті з'являється не миттєво
+    try:
+        async for e in ch.guild.audit_logs(limit=10, action=discord.AuditLogAction.channel_update):
+            if e.target and e.target.id == ch.id and hasattr(e.before, "name") and e.before.name == TRAP_NAME:
+                return e.user if isinstance(e.user, discord.Member) else ch.guild.get_member(e.user.id) if e.user else None
+    except discord.HTTPException as e:
+        log.warning("10й: аудит недоступний: %s", e)
+    return None
+
+
+RENAME_ROLE = os.getenv("TRAP_RENAME_ROLE", "Антон")   # має збігатися з bot.py (там вона дає приховану ачівку 🧻 Гандон)
+
+
+async def ren_signal(m: discord.Member) -> None:
+    """Сім перейменувань за добу: на кілька секунд даємо службову роль — voice-monitor побачить її в
+    on_member_update і видасть приховану ачівку; потім забираємо, щоб нічого не світилося."""
+    await give_role(m, RENAME_ROLE, 0x99AAB5, "10й: сьоме перейменування")
+    await asyncio.sleep(6)
+    role = discord.utils.get(m.guild.roles, name=RENAME_ROLE)
+    if role and role in m.roles:
+        try:
+            await m.remove_roles(role, reason="10й: сигнал подано")
+        except discord.HTTPException as e:
+            log.warning("10й: не вийшло забрати службову роль: %s", e)
+
+
+@bot.event
+async def on_guild_channel_update(before: discord.abc.GuildChannel, after: discord.abc.GuildChannel):
+    if not (isinstance(before, (discord.VoiceChannel, discord.StageChannel)) and before.name == TRAP_NAME
+            and after.name != TRAP_NAME):
+        return
+    try:
+        await after.edit(name=TRAP_NAME, reason="10й не можна перейменувати 😈")
+        log.info("10й: перейменували на «%s» — повернув ім'я", after.name)
+    except discord.HTTPException as e:
+        log.warning("10й: не вийшло повернути ім'я: %s", e)
+        return
+    m = await who_renamed(after)
+    if m is None or m.bot:
+        return
+    now = time.time()
+    tries = _ren_tries[m.id] = [t for t in _ren_tries[m.id] if now - t < REN_WINDOW] + [now]
+    k = min(len(tries), REN_TRIES)
+    if len(tries) >= REN_TRIES:
+        _ren_tries.pop(m.id, None)            # далі знову з першого
+        t = asyncio.create_task(ren_signal(m))
+        _trap_tasks.add(t)
+        t.add_done_callback(_trap_tasks.discard)
+    try:
+        await after.send(random.choice(REN_SAY[k]).format(m=m.mention), delete_after=REN_SAY_TTL,
+                         allowed_mentions=discord.AllowedMentions(users=[m]))
+    except discord.HTTPException as e:
+        log.warning("10й: не вийшло написати в чат: %s", e)
+
+
 # ─── Чорна мітка → засідка ──────────────────────────────────────────────────
 # Протягом місяця після мітки, у випадковий момент (від 2 год до 20 днів), коли людина сидить у войсі, —
 # бот затягує її в «10й», музичний бот грає MARK_SOUND з 25-ї по 51-шу секунду, потім людину повертає
