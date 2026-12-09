@@ -830,7 +830,7 @@ def check_history_actions(R: Run, ids: dict) -> list[str]:
             P.append(f"OK на «Прибрали» → {u}, а має бути /kino/find?q=…")
     # пілюля «Усіх»: від самого фокуса не перемикається, по OK — так
     R.load("/kino/history")
-    c = R.c.ev("window.__dp.focusSel('.kn-pills a[href*=\"who=all\"]', 0)")
+    c = R.c.ev("window.__dp.focusSel('.kn-seg a[href*=\"who=all\"]', 0)")
     if not c:
         P.append("нема пілюлі «Усіх»")
     else:

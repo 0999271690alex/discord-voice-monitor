@@ -131,6 +131,7 @@ SECTIONS: list[tuple[str, str, str]] = [
 Пауза у віконці ставиться всім у «👥 Разом», як і звичайна.</p>
 <p>Після першого натискання кнопки відео саме переходить у віконце, коли виходиш на головний екран.
 Якщо кнопки нема — твій браузер так не вміє (наприклад, Firefox на Android): спробуй Chrome або Safari.</p>"""),
+    ("seeding", "Роздачі: навіщо нам роздавач і що він роздає", "@SEEDING@"),
     ("seedwatch", "🌱 Як дивитись роздачу одразу — на чому і як", """
 <p>Роздача — це файл з Толоки <b>як є</b> (MKV, часто H.265, звук AC3/DTS). Кінозал його не готував, але дивитись
 можна одразу — і <b>разом</b>: кнопка <b>«📺 Дивитись тут — разом»</b> на сторінці роздачі. Хто натиснув її на будь-чому —
@@ -175,7 +176,7 @@ async def kino_quality_guide(request: Request):
         return deny
     toc = "".join(f'<li><a href="#{sid}">{title}</a></li>' for sid, title, _ in SECTIONS)
     parts = "".join(f'<details class="card kg-sec" id="{sid}"><summary><h2>{title}</h2></summary>'
-                    f'{body.replace("@PLAYS@", plays_table())}</details>' for sid, title, body in SECTIONS)
+                    f'{body.replace("@PLAYS@", plays_table()).replace("@SEEDING@", K.seed_why_body())}</details>' for sid, title, body in SECTIONS)
     body = ('<p><a class="k-btn" href="/kino">← до кінозалу</a></p>'
             '<section class="card"><h1 class="k-h1">📖 Що означає якість</h1>'
             '<p>Простими словами про позначки з блоку «🎞 Якість»: що таке 1080p і 4K, H.265, HDR, бітрейт, DTS — '

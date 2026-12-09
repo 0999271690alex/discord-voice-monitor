@@ -740,7 +740,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   }
   // Пілюля-фільтр, що перезавантажує сторінку: після завантаження фокус — на ній (вона вже вибрана), правило 11
   main.addEventListener('click', function (e) {
-    var p = e.target.closest ? e.target.closest('.kn-pills a[href]') : null;
+    var p = e.target.closest ? e.target.closest('.kn-pills a[href], .kn-seg a[href]') : null;
     if (p) store('knpill', p.getAttribute('href') + '|' + Date.now());
   });
 

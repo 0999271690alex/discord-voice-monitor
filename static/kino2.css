@@ -318,7 +318,7 @@ html.app .kn-seedst .k-seed1 { display: none; }
 .kn-pseed { color: #e2ff9a; }
 .kn-vars { margin-top: 20px; }
 .kn-vars .card { background: none; border: 0; padding: 0; }
-.kn-kv { display: flex; gap: 32px; flex-wrap: wrap; padding: 16px 20px; border: 1px solid var(--line); border-radius: 14px; margin-bottom: 14px; max-width: 980px; }
+.kn-kv { display: flex; gap: 32px; flex-wrap: wrap; padding: 8px 0 18px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; margin-bottom: 14px; max-width: 980px; }
 .kn-kv span { display: flex; flex-direction: column; gap: 2px; font-size: 16px; font-weight: 600; }
 .kn-kv small { color: var(--text-3); font-size: 13px; font-weight: 400; }
 
@@ -394,8 +394,8 @@ th.kn-num { text-align: right; }
 .kn-he { font-size: 14px; color: var(--text-2); }
 .kn-hw { font-size: 13px; color: var(--text-3); }
 .kn-hb .bar { max-width: 260px; margin-top: 4px; }
-.kn-hgo { height: 40px; padding: 0 16px; font-size: 14px; }
-.kn-hgone { margin: 0; font-size: 13px; text-align: right; max-width: 220px; }
+.kn-hgo { box-sizing: border-box; justify-content: center; width: 184px; height: 36px; padding: 0 14px; font-size: 14px; white-space: nowrap; }
+.kn-hgone { margin: 0; width: 184px; font-size: 13px; text-align: center; }
 @media (max-width: 640px) {
   .kn-hi { grid-template-columns: 44px 1fr; }
   .kn-hpo { width: 44px; }
@@ -418,7 +418,7 @@ th.kn-num { text-align: right; }
 .kn-main section.card > h2, .kn-main .card > h2 { font-family: var(--display, serif); font-size: 22px; font-weight: 800; margin: 0 0 12px; }
 .kn-main .card h2:first-child { margin-top: 0; }
 .kn-main .k-btn, .kn-main .btn, .kn-main .k-later, .kn-main .k-x, .kn-main .k-tl, .kn-main .k-vote { display: inline-flex; align-items: center;
-  justify-content: center; gap: 8px; min-height: 40px; padding: 0 18px; box-sizing: border-box; border-radius: 999px; border: 0;
+  justify-content: center; gap: 8px; min-height: 36px; padding: 0 18px; box-sizing: border-box; border-radius: 999px; border: 0;
   background: rgba(128, 128, 128, .18); color: inherit; font: inherit; font-size: 14px; font-weight: 700; text-decoration: none;
   cursor: pointer; white-space: nowrap; }
 .kn-main .k-btn:hover, .kn-main .btn:hover, .kn-main .k-later:hover, .kn-main .k-x:hover, .kn-main .k-tl:hover, .kn-main .k-vote:hover {
@@ -465,7 +465,7 @@ html:not(.tv) .kn-plain .kn-main { max-width: 980px; margin: 0 auto; }
 .kn-hw b { color: var(--text-2); }
 .kn-rst { font-size: 14px; color: var(--text-2); white-space: nowrap; }
 @media (max-width: 640px) { .kn-rst { grid-column: 2; justify-self: start; } }
-@media (max-width: 640px) { .kn-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; padding: 14px 16px; } }
+@media (max-width: 640px) { .kn-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; padding: 8px 0 16px; } }
 
 /* ── банери на телефоні: картинка зверху, текст під нею (а не поверх кадру) ── */
 @media (max-width: 640px) {
@@ -962,7 +962,7 @@ html.tv .k-vote, html.tv .k-get button { height: 44px; padding: 0 18px; border-r
 html.tv .k-vote.on { border-color: var(--accent, #c6ef5f); color: var(--accent, #c6ef5f); }
 html.tv .k-vote:focus, html.tv .k-get button:focus { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); box-shadow: var(--kn-ring); outline: 0; }
 html.tv .k-roll .k-reel { min-height: 40px; }
-html.tv .kn-favtabs { margin-bottom: 12px; }
+html.tv .kn-favtabs { margin: 0 0 8px; }
 
 /* ═══ ТВ, етап 3: вхід (без меню), очікування, помилки й порожні стани ═══ */
 html.tv .kn-plain .kn-main { padding: 28px 48px 24px; margin: 0; }
@@ -1033,3 +1033,105 @@ html.tv .kn-kv:not(.kn-rkv) span { font-size: 22px; overflow-wrap: anywhere; wor
 
 /* Поле пошуку в шапці: без смужки під ним */
 .kn-hq { border-bottom: 0; }
+
+/* ── Спільна смуга керування: стан зліва, сегмент-перемикач і дії справа; усе висотою 36 px, форми 999 px ── */
+.kn-bt { display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; height: 36px; padding: 0 16px;
+  border: 0; border-radius: 999px; background: rgba(128, 128, 128, .18); color: inherit; font-family: inherit; font-weight: 700; font-size: 14px; line-height: 1; text-decoration: none;
+  cursor: pointer; white-space: nowrap; }
+.kn-bt:hover { background: rgba(128, 128, 128, .3); text-decoration: none; }
+.kn-bt.kn-acc { background: var(--accent); color: var(--accent-ink, #111); }
+.kn-bt.kn-acc:hover { filter: brightness(1.08); background: var(--accent); }
+.kn-bt:focus-visible, .kn-seg > :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.kn-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin: 0 0 18px; min-height: 36px; }
+.kn-bar .kn-grow { flex: 1 1 auto; }
+.kn-st { display: inline-flex; align-items: center; gap: 8px; height: 36px; font-size: 14px; color: var(--text-2); }
+.kn-st::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--text-3); }
+.kn-st.on::before { background: var(--good, #8fe388); }
+.kn-st.warn::before { background: var(--warn, #f5c15a); }
+.kn-seg { display: inline-flex; align-items: center; box-sizing: border-box; height: 36px; padding: 3px; border-radius: 999px; background: rgba(128, 128, 128, .18); }
+.kn-seg > a, .kn-seg > button { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; height: 30px; min-width: 72px; padding: 0 14px;
+  border: 0; border-radius: 999px; background: none; color: inherit; font-family: inherit; font-weight: 700; font-size: 14px; line-height: 1; text-decoration: none; cursor: pointer; white-space: nowrap; }
+.kn-seg > a:hover, .kn-seg > button:hover { background: rgba(128, 128, 128, .22); text-decoration: none; }
+.kn-seg > [aria-current], .kn-seg > .on, .kn-seg > [aria-pressed=true] { background: var(--text); color: var(--bg); }
+html.tv .kn-bt { height: 52px; padding: 0 24px; font-size: 20px; }
+html.tv .kn-st { height: 52px; font-size: 20px; }
+html.tv .kn-seg { height: 44px; padding: 4px; }
+html.tv .kn-seg > a, html.tv .kn-seg > button { height: 36px; min-width: 96px; font-size: 18px; }
+html.tv .kn-bar { margin: 0 0 10px; min-height: 0; }
+html.tv .kn-main .head + .kn-bar, html.tv .kn-main .kn-h + .kn-bar, html.tv .kn-main .kn-bar:first-child { margin-top: 0; }
+
+/* ── Торенти: герой зі співвідношенням, смуга «роздали / скачали», шкала рейтингу Толоки, ряд постерів, рядки ── */
+.kt-hero { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 20px clamp(24px, 5vw, 72px); align-items: end; padding: 30px 0 34px; }
+.kt-big { display: flex; flex-direction: column; }
+.kt-lbl, .kt-cap { color: var(--text-3); font-size: 14px; }
+.kt-big .k-ratio { font: 800 clamp(64px, 9vw, 128px)/1 var(--display, serif); letter-spacing: -.02em; margin: 6px 0; }
+.kt-sides { display: flex; justify-content: space-between; gap: 16px; font-size: 18px; margin-bottom: 10px; }
+.kt-sides b { color: var(--text-3); font-weight: 600; font-size: 14px; margin-right: 6px; }
+.kt-two { height: 16px; border-radius: 8px; background: var(--surface-3); overflow: hidden; }
+.kt-two i { display: block; height: 100%; border-radius: 8px; background: var(--accent); }
+.kt-live { margin: 16px 0 0; font-size: 18px; color: var(--text-2); }
+.kt-up { color: var(--accent); font-weight: 800; }
+.kt-sub { margin: 4px 0 0; color: var(--text-3); font-size: 14px; }
+.kt-tol { border-top: 1px solid var(--line); padding: 26px 0; }
+.kt-tol h2 { font: 800 22px var(--display, serif); margin: 0 0 14px; }
+.kt-rt { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; }
+.kt-rt b { font: 800 clamp(40px, 5vw, 64px)/1 var(--display, serif); }
+.kt-rt span { color: var(--text-3); font-size: 14px; }
+.kt-scale { position: relative; height: 10px; margin: 18px 0 6px; border-radius: 5px; background: var(--surface-3); }
+.kt-scale i { display: block; height: 100%; border-radius: 5px; background: var(--accent); }
+.kt-lim { position: absolute; left: 0; top: -5px; height: 20px; border-right: 2px solid var(--text); }
+.kt-ticks { display: flex; justify-content: space-between; color: var(--text-3); font-size: 12px; }
+.kt-nums { display: flex; flex-wrap: wrap; gap: 14px 44px; margin: 22px 0 14px; }
+.kt-nums dt { color: var(--text-3); font-size: 13px; }
+.kt-nums dd { margin: 2px 0 0; font-size: 22px; font-weight: 800; }
+.kt-nums small { display: block; color: var(--text-3); font-size: 13px; font-weight: 400; }
+.kt-tops { display: flex; gap: 18px; margin: 14px 0 0; padding: 0; list-style: none; overflow-x: auto; }
+.kt-top { flex: none; width: 124px; margin: 0; }
+.kt-pos { display: block; width: 124px; height: 186px; border-radius: 12px; object-fit: cover; background: var(--surface-2); }
+.kt-top b { display: block; margin-top: 8px; font-size: 16px; }
+.kt-top span:not(.kt-pos) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--text-3); font-size: 13px; line-height: 1.3; }
+.kt-rows { margin: 8px 0 0; padding: 0; list-style: none; }
+.kt-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 12px 0; margin: 0; border-bottom: 1px solid var(--line); }
+.kt-row:last-child { border-bottom: 0; }
+.kt-main { min-width: 0; }
+.kt-main b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kt-main span { display: block; margin-top: 3px; color: var(--text-3); font-size: 13px; }
+.kt-up2 { text-align: right; min-width: 150px; font-size: 13px; color: var(--text-3); }
+.kt-up2 b { display: block; color: var(--text); font-size: 16px; }
+.kt-up2 .bar { width: 150px; margin: 6px 0 4px auto; min-width: 0; }
+.kt-up2 .bar i { background: var(--accent); }
+.kt-tol + .card, .kt-hero + .kt-tol { margin-top: 0; }
+.kn-main > .k-why { margin-top: 8px; }
+@media (max-width: 720px) {
+  .kt-hero { grid-template-columns: 1fr; padding: 22px 0 26px; }
+  .kt-top { width: 100px; } .kt-pos { width: 100px; height: 150px; }
+  .kt-row { grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; }
+  .kt-up2 { grid-column: 2; display: flex; align-items: center; gap: 10px; text-align: left; min-width: 0; }
+  .kt-up2 b { display: inline; font-size: 14px; }
+  .kt-up2 .bar { flex: 1 1 60px; width: auto; margin: 0; }
+}
+html.tv .kt-hero { padding: 18px 0 22px; }
+html.tv .kt-sides, html.tv .kt-live { font-size: 22px; }
+html.tv .kt-lbl, html.tv .kt-cap, html.tv .kt-sub, html.tv .kt-main span, html.tv .kt-up2, html.tv .kt-top span:not(.kt-pos) { font-size: 18px; }
+html.tv .kt-main b { font-size: 22px; }
+html.tv .kt-up2 b { font-size: 22px; }
+html.tv .kt-row:focus, html.tv .kt-top:focus { background: var(--surface-2); border-radius: 12px; }
+
+/* підказка «хто дивився» на «разом» в історії (наведення / фокус) */
+.kn-vw { display: none; position: absolute; z-index: 5; left: 0; top: 100%; margin-top: 6px; padding: 12px 14px; gap: 8px 14px; flex-wrap: wrap; width: max-content; max-width: min(520px, 86vw);
+  background: var(--surface-2); border-radius: 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+.kn-vc { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; white-space: nowrap; }
+.kn-vc img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; background: var(--surface-3); }
+html.tv .kn-vc { font-size: 20px; } html.tv .kn-vc img { width: 32px; height: 32px; }
+html.tv .kn-vw { padding: 16px 20px; }
+.kn-barnote { margin: -8px 0 16px; }
+html.tv .kn-seg > a:focus, html.tv .kn-seg > button:focus, html.tv .kn-bt:focus { background: var(--kn-on); color: var(--kn-onfg); }
+.kn-main .head + .kn-bar, .kn-main .kn-h + .kn-bar, .kn-main .kn-bar:first-child { margin-top: 14px; }
+.kn-tg { position: relative; cursor: default; }
+.kn-tg .kn-vwi { top: 100%; left: 0; display: none; margin-top: 4px; font-weight: 400; }
+.kn-tg:hover .kn-vwi, .kn-tg:focus .kn-vwi, .kn-tg:focus-within .kn-vwi { display: flex; }
+@media (hover: none), (max-width: 720px) { html:not(.tv) .kn-tg .kn-vwi { display: none !important; } html:not(.tv) .kn-tg:focus .kn-vwi { display: flex !important; } }
+.kn-how { display: inline-flex; align-items: center; height: 36px; padding: 0 4px; color: var(--text-2); font-size: 14px; text-decoration: none; }
+.kn-how:hover { color: var(--text); text-decoration: underline; }
+.kn-howp { margin: 14px 0 0; }
+html.tv .kn-how { height: 44px; padding: 0 12px; font-size: 20px; border-radius: 12px; }

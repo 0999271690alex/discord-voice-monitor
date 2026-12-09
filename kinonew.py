@@ -693,19 +693,10 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
     return K.kpage("Кінозал", "".join(parts), user)
 
 
-_RE_WHY = re.compile(r'<details[^>]*><summary>(.*?)</summary>(.*)</details>$', re.S)
-
-
 def _why(open_: bool = False) -> str:
-    """«Навіщо нам роздавач»: на ТВ — не details, а підпис + один блок довгого тексту з прокруткою (.kn-scrl, правило 12)."""
-    html_ = K.seed_why(open_)
-    if not on_tv():
-        return html_
-    m = _RE_WHY.match(html_)
-    if not m:
-        return html_
-    body = re.sub(r'</?a\b[^>]*>', "", m.group(2))        # посилання всередині тексту — не цілі фокуса
-    return f'<h3 class="kn-sh3">{m.group(1)}</h3><div class="kn-scrl" tabindex="0" aria-label="Навіщо нам роздавач">{body}</div>'
+    """«Як це працює ›» — посилання на довідку про роздавач (/kino/quality#seeding); сам текст — там.
+    На ТВ це звичайне посилання: ловить фокус і відкриває сторінку довідки."""
+    return K.seed_why(open_)
 
 
 def _seed_rank_rows(limit: int | None = None) -> str:
@@ -749,8 +740,8 @@ FAV_TABS = [("mine", "Моє", "/kino/fav"), ("common", "Спільне", "/kino
 
 
 def fav_tabs(cur: str) -> str:
-    return ('<nav class="kn-pills kn-favtabs" aria-label="Улюблене">' + "".join(
-        f'<a href="{h}"{" aria-current=page class=on" if k == cur else ""}>{v}</a>' for k, v, h in FAV_TABS) + "</nav>")
+    return ('<div class="kn-bar kn-favtabs"><nav class="kn-seg" aria-label="Улюблене">' + "".join(
+        f'<a href="{h}"{" aria-current=page" if k == cur else ""}>{v}</a>' for k, v, h in FAV_TABS) + "</nav></div>")
 
 
 def _fav_card(r: dict, n: int) -> str:
@@ -942,8 +933,8 @@ KINDS = [("all", "Усе"), ("movie", "Фільми"), ("series", "Серіал�
 
 
 def _pills(base: str, cur: str, opts: list, key: str, keep: str = "") -> str:
-    return f'<nav class="kn-pills" aria-label="{"Сортування" if key == "s" else "Що показувати"}">' + "".join(
-        f'<a href="{base}?{key}={k}{keep}"{" aria-current=true class=on" if k == cur else ""}>{v}</a>' for k, v in opts) + "</nav>"
+    return f'<nav class="kn-seg" aria-label="{"Сортування" if key == "s" else "Що показувати"}">' + "".join(
+        f'<a href="{base}?{key}={k}{keep}"{" aria-current=true" if k == cur else ""}>{v}</a>' for k, v in opts) + "</nav>"
 
 
 def _sort_pills(base: str, cur: str, opts: list) -> str:
@@ -1018,7 +1009,7 @@ async def kino_seeds(request: Request, s: str = "new"):
     cards = "".join(seed_card(g) for g in grs)
     if on_tv():
         # ТВ (макет 03): полиця «Скоро зникнуть» → рейтинг (5 рядків + «Увесь рейтинг ›») → «Усі роздачі» з сортуванням і сіткою
-        parts = [_head("Роздаємо", sub)]
+        parts = [_head("Роздаємо", sub), f'<p class="kn-howp">{K.SEED_HOW}</p>']
         soon = sorted(grs, key=lambda g: K.seed_main(g)["added"])[:8]
         if soon:
             parts.append('<section class="kn-sec"><h2>Скоро зникнуть</h2><div class="kn-row">'
@@ -1034,7 +1025,7 @@ async def kino_seeds(request: Request, s: str = "new"):
         if cards:
             parts.append(f'<p class="kn-end">Це все · {len(grs)} назв</p>')
         return K.kpage("Роздаємо", "".join(parts), user)
-    parts = [_head("Роздаємо", sub, '<a class="kn-btn kn-ghost" href="/kino/torrents">Рейтинг роздач ›</a>'),
+    parts = [_head("Роздаємо", sub),
              _hold_panel(request, user),
              '<p class="kn-lead">Популярне з Толоки, яке наш роздавач зараз роздає. Дивитись можна одразу; '
              'сподобалось — на сторінці «Забрати назавжди», і воно лишиться в кінозалі.</p>']
@@ -1046,20 +1037,25 @@ async def kino_seeds(request: Request, s: str = "new"):
 
 
 def _hold_panel(request: Request, user: dict) -> str:
-    """Лише для адмінів (власник або роль з правами адміна): зупинити/відновити віддачу всіх роздач."""
-    if not W.dirs.is_admin(W.guild_id(), user["id"]):
-        return ""
+    """Смуга керування під заголовком: стан роздач зліва; справа — перемикач «Роздають | Пауза» (лише для адмінів:
+    власник або роль з правами адміна) і акцентна пілюля «Рейтинг роздач ›»."""
     st = K.seeds_state()
-    txt = {"on": "Роздачі працюють. Якщо диск не встигає під час перегляду — сайт сам їх зупиняє, поки хтось дивиться.",
-           "auto": "⏸ Роздачі тимчасово зупинені самі: диск не встигав під час перегляду. Відновляться, коли всі підуть.",
-           "hold": "⏸ Роздачі зупинені вручну й не відновляться самі, поки не натиснеш «Відновити»."}[st]
-    if st == "on":
-        btn, act = "⏸ Зупинити роздачі", "pause"
-    else:
-        btn, act = "▶ Відновити роздачі", "resume"
-    return (f'<form class="kn-hold" method="post" action="/kino/seeds/hold"><input type="hidden" name="csrf" '
-            f'value="{esc(K.csrf_token(request))}"><input type="hidden" name="act" value="{act}">'
-            f'<span class="kn-hint">{esc(txt)}</span> <button type="submit" class="kn-btn kn-ghost">{btn}</button></form>')
+    txt = {"on": "Роздачі працюють",
+           "auto": "Роздачі тимчасово зупинені: диск не встигав під час перегляду",
+           "hold": "Роздачі зупинені вручну"}[st]
+    why = {"on": "Якщо диск не встигає під час перегляду — сайт сам їх зупиняє, поки хтось дивиться.",
+           "auto": "Відновляться самі, коли всі підуть.",
+           "hold": "Не відновляться самі, поки не обереш «Роздають»."}[st]
+    seg = ""
+    if W.dirs.is_admin(W.guild_id(), user["id"]):
+        on = st == "on"
+        seg = (f'<form class="kn-seg" method="post" action="/kino/seeds/hold" aria-label="Роздачі"><input type="hidden" name="csrf" '
+               f'value="{esc(K.csrf_token(request))}">'
+               f'<button type="{"button" if on else "submit"}" name="act" value="resume"{" aria-pressed=true" if on else ""}>Роздають</button>'
+               f'<button type="{"submit" if on else "button"}" name="act" value="pause"{"" if on else " aria-pressed=true"}>Пауза</button></form>')
+    return (f'<div class="kn-bar"><span class="kn-st {"on" if st == "on" else "warn"}" title="{esc(why)}">{esc(txt)}</span>'
+            f'<span class="kn-grow"></span>{K.SEED_HOW}{seg}<a class="kn-bt kn-acc" href="/kino/rating">Рейтинг роздач ›</a></div>'
+            + ("" if st == "on" else f'<p class="kn-hint kn-barnote">{esc(why)}</p>'))
 
 
 @app.post("/kino/seeds/hold")
@@ -1682,6 +1678,13 @@ def _history_tv(rows: list, who_f: str, uid: int, pills: str) -> str:
     return "".join(parts)
 
 
+def _who_seg(cur: str) -> str:
+    """Перемикач «Моя | Усіх» для історії (сегмент однакової висоти зі смугою керування)."""
+    on = lambda k: ' aria-current="page"' if k == cur else ""
+    return (f'<nav class="kn-seg" aria-label="Чия історія"><a href="/kino/history?who=me"{on("me")}>Моя</a>'
+            f'<a class="kn-all" href="/kino/history?who=all"{on("all")}>Усіх</a></nav>')
+
+
 async def history(request: Request, user: dict):
     uid = user["id"]
     who_f = request.query_params.get("who", "me")
@@ -1696,7 +1699,7 @@ async def history(request: Request, user: dict):
         sql += " AND w.ts>?"
         args += (time.time() - 46 * 86400,)
     rows = core.db.q(sql + " ORDER BY w.ts DESC", args)
-    pills = _pills("/kino/history", who_f, [("me", "Моя"), ("all", "Усіх")], "who")
+    pills = _who_seg(who_f)
     if on_tv():
         return K.kpage("Історія", _history_tv(rows, who_f, uid, pills), user)
 
@@ -1708,7 +1711,7 @@ async def history(request: Request, user: dict):
 
     head = _head("Історія", "що дивились і скільки часу")
     if not rows:
-        return K.kpage("Історія", head + f'<div class="kn-sh">{pills}</div>'
+        return K.kpage("Історія", head + f'<div class="kn-bar">{pills}</div>'
                        + '<p class="muted">Ще нічого не дивились — саме час почати.</p>', user)
     total = sum(secs(r) for r in rows)
     eps_done = {(r["item_id"], r["n"]) for r in rows if done(r)}
@@ -1723,7 +1726,7 @@ async def history(request: Request, user: dict):
           f'<span><small>Переглянуто</small>{plural(len(eps_done), "серія чи фільм", "серії чи фільми", "серій і фільмів")}</span>'
           f'<span><small>Різних назв</small>{len(titles)}</span>'
           + (f'<span><small>Глядачів</small>{len(people)}</span>' if who_f == "all" else "") + '</div>')
-    parts = [head, f'<div class="kn-sh">{pills}</div>', kv]
+    parts = [head, f'<div class="kn-bar">{pills}</div>', kv]
     if who_f == "all":
         peak = max(p["secs"] for p in people.values()) or 1
         trs = "".join(
@@ -1763,7 +1766,13 @@ async def history(request: Request, user: dict):
                 act = '<p class="kn-hint kn-hgone">Уже прибрали з кінозалу</p>'
             who = ", ".join(f'{esc(W.dirs.name(x["uid"]))} · {K.fmt_hours(secs(x))}{" ✓" if done(x) else ""}'
                             for x in sorted(g["who"], key=lambda x: -secs(x)))
-            together = '<span class="kn-pill">👥 разом</span>' if len(g["who"]) > 1 else ""
+            together = ""
+            if len(g["who"]) > 1:                       # «разом»: наведення / фокус показує, хто саме дивився цю серію
+                vs = "".join(f'<span class="kn-vc"><img src="{esc(W.dirs.avatar(x["uid"], 32))}" alt="" width="22" height="22">'
+                             f'{esc(W.dirs.name(x["uid"]))}</span>'
+                             for x in sorted(g["who"], key=lambda x: -secs(x)))
+                together = (f'<span class="kn-pill kn-tg" tabindex="0" aria-label="Дивились разом">👥 разом'
+                            f'<span class="kn-vw kn-vwi" role="tooltip">{vs}</span></span>')
             title = esc(r["title"]) + (f" ({r['year']})" if r["year"] else "")
             link = f'<a href="/kino/{iid}?n={n}">{title}</a>' if ready else title
             bar = W.bar(pct, 100) if mine and pct else ""
