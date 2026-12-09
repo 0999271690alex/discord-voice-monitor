@@ -20,7 +20,7 @@ body.kn-body > .top, body.kn-body > footer, body.kn-body > .skip { display: none
 main.knm { max-width: none; padding: 0; }
 .kn { display: flex; align-items: stretch; min-height: 100vh; }
 .kn-main { flex: 1; min-width: 0; padding: 0 48px 64px; }
-.kn-rail { width: 84px; flex: none; position: sticky; top: 0; height: 100vh; z-index: 15; }
+.kn-rail { width: 84px; flex: none; position: sticky; top: 0; height: 100vh; z-index: 26; }
 .kn-rin { position: absolute; left: 0; top: 0; bottom: 0; width: 84px; background: var(--kn-rail);
   display: flex; flex-direction: column; gap: 8px; padding: 18px 14px; box-sizing: border-box;
   transition: width .18s ease-out, box-shadow .18s; }
