@@ -1032,3 +1032,6 @@ html.tv .kn-kv:not(.kn-rkv) span { font-size: 22px; overflow-wrap: anywhere; wor
 .kn-flat .card .card, .kn-flat .card details, .kn-flat .kpis .kpi, .kn-flat .kpis > .card { background: none; border: 0; border-radius: 0; box-shadow: none; padding-left: 0; padding-right: 0; }
 .kn-flat .kpis { gap: 8px 40px; }
 .kn-flat .card h2 { margin-top: 0; }
+
+/* Поле пошуку в шапці: без смужки під ним */
+.kn-hq { border-bottom: 0; }
