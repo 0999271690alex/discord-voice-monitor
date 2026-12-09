@@ -2484,7 +2484,7 @@ async def kino_torrents(request: Request):
         parts.append('<section class="card"><h2>Роздачі в qBittorrent</h2>'
                      + W.table("Роздачі", ["Назва", "Стан", "#Скачано", "#Роздано", "", "#Рейтинг", "#Сіди / лічери",
                                            "#Віддаємо"], trs) + "</section>")
-    return kpage("Торенти", '<div class="kn-flat">' + "".join(parts) + "</div>", user)
+    return kpage("Торенти", "".join(parts), user)
 
 
 async def find_src(it) -> tuple[str | None, list]:
