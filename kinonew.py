@@ -381,8 +381,10 @@ def _backdrop(it) -> str | None:
         return None
 
 
-def _ready_groups(gid: int, kind: str | None = None) -> list[tuple[dict, list]]:
-    rows = core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND state='ready' ORDER BY COALESCE(ready_ts, ts) DESC",
+def _ready_groups(gid: int, kind: str | None = None, loading: bool = False) -> list[tuple[dict, list]]:
+    """Групи записів кінозалу. loading=True — додати й ті, що вже качаються/готуються (для Каталогу: з позначкою «качається»)."""
+    states = "'ready','downloading','processing'" if loading else "'ready'"
+    rows = core.db.q(f"SELECT * FROM kino_items WHERE guild_id=? AND state IN ({states}) ORDER BY COALESCE(ready_ts, ts) DESC",
                      (gid,))
     groups: dict = {}
     order = []
@@ -391,7 +393,7 @@ def _ready_groups(gid: int, kind: str | None = None) -> list[tuple[dict, list]]:
         if gk not in groups:
             order.append(gk)
         groups.setdefault(gk, []).append(it)
-    out = [(groups[gk][0], groups[gk]) for gk in order]
+    out = [(next((x for x in groups[gk] if x["state"] == "ready"), groups[gk][0]), groups[gk]) for gk in order]
     return [x for x in out if kind is None or (x[0]["kind"] or "movie") == kind]
 
 
@@ -410,6 +412,10 @@ def card(href: str, it, tag: str = "", sub: str = "", extra: str = "") -> str:
 
 
 def item_card(it, grp: list, seen: dict) -> str:
+    if it["state"] != "ready":                         # лише качається: відкриваємо сторінку прогресу, дивитись ще нема чого
+        pct = int(100 * (it["pct"] or 0))
+        return card(f"/kino/manage/{it['id']}", it, f"⬇ {pct}%",
+                    " · ".join(b for b in (str(it["year"] or ""), "качається") if b))
     files = [f for x in grp for f in K.meta_of(x).get("files", [])]
     tag = ""
     if any("2160" in (K.quality(f) or "") or (f.get("height") or 0) >= 2000 for f in files):
@@ -973,7 +979,7 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
         return deny
     s = s if s in dict(SORTS_SER) else "new"
     t = t if t in dict(KINDS) else "all"
-    groups = _ready_groups(W.guild_id(), None if t == "all" else t)
+    groups = _ready_groups(W.guild_id(), None if t == "all" else t, loading=True)
     # Жанри — лише з того, що вже лежить у meta запису (kino_items.meta.genres); у TMDB заради цього не ходимо
     genres = sorted({x for it, _ in groups for x in (K.meta_of(it).get("genres") or []) if isinstance(x, str)})
     g = g if g in genres else ""
