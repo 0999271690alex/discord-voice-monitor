@@ -1033,10 +1033,11 @@ async def black_mark(m: discord.Member) -> None:
 
 @bot.event
 async def on_guild_channel_delete(ch: discord.abc.GuildChannel):
-    if not is_trap(ch):
+    if not (is_trap(ch) or ch.id in _trap_ids):       # перейменований канал за назвою вже не впізнати — за id
         return
     try:
-        new = await ch.clone(reason="10й не можна видалити 😈")
+        new = await ch.clone(name=TRAP_NAME, reason="10й не можна видалити 😈")
+        trap_ids_add(new.id)
         log.info("10й: видалили — створив знову (%s)", new.id)
     except discord.HTTPException as e:
         log.warning("10й: не вийшло створити знову: %s", e)
@@ -1082,11 +1083,85 @@ async def who_renamed(ch) -> discord.Member | None:
     await asyncio.sleep(1.5)              # запис в аудиті з'являється не миттєво
     try:
         async for e in ch.guild.audit_logs(limit=10, action=discord.AuditLogAction.channel_update):
-            if e.target and e.target.id == ch.id and hasattr(e.before, "name") and e.before.name == TRAP_NAME:
-                return e.user if isinstance(e.user, discord.Member) else ch.guild.get_member(e.user.id) if e.user else None
+            if not e.target or e.target.id != ch.id or not e.user or e.user.bot:
+                continue                  # чужий канал або це ми самі повертали ім'я
+            nm = getattr(e.after, "name", None)
+            if nm is not None and nm != TRAP_NAME:
+                return e.user if isinstance(e.user, discord.Member) else ch.guild.get_member(e.user.id)
     except discord.HTTPException as e:
         log.warning("10й: аудит недоступний: %s", e)
     return None
+
+
+# Id каналів-пасток пам'ятаємо окремо (файл): коли канал уже перейменований, за назвою його не впізнати,
+# а Discord дозволяє лише 2 перейменування за 10 хв — тож повернути ім'я можна не одразу, а чекаючи.
+_trap_ids: set[int] = set()
+_ren_busy: set[int] = set()
+
+
+def _ids_file() -> str:
+    return os.path.join(os.path.dirname(MARK_STATE), "trap_ids.json")
+
+
+def trap_ids_load() -> None:
+    try:
+        with open(_ids_file(), encoding="utf-8") as f:
+            _trap_ids.update(int(x) for x in json.load(f))
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def trap_ids_add(cid: int) -> None:
+    if cid in _trap_ids:
+        return
+    _trap_ids.add(cid)
+    try:
+        os.makedirs(os.path.dirname(_ids_file()), exist_ok=True)
+        with open(_ids_file(), "w", encoding="utf-8") as f:
+            json.dump(sorted(_trap_ids), f)
+    except OSError as e:
+        log.warning("10й: не вдалось зберегти id каналу: %s", e)
+
+
+async def ren_restore(ch) -> bool:
+    """Повернути назву «10й». Discord обмежує перейменування каналу (2 за 10 хв) — тому пробуємо знову, доки не вийде."""
+    if ch.id in _ren_busy:
+        return True                       # вже повертаємо
+    _ren_busy.add(ch.id)
+    try:
+        for _ in range(8):
+            cur = ch.guild.get_channel(ch.id)
+            if cur is None or cur.name == TRAP_NAME:
+                return True
+            try:
+                await cur.edit(name=TRAP_NAME, reason="10й не можна перейменувати 😈")   # при ліміті discord.py сам чекає
+                log.info("10й: ім'я повернуто")
+            except discord.HTTPException as e:
+                log.warning("10й: не вийшло повернути ім'я (%s), пробую ще", e)
+                await asyncio.sleep(180)
+        return False
+    finally:
+        _ren_busy.discard(ch.id)
+
+
+async def ren_handle(ch) -> None:
+    ok = await ren_restore(ch)
+    m = await who_renamed(ch)
+    if m is None or m.bot:
+        return
+    now = time.time()
+    tries = _ren_tries[m.id] = [t for t in _ren_tries[m.id] if now - t < REN_WINDOW] + [now]
+    k = min(len(tries), REN_TRIES)
+    if len(tries) >= REN_TRIES:
+        _ren_tries.pop(m.id, None)            # далі знову з першого
+        t = asyncio.create_task(ren_signal(m))
+        _trap_tasks.add(t)
+        t.add_done_callback(_trap_tasks.discard)
+    try:
+        await ch.send(random.choice(REN_SAY[k]).format(m=m.mention), delete_after=REN_SAY_TTL,
+                      allowed_mentions=discord.AllowedMentions(users=[m]))
+    except discord.HTTPException as e:
+        log.warning("10й: не вийшло написати в чат: %s", e)
 
 
 RENAME_ROLE = os.getenv("TRAP_RENAME_ROLE", "Антон")   # має збігатися з bot.py (там вона дає приховану ачівку 🧻 Гандон)
@@ -1107,31 +1182,15 @@ async def ren_signal(m: discord.Member) -> None:
 
 @bot.event
 async def on_guild_channel_update(before: discord.abc.GuildChannel, after: discord.abc.GuildChannel):
-    if not (isinstance(before, (discord.VoiceChannel, discord.StageChannel)) and before.name == TRAP_NAME
-            and after.name != TRAP_NAME):
+    if not isinstance(after, (discord.VoiceChannel, discord.StageChannel)):
         return
-    try:
-        await after.edit(name=TRAP_NAME, reason="10й не можна перейменувати 😈")
-        log.info("10й: перейменували на «%s» — повернув ім'я", after.name)
-    except discord.HTTPException as e:
-        log.warning("10й: не вийшло повернути ім'я: %s", e)
+    if before.name == TRAP_NAME:
+        trap_ids_add(after.id)
+    if after.id not in _trap_ids or after.name == TRAP_NAME or before.name == after.name:
         return
-    m = await who_renamed(after)
-    if m is None or m.bot:
-        return
-    now = time.time()
-    tries = _ren_tries[m.id] = [t for t in _ren_tries[m.id] if now - t < REN_WINDOW] + [now]
-    k = min(len(tries), REN_TRIES)
-    if len(tries) >= REN_TRIES:
-        _ren_tries.pop(m.id, None)            # далі знову з першого
-        t = asyncio.create_task(ren_signal(m))
-        _trap_tasks.add(t)
-        t.add_done_callback(_trap_tasks.discard)
-    try:
-        await after.send(random.choice(REN_SAY[k]).format(m=m.mention), delete_after=REN_SAY_TTL,
-                         allowed_mentions=discord.AllowedMentions(users=[m]))
-    except discord.HTTPException as e:
-        log.warning("10й: не вийшло написати в чат: %s", e)
+    t = asyncio.create_task(ren_handle(after))    # не блокуємо події: повернення імені може чекати ліміт Discord
+    _trap_tasks.add(t)
+    t.add_done_callback(_trap_tasks.discard)
 
 
 # ─── Чорна мітка → засідка ──────────────────────────────────────────────────
@@ -1349,7 +1408,22 @@ async def on_ready():
     bot.add_view(RolePanel())                     # кнопки в #ролі працюють і після перезапуску
     if not getattr(bot, "_marks_task", None):
         bot._marks_task = asyncio.create_task(marks_loop())
+    trap_ids_load()
     for g in bot.guilds:
+        for ch in [*g.voice_channels, *g.stage_channels]:
+            if ch.name == TRAP_NAME:
+                trap_ids_add(ch.id)
+            elif ch.id in _trap_ids:          # поки бот спав, його перейменували — повертаємо ім'я
+                t = asyncio.create_task(ren_restore(ch))
+                _trap_tasks.add(t)
+                t.add_done_callback(_trap_tasks.discard)
+        if not any(c.name == TRAP_NAME for c in [*g.voice_channels, *g.stage_channels]):
+            try:                               # «10й» зник (видалили, поки бот не бачив) — створюємо знову
+                nc = await g.create_voice_channel(TRAP_NAME, reason="10й не можна видалити 😈")
+                trap_ids_add(nc.id)
+                log.info("10й: каналу не було — створив (%s)", nc.id)
+            except discord.HTTPException as e:
+                log.warning("10й: не вийшло створити канал: %s", e)
         await ensure_channel(g)
         await ensure_self_roles(g)
         await ensure_welcome(g)
