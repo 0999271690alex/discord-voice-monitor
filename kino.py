@@ -250,6 +250,22 @@ class Qbit:
         except KinoError:
             await self.call("POST", "/torrents/start", data={"hashes": h})   # qBittorrent 5
 
+    async def pause_many(self, hashes: list[str]) -> None:
+        if hashes:
+            h = "|".join(hashes)
+            try:
+                await self.call("POST", "/torrents/pause", data={"hashes": h})
+            except KinoError:
+                await self.call("POST", "/torrents/stop", data={"hashes": h})     # qBittorrent 5
+
+    async def resume_many(self, hashes: list[str]) -> None:
+        if hashes:
+            h = "|".join(hashes)
+            try:
+                await self.call("POST", "/torrents/resume", data={"hashes": h})
+            except KinoError:
+                await self.call("POST", "/torrents/start", data={"hashes": h})
+
     async def delete(self, h: str, files: bool = True) -> None:
         await self.call("POST", "/torrents/delete", data={"hashes": h, "deleteFiles": "true" if files else "false"})
 

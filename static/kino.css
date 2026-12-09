@@ -565,3 +565,8 @@ details.k-hist[hidden] { display: none; }
   .k-item { flex-wrap: wrap; }
   .k-item .k-acts { flex: 1 1 100%; flex-wrap: wrap; }
 }
+
+/* Роздачі в qBittorrent: мініатюра постера перед назвою */
+.k-tn { display: flex; align-items: center; gap: 12px; }
+.k-tp { flex: none; width: 34px; height: 50px; border-radius: 5px; object-fit: cover; background: rgba(128, 128, 128, .18); }
+.k-tp0 { display: inline-block; }

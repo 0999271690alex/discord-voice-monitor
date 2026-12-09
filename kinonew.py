@@ -1057,6 +1057,7 @@ async def kino_seeds(request: Request, s: str = "new"):
             parts.append(f'<p class="kn-end">Це все · {len(grs)} назв</p>')
         return K.kpage("Роздаємо", "".join(parts), user)
     parts = [_head("Роздаємо", sub, '<a class="kn-btn kn-ghost" href="/kino/torrents">Рейтинг роздач ›</a>'),
+             _hold_panel(request, user),
              '<p class="kn-lead">Популярне з Толоки, яке наш роздавач зараз роздає. Дивитись можна одразу; '
              'сподобалось — на сторінці «Забрати назавжди», і воно лишиться в кінозалі.</p>']
     parts.append(f'<section class="kn-sec"><div class="kn-sh"><h2>Усі роздачі</h2>{_sort_pills("/kino/seeds", s, SORTS_SEED)}</div>'
@@ -1064,6 +1065,47 @@ async def kino_seeds(request: Request, s: str = "new"):
                     '<p class="muted">Зараз порожньо — роздавач візьме щось нове протягом кількох годин.</p>') + '</section>')
     parts.append(_busy_html(W.guild_id()))
     return K.kpage("Роздаємо", "".join(parts), user)
+
+
+def _hold_panel(request: Request, user: dict) -> str:
+    """Лише для адмінів (власник або роль з правами адміна): зупинити/відновити віддачу всіх роздач."""
+    if not W.dirs.is_admin(W.guild_id(), user["id"]):
+        return ""
+    st = K.seeds_state()
+    txt = {"on": "Роздачі працюють. Якщо диск не встигає під час перегляду — сайт сам їх зупиняє, поки хтось дивиться.",
+           "auto": "⏸ Роздачі тимчасово зупинені самі: диск не встигав під час перегляду. Відновляться, коли всі підуть.",
+           "hold": "⏸ Роздачі зупинені вручну й не відновляться самі, поки не натиснеш «Відновити»."}[st]
+    if st == "on":
+        btn, act = "⏸ Зупинити роздачі", "pause"
+    else:
+        btn, act = "▶ Відновити роздачі", "resume"
+    return (f'<form class="kn-hold" method="post" action="/kino/seeds/hold"><input type="hidden" name="csrf" '
+            f'value="{esc(K.csrf_token(request))}"><input type="hidden" name="act" value="{act}">'
+            f'<span class="kn-hint">{esc(txt)}</span> <button type="submit" class="kn-btn kn-ghost">{btn}</button></form>')
+
+
+@app.post("/kino/seeds/hold")
+async def kino_seeds_hold(request: Request):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    form = await K.post_form(request)
+    if form is None or not W.dirs.is_admin(W.guild_id(), user["id"]):
+        return RedirectResponse("/kino/seeds", status_code=303)
+    act = (form.get("act") or [""])[0] if isinstance(form.get("act"), list) else form.get("act")
+    try:
+        if act == "pause":
+            core.db.set_meta(K.HOLD_KEY, "1")
+            n = await K.pause_seeding()
+            K.flash(request, f"⏸ Роздачі зупинено ({n} торентів).")
+        elif act == "resume":
+            core.db.set_meta(K.HOLD_KEY, "0")
+            n = await K.resume_seeding()
+            K.flash(request, f"▶ Роздачі відновлено ({n} торентів).")
+        core.log.warning("kino: %s %s seeds via site", user["id"], act)
+    except (kino.KinoError, httpx.HTTPError) as e:
+        K.flash(request, f"❌ {e}")
+    return RedirectResponse("/kino/seeds", status_code=303)
 
 
 # ─── Пошук: у нас + TMDB ────────────────────────────────────────────────────

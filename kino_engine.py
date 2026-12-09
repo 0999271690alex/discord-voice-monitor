@@ -600,7 +600,7 @@ async def autoseed(db, gid: int) -> list[str]:
                        + (" — у кінозалі лишається" if kept else ""))
         else:
             keep.append(t)
-    if len(keep) >= SEED_COUNT:
+    if len(keep) >= SEED_COUNT or db.meta("seed_hold") == "1":     # зупинено вручну — нових не беремо
         return log
     used = sum(t.get("size") or 0 for t in keep)
     free = await free_bytes(db, gid)

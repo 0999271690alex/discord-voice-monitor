@@ -1326,7 +1326,6 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 <button type="button" class="k-skipintro" id="kskip" hidden>⏭ Пропустити заставку</button>
 {f'<a class="k-skipintro k-nextep" id="knext" href="{esc(next_href)}" hidden>Наступна серія ➜</a>' if next_href else ""}
 <div class="k-flies" id="kflies" aria-hidden="true"></div>
-{kinofun.react_bar()}
 </div>
 <div class="k-ctl">
  <button type="button" class="k-room" id="kroom" aria-pressed="true" title="Пауза, перемотка й старт — у всіх однаково">👥 Разом</button>
@@ -1454,7 +1453,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 <section class="card"><h2>{"Хто дивився цю серію" if it["kind"] == "series" else "Хто дивився"}</h2>{who}</section>
 </aside>"""
     note = "" if via_tailnet(request) else tailnet_note()
-    heat = kinofun.heatmap(iid, n, f.get("duration") or 0)
+    heat = ""                                        # теплову карту й панель емодзі прибрано (за бажанням власника)
     extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
     qual = await item_quality(it, f, n)
     hold = (it["hash"] and core.db.meta(f"seedhold:{it['hash']}") == "1")
@@ -1647,6 +1646,37 @@ def safe_name(s: str) -> str:
 # Інакше роздавання (50+ Мбіт/с) забиває домашній вихідний канал, і в друзів поза домом відео підвисає.
 WATCH_UP_KB = int(os.getenv("KINO_WATCH_UP_KB", "2560"))
 _thr: dict = {"task": None, "last": 0.0}
+_dw: dict = {"run": 0}                              # скільки замірів підряд диск «не встигає»
+HOLD_KEY = "seed_hold"                              # "1" — роздачі зупинено вручну (адміном), саме не відновлюються
+AUTO_KEY = "seed_paused"                            # JSON-список хешів, які зупинили ми (щоб потім відновити саме їх)
+UP_STATES = ("uploading", "stalledUP", "forcedUP", "queuedUP")
+DL_STATES = ("downloading", "stalledDL", "forcedDL", "queuedDL")
+
+
+def seeds_state() -> str:
+    """on — працюють; auto — зупинені самі (диск не встигав); hold — зупинені вручну."""
+    if core.db.meta(HOLD_KEY) == "1":
+        return "hold"
+    return "auto" if json.loads(core.db.meta(AUTO_KEY) or "[]") else "on"
+
+
+async def pause_seeding(downloads: bool = False) -> int:
+    """Зупинити віддачу (і, якщо downloads, докачування) в qBittorrent; запамʼятати, що саме, щоб відновити лише це."""
+    q = kino_engine.qbit()
+    states = UP_STATES + (DL_STATES if downloads else ())
+    hs = [t["hash"] for t in await q.all() if (t.get("state") or "") in states]
+    await q.pause_many(hs)
+    had = json.loads(core.db.meta(AUTO_KEY) or "[]")
+    core.db.set_meta(AUTO_KEY, json.dumps(sorted(set(had) | set(hs))))
+    return len(hs)
+
+
+async def resume_seeding() -> int:
+    q = kino_engine.qbit()
+    hs = json.loads(core.db.meta(AUTO_KEY) or "[]")
+    await q.resume_many(hs)
+    core.db.set_meta(AUTO_KEY, "[]")
+    return len(hs)
 DISK = os.getenv("KINO_DISK", "sdb")                 # диск кінозалу (той самий, що роздає)
 
 
@@ -1687,6 +1717,7 @@ def disk_watch(prev: tuple | None) -> tuple | None:
     agg["bad"] = agg.get("bad", 0) + bad
     agg["run"] = agg.get("run", 0) + 1 if bad else 0
     agg["runmax"] = max(agg.get("runmax", 0), agg["run"])
+    _dw["run"] = agg["run"]
     agg["wr"] = agg.get("wr", 0) + (writes > 0)
     core.db.set_meta(key, json.dumps(agg))
     return cur
@@ -1701,10 +1732,29 @@ def watching_ping() -> None:
 async def _throttle_loop() -> None:
     q = kino_engine.qbit()
     ds = None
+    deep: dict = {}
     while True:
         busy = time.monotonic() - _thr["last"] < 90 or any(r.peers for r in rooms.values())
         if busy:
             ds = disk_watch(ds)
+        try:                                             # диск не встигає — зупиняємо віддачу, а за ще 2 хв і докачування
+            if busy and core.db.meta(HOLD_KEY) != "1":
+                if _dw["run"] >= 2 and not deep.get("up"):
+                    deep["up"] = True
+                    n = await pause_seeding()
+                    core.log.warning("kino: диск не встигає (%s замірів) — зупинено %s торентів віддачі", _dw["run"], n)
+                    day = f"seedpause:{dt.datetime.now(core.TZ):%Y-%m-%d}"
+                    core.db.set_meta(day, str(int(core.db.meta(day) or 0) + 1))
+                elif _dw["run"] >= 8 and deep.get("up") and not deep.get("dl"):
+                    deep["dl"] = True
+                    n = await pause_seeding(downloads=True)
+                    core.log.warning("kino: диск досі не встигає — зупинено ще %s торентів", n)
+            if not busy and core.db.meta(HOLD_KEY) != "1" and core.db.meta(AUTO_KEY) not in ("", "[]", None):
+                n = await resume_seeding()
+                deep.clear()
+                core.log.warning("kino: ніхто не дивиться — відновлено %s торентів", n)
+        except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+            core.log.warning("kino auto-pause: %s", e)
         ours = core.db.meta("qbit_throttle") == "1"      # ліміт увімкнули саме ми (не людина вручну)
         try:
             on = (await q.call("GET", "/transfer/speedLimitsMode")).text.strip() == "1"
@@ -2693,11 +2743,24 @@ async def kino_torrents(request: Request):
                        'роздаємо більше, ніж качаємо.</p></section>')
     if ts:
         peak = max((t.get("uploaded") or 0) for t in ts) or 1
+        posters: dict[str, str] = {}                     # хеш → постер: із записів кінозалу й з автороздач (TMDB/Толока)
+        for r in core.db.q("SELECT hash, poster FROM kino_items WHERE state NOT IN ('removed','error') AND hash IS NOT NULL"):
+            posters[r["hash"]] = r["poster"] or ""
+        try:
+            for x in await kinonew.seeds():
+                posters.setdefault(x["hash"], seed_item(x)[0].get("poster") or "")
+        except Exception:  # noqa: BLE001 — без постерів таблиця лишається робочою
+            pass
+
+        def thumb(h: str) -> str:
+            p = posters.get(h) or ""
+            return (f'<img class="k-tp" src="{esc(p)}" alt="" loading="lazy" decoding="async">'
+                    if p.startswith(("https://image.tmdb.org/", "/kino/seed/poster/")) else '<span class="k-tp k-tp0"></span>')
         trs = []
         for t in sorted(ts, key=lambda t: -(t.get("added_on") or 0)):
             auto = ' <span class="k-q" title="Автороздача: популярне з Толоки, сам прибереться">🌱 авто</span>' \
                 if kino_engine.SEED_TAG in (t.get("tags") or "").split(", ") else ""
-            trs.append(f'<tr><td>{esc(t.get("name", "?"))}{auto}</td><td>{esc(QB_STATE.get(t.get("state", ""), t.get("state", "")))}</td>'
+            trs.append(f'<tr><td><span class="k-tn">{thumb(t.get("hash", ""))}<span>{esc(t.get("name", "?"))}{auto}</span></span></td><td>{esc(QB_STATE.get(t.get("state", ""), t.get("state", "")))}</td>'
                        f'<td{W.NUM}>{kino.gb(t.get("downloaded") or 0)}</td><td{W.NUM}>{kino.gb(t.get("uploaded") or 0)}</td>'
                        f'<td>{W.bar(t.get("uploaded") or 0, peak)}</td><td{W.NUM}>{(t.get("ratio") or 0):.2f}</td>'
                        f'<td{W.NUM}>{t.get("num_seeds", 0)} / {t.get("num_leechs", 0)}</td>'

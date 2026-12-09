@@ -173,6 +173,15 @@ async def alert_loop():
                 await post(discord.Embed(description=f"✅ Минуло: {k}", color=0x30A46C))
             seen.pop(k, None)
             sent.pop(k, None)
+    try:                                     # сайт могли перезапустити, поки роздачі стояли на автопаузі — відновити
+        stale = _ctx["db"].q("SELECT MAX(ts) t FROM kino_watch")
+        quiet = time.time() - (stale[0]["t"] or 0) > 600
+        if quiet and db.meta("seed_hold") != "1" and db.meta("seed_paused") not in (None, "", "[]"):
+            hs = json.loads(db.meta("seed_paused") or "[]")
+            await _ctx["eng"].qbit().resume_many(hs)
+            db.set_meta("seed_paused", "[]")
+    except Exception as e:  # noqa: BLE001 — страховка, не ламає решту перевірок
+        print("srvmon resume:", e)
     today = dt.datetime.now(TZ).strftime("%Y-%m-%d")
     try:
         dw = json.loads(db.meta(f"diskwatch:{today}") or "{}")
@@ -270,11 +279,13 @@ def disk_watch_lines(day: str) -> list[str]:
     if not a.get("n"):
         return []
     avg = a["util"] / a["n"]
+    pz = int(_ctx["db"].meta(f"seedpause:{day}") or 0)
     ok = a.get("runmax", 0) < 3 and avg < 60
     mins = a["n"] * 20 // 60
     return [f"{'✅' if ok else '⚠️'} Диск під час перегляду (~{mins} хв): зайнятий у середньому {avg:.0f}%, пік {a['umax']}%, "
             f"найдовше чекав читання {a['wmax']} мс, важких замірів {a['bad']} з {a['n']}"
-            + ("" if ok else " — не встигає: варто на час перегляду зупиняти торенти")]
+            + ("" if ok else " — не встигає")
+            + (f" · автопауза роздач спрацювала {pz} раз(и)" if pz else "")]
 
 
 def voice_part() -> list[str]:
