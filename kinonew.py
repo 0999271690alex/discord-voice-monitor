@@ -885,7 +885,7 @@ async def kino_rating(request: Request, p: str = "week"):
         "SELECT id, hash, ts FROM kino_items WHERE state NOT IN ('removed','error') AND hash IS NOT NULL")
         if r["hash"] in log and (not days or (r["ts"] or 0) >= start_ts)}
     seeding_size = sum(t.get("size") or 0 for t in mine)
-    ratio = f"{ul / dl:.2f}" if dl > 2**20 else "—"
+    ratio = f"{ul / dl:.2f}".replace(".", ",") if dl > 2**20 else "—"
     tl_ratio = (tl.get("ratio") or "").split("(")[0].strip() if tl and "error" not in tl else ""
     kv = (f'<div class="kn-kv kn-rkv"><span><small>Роздали{" за " + PERIODS[[k for k, *_ in PERIODS].index(p)][1].lower() if days else ""}</small>'
           f'{kino.gb(ul) if st else "—"}</span>'
@@ -1048,19 +1048,8 @@ def _hold_panel(request: Request, user: dict) -> str:
     """Смуга керування під заголовком: стан роздач зліва; справа — перемикач «Роздають | Пауза» (лише для адмінів:
     власник або роль з правами адміна) і акцентна пілюля «Рейтинг роздач ›»."""
     st = K.seeds_state()
-    txt = {"on": "Роздачі працюють",
-           "auto": "Роздачі тимчасово зупинені: диск не встигав під час перегляду",
-           "hold": "Роздачі зупинені вручну"}[st]
-    why = {"on": "Якщо диск не встигає під час перегляду — сайт сам їх зупиняє, поки хтось дивиться.",
-           "auto": "Відновляться самі, коли всі підуть.",
-           "hold": "Не відновляться самі, поки не обереш «Роздають»."}[st]
-    seg = ""
-    if W.dirs.is_admin(W.guild_id(), user["id"]):
-        on = st == "on"
-        seg = (f'<form class="kn-seg" method="post" action="/kino/seeds/hold" aria-label="Роздачі"><input type="hidden" name="csrf" '
-               f'value="{esc(K.csrf_token(request))}">'
-               f'<button type="{"button" if on else "submit"}" name="act" value="resume"{" aria-pressed=true" if on else ""}>Роздають</button>'
-               f'<button type="{"submit" if on else "button"}" name="act" value="pause"{"" if on else " aria-pressed=true"}>Пауза</button></form>')
+    txt, why = K.SEED_STATE_TXT[st], K.SEED_STATE_WHY[st]
+    seg = K.hold_switch(request, user)
     return (f'<div class="kn-bar"><span class="kn-st {"on" if st == "on" else "warn"}" title="{esc(why)}">{esc(txt)}</span>'
             f'<span class="kn-grow"></span>{K.SEED_HOW}{seg}<a class="kn-bt kn-acc" href="/kino/rating">Рейтинг роздач ›</a></div>'
             + ("" if st == "on" else f'<p class="kn-hint kn-barnote">{esc(why)}</p>'))

@@ -912,6 +912,29 @@ async def kino_seed_drop(request: Request, h: str):
     return RedirectResponse("/kino", status_code=303)
 
 
+SEED_STATE_TXT = {"on": "Роздачі працюють", "auto": "Роздачі тимчасово зупинені: диск не встигав під час перегляду",
+                  "hold": "Роздачі зупинені вручну"}
+SEED_STATE_WHY = {"on": "Якщо диск не встигає під час перегляду — сайт сам їх зупиняє, поки хтось дивиться.",
+                  "auto": "Відновляться самі, коли всі підуть.",
+                  "hold": "Не відновляться самі, поки не обереш «Роздають»."}
+
+
+def rat_ua(r) -> str:
+    """Рейтинг/співвідношення з комою: 1,22."""
+    return f"{(r or 0):.2f}".replace(".", ",")
+
+
+def hold_switch(request: Request, user: dict) -> str:
+    """Перемикач «Роздають | Пауза» (POST /kino/seeds/hold) — лише для адмінів; решта його не бачить. Спільний для «Роздаємо» і «Торентів»."""
+    if not W.dirs.is_admin(W.guild_id(), user["id"]):
+        return ""
+    on = seeds_state() == "on"
+    return (f'<form class="kn-seg" method="post" action="/kino/seeds/hold" aria-label="Роздачі"><input type="hidden" name="csrf" '
+            f'value="{esc(csrf_token(request))}">'
+            f'<button type="{"button" if on else "submit"}" name="act" value="resume"{" aria-pressed=true" if on else ""}>Роздають</button>'
+            f'<button type="{"submit" if on else "button"}" name="act" value="pause"{"" if on else " aria-pressed=true"}>Пауза</button></form>')
+
+
 SEED_HOW = '<a class="kn-how" href="/kino/quality#seeding">Як це працює ›</a>'
 
 
@@ -2478,7 +2501,7 @@ async def kino_torrents(request: Request):
                 + f' · {conns} з\'єднань')
         parts.append(
             '<section class="kt-hero" aria-label="Скачано і роздано"><div class="kt-big">'
-            f'<span class="kt-lbl">Співвідношення</span><b class="k-ratio {cls}">{ratio:.2f}</b>'
+            f'<span class="kt-lbl">Співвідношення</span><b class="k-ratio {cls}">{f"{ratio:.2f}".replace(".", ",")}</b>'
             '<span class="kt-cap">роздано / скачано за весь час</span></div>'
             '<div class="kt-split"><div class="kt-sides"><span><b>Роздали</b> '
             f'{kino.gb(ul)}</span><span><b>Скачали</b> {kino.gb(dl)}</span></div>'
@@ -2498,7 +2521,7 @@ async def kino_torrents(request: Request):
         why = "сесія на Толоці злетіла — перезайди в Jackett" if tl["error"] == "login" else tl["error"]
         parts.append(f'<section class="card"><h2>Акаунт на Толоці</h2><p class="muted">Не вдалося взяти рейтинг: {esc(why)}</p></section>')
     else:
-        rt = (tl.get("ratio") or "").split("(")[0].strip()
+        rt = (tl.get("ratio") or "").split("(")[0].strip().replace(".", ",")
         try:
             rv = float(rt.replace(",", "."))
         except ValueError:
@@ -2559,10 +2582,15 @@ async def kino_torrents(request: Request):
                 f'<li class="kt-row"{" tabindex=0" if tv else ""}>{poster(t.get("hash", ""), "k-tp")}'
                 f'<div class="kt-main"><b>{esc(t.get("name", "?"))}{auto}</b><span>{esc(" · ".join(meta))}</span></div>'
                 f'<div class="kt-up2"><b>{kino.gb(t.get("uploaded") or 0)}</b>{W.bar(t.get("uploaded") or 0, peak)}'
-                f'<span>рейтинг {(t.get("ratio") or 0):.2f}</span></div></li>')
+                f'<span>рейтинг {rat_ua(t.get("ratio"))}</span></div></li>')
         parts.append(f'<section class="card"><h2>Усі роздачі</h2><ul class="kt-rows">{"".join(rows)}</ul></section>')
-    bar = ('<div class="kn-bar"><span class="kn-st ' + ("on" if s is not None else "warn") + '">'
-           + ("qBittorrent працює" if s is not None else "qBittorrent не відповідає") + f'</span><span class="kn-grow"></span>{SEED_HOW}</div>')
+    st = seeds_state()
+    if s is None:
+        dot, txt = "warn", "qBittorrent не відповідає"
+    else:
+        dot, txt = ("on" if st == "on" else "warn"), SEED_STATE_TXT[st]
+    bar = (f'<div class="kn-bar"><span class="kn-st {dot}" title="{esc(SEED_STATE_WHY[st])}">{esc(txt)}</span>'
+           f'<span class="kn-grow"></span>{SEED_HOW}{hold_switch(request, user)}</div>')
     return kpage("Торенти", "".join(parts).replace("@BAR@", bar, 1), user)
 
 
