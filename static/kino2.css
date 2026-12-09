@@ -1025,3 +1025,10 @@ html.tv .kn-kv:not(.kn-rkv) span { font-size: 22px; overflow-wrap: anywhere; wor
 .kn-main .k-ctl { margin-top: 14px; padding: 4px 2px; }
 .kn-main .k-ctl .k-sel select { max-width: 340px; min-width: 150px; text-overflow: ellipsis; }
 @media (max-width: 560px) { .kn-main .k-ctl .k-sel select { max-width: 150px; } }
+
+/* Плоский вигляд сторінки (як Афіша): без вкладених «бульбашок» — секції розділені лінією, плитки без рамок */
+.kn-flat .card { background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 26px 0; margin: 0; box-shadow: none; }
+.kn-flat > .card:first-of-type { border-top: 0; }
+.kn-flat .card .card, .kn-flat .card details, .kn-flat .kpis .kpi, .kn-flat .kpis > .card { background: none; border: 0; border-radius: 0; box-shadow: none; padding-left: 0; padding-right: 0; }
+.kn-flat .kpis { gap: 8px 40px; }
+.kn-flat .card h2 { margin-top: 0; }
