@@ -474,97 +474,7 @@ async def kino_catalog(request: Request):
     if deny:
         return deny
     uid = user["id"]
-    if kinonew.is_new(uid):
-        return await kinonew.catalog(request, user)
-    gid = W.guild_id()
-    rows = core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND state!='removed' ORDER BY COALESCE(ready_ts, ts) DESC",
-                     (gid,))
-    ready = [r for r in rows if r["state"] == "ready"]
-    busy = [r for r in rows if r["state"] in ("meta", "choosing", "downloading", "processing")]
-    seen: dict[int, set] = {}                    # хто відкривав і дивився хоч кілька секунд — по записах
-    for r in core.db.q("SELECT DISTINCT item_id, uid FROM kino_watch"):
-        seen.setdefault(r["item_id"], set()).add(r["uid"])
-    mine = core.db.q("SELECT w.*, k.title FROM kino_watch w JOIN kino_items k ON k.id=w.item_id "
-                     "WHERE w.uid=? AND k.state='ready' AND w.pos>60 AND w.pos<w.dur*0.93 ORDER BY w.ts DESC LIMIT 6",
-                     (uid,))
-    by_id = {r["id"]: r for r in ready}
-    tok = csrf_token(request)
-
-    parts = [take_flash(request), W.head("🎬 Кінозал", "Фільми й серіали кіноклубу. Додати — кнопкою праворуч або посиланням у каналі кінозалу.",
-                    '<div class="k-headr"><input id="kq" class="k-search" type="search" placeholder="Пошук у кінозалі…" '
-                    'aria-label="Пошук у кінозалі"><a class="btn" href="/kino/manage">➕ Додати / керувати</a>'
-                    '<a class="k-btn" href="/kino/wish#kroll">🎰 Рулетка: що качаємо далі</a>'
-                    '<a class="k-btn" href="/kino/recs">💡 Що подивитись</a>'
-                    '<a class="k-btn" href="/kino/later">🕓 Мій список</a>'
-                    '<a class="k-btn" href="/kino/history">📜 Історія</a>'
-                    '<a class="k-btn k-appl" href="/kino/app">📺 Програма</a>' + upd_link(request)
-                    + kinonew._form("new", "🎬 Новий вигляд", "btn k-newl", "/kino",
-                                  title="Перемкнути вигляд кінозалу — повернутись можна будь-коли") + '</div>')]
-    if not via_tailnet(request):
-        parts.append(tailnet_note())
-
-    if mine:
-        cards = []
-        for w in mine:
-            it = by_id.get(w["item_id"])
-            if not it:
-                continue
-            f = next((x for x in meta_of(it).get("files", []) if x["n"] == w["n"]), {})
-            sub = ep_label(f, w["n"]) + " · " if it["kind"] == "series" else ""
-            pct = int(100 * w["pos"] / w["dur"]) if w["dur"] else 0
-            cards.append(f'<a class="k-cont" href="/kino/{it["id"]}?n={w["n"]}">{poster_html(it, "mini")}'
-                         f'<span><b>{esc(it["title"])}</b><span class="muted small">{sub}зупинка на {fmt_time(w["pos"])}</span>'
-                         f'<span class="bar k-thin"><i class="w{pct}"></i></span></span></a>')
-        parts.append(f'<section class="card"><h2>Продовжити</h2><div class="k-conts">{"".join(cards)}</div></section>')
-    parts.append(kinofun.later_row(uid))
-
-    if busy:
-        rows_html = []
-        for it in busy:
-            pct = int(100 * (it["pct"] or 0))
-            what = {"downloading": "качається", "processing": "готую до перегляду"}.get(it["state"], "готую торент")
-            extra = ""
-            if it["state"] == "downloading" and it["speed"]:
-                extra = f' · {it["speed"] / 2**20:.1f} МБ/с'.replace(".", ",")
-                if 0 < (it["eta"] or 0) < 8640000:
-                    extra += f" · ще {fmt_time(it['eta'])}"
-            rows_html.append(f'<div class="k-dl"><b>{esc(it["title"])}</b><span class="k-pct">{pct}%</span>'
-                             f'<span class="muted small">{what}{extra} · додав(-ла) {esc(W.dirs.name(it["added_by"]))}</span>'
-                             f'<span class="bar{" k-check" if it["state"] == "processing" else ""}"><i class="w{pct}"></i></span></div>')
-        parts.append(f'<section class="card"><h2>Зараз готується</h2><div class="k-dls">{"".join(rows_html)}</div></section>')
-
-    if ready:
-        cards = []
-        by_hash: dict = {}
-        for it in ready:                             # докачані / автоскачані серії того ж серіалу — одна картка
-            by_hash.setdefault(kino_engine.group_key(it), []).append(it)
-        shown = set()
-        for it in ready:
-            gk = kino_engine.group_key(it)
-            if gk in shown:
-                continue
-            shown.add(gk)
-            files = [f for x in by_hash.get(gk, [it]) for f in meta_of(x).get("files", [])]
-            q = quality(files[0]) if files else ""
-            tags = [f'<span class="k-q{" hd" if q == "1080p" else ""}">{q}</span>'] if q else []
-            if it["kind"] == "series":
-                tags.append(f'<span class="k-q">📺 {len(files)} сер.</span>')
-            if any(f.get("vcodec") == "hevc" for f in files):
-                tags.append('<span class="k-q" title="H.265: у деяких браузерах — лише через VLC">H.265</span>')
-            # серіал з кількох записів (докачані сезони) — глядачі з усіх разом
-            n_seen = len(set().union(*(seen.get(x["id"], set()) for x in by_hash.get(gk, [it]))))
-            eye = f'<span class="k-seen">👁 {n_seen}</span>' if n_seen else ""
-            name = it["title"] + (f" ({it['year']})" if it["year"] else "")
-            cards.append(f'<div class="k-cell" data-name="{esc(name.lower())}"><a class="k-film" href="/kino/{it["id"]}">'
-                         f'<span class="k-pwrap">{poster_html(it)}{eye}</span>'
-                         f'<span class="k-name">{esc(name)}</span><span class="k-tags">{"".join(tags)}</span></a>'
-                         f'{del_form(it, tok, "/kino", "k-x k-xmini", "🗑️")}</div>')
-        parts.append(f'<section><div class="k-grid" id="kgrid">{"".join(cards)}</div>'
-                     '<p class="muted" id="knone" hidden>Нічого не знайшлося.</p></section>')
-    elif not busy:
-        parts.append(W.empty("Поки порожньо. Знайди щось командою /кіно знайти у Discord.", "🍿"))
-    parts.append(await seed_shelf(request))         # роздачі — під нашою бібліотекою
-    return kpage("Кінозал", "".join(parts), user, dock="/kino")
+    return await kinonew.catalog(request, user)
 
 
 _seed_cache: dict = {"ts": 0.0, "list": []}
@@ -878,14 +788,10 @@ async def kino_seed_page(request: Request, h: str):
     if not extra:
         extra = '<section class="card"><p class="muted">Про цей реліз TMDB нічого не знає — глянь опис на Толоці.</p></section>'
     qual = await seed_quality(x)
-    if kinonew.is_new(user["id"]):
-        body = kinonew.seed_page(request, x, it, lst, name=name, tm=tm, sub=sub, until=until, good=good, gone=gone,
-                                 pct=pct, player=player, qual=qual, extra=extra, voices=voices, warn4k=warn4k, up=up,
-                                 vids=vids, color=color, tok=tok, vlc=seed_vlc_url(user["id"], h) if pct >= 100 else "",
-                                 can_drop=not kino_limited(user["id"]))
-        return kpage(name, body, user)
-    body = (f'{hero}{take_flash(request)}'
-            f'<div class="k-watch"><div class="k-main">{player}{temp}{qual}{extra}</div>{side}</div>')
+    body = kinonew.seed_page(request, x, it, lst, name=name, tm=tm, sub=sub, until=until, good=good, gone=gone,
+                             pct=pct, player=player, qual=qual, extra=extra, voices=voices, warn4k=warn4k, up=up,
+                             vids=vids, color=color, tok=tok, vlc=seed_vlc_url(user["id"], h) if pct >= 100 else "",
+                             can_drop=not kino_limited(user["id"]))
     return kpage(name, body, user)
 
 
@@ -1134,13 +1040,6 @@ DOCK = [("/kino", "🎬", "Каталог"), ("/kino/recs", "💡", "Порад�
         ("/kino/wish", "🎰", "Рулетка"), ("/kino/history", "📜", "Історія"), ("/kino/manage", "➕", "Додати")]
 
 
-def dock_html(active: str) -> str:
-    """Нижнє меню для телефона (на ширших екранах і телевізорі не показується — див. kino.css).
-    На телефоні замість кнопок угорі каталогу (там лишається пошук)."""
-    items = "".join(f'<a href="{href}"{" aria-current=page" if href == active else ""}>'
-                    f'<span aria-hidden="true">{ico}</span>{name}</a>' for href, ico, name in DOCK)
-    return ('<p class="k-applink"><a href="/kino/app">📲 Програма для телефона й ТВ · оновлення</a></p>'
-            f'<nav class="k-dock" aria-label="Меню кінозалу">{items}</nav>')
 
 
 def kpage(title: str, body: str, user: dict | None, status: int = 200, player: bool = False,
@@ -1151,13 +1050,8 @@ def kpage(title: str, body: str, user: dict | None, status: int = 200, player: b
     plain = not user and kinonew.on_tv()             # ТВ без входу (сторінки входу): без меню, лише вміст і клавіатура
     if plain:
         body = kinonew.shell_plain(body)
-    elif new:                                        # новий вигляд: меню зліва замість нижнього
+    elif new:                                        # меню зліва (рейка) замість нижнього
         body = kinonew.shell(body, uid)
-    else:
-        if dock and user:
-            body += dock_html(dock)
-        if kinonew.want_offer(uid) and REQ.get() is not None:
-            body = kinonew.offer(W._path.get()) + body
     resp = W.page(title, body, user, active="/kino", status=status)
     extra = f'<link rel="stylesheet" href="{W.asset("kino.css")}">'
     if refresh:
@@ -1185,77 +1079,7 @@ async def kino_history(request: Request):
     user, deny = await kgate(request)
     if deny:
         return deny
-    if kinonew.is_new(user["id"]):
-        return await kinonew.history(request, user)
-    rows = core.db.q("SELECT w.uid, w.item_id, w.n, w.pos, w.dur, w.ts, k.title, k.year, k.kind, k.meta, k.state "
-                     "FROM kino_watch w JOIN kino_items k ON k.id=w.item_id WHERE k.guild_id=? ORDER BY w.ts DESC",
-                     (W.guild_id(),))
-    parts = [W.head("📜 Історія переглядів", "Що дивились і скільки часу. Рахується реально переглянутий час кожної "
-                    "серії (повторний перегляд тієї самої серії не додається).",
-                    '<a class="k-btn" href="/kino">← до кінозалу</a>')]
-    if not rows:
-        parts.append(W.empty("Ще нічого не дивились — саме час почати.", "🍿"))
-        return kpage("Історія переглядів", "".join(parts), user, dock="/kino/history")
-
-    def secs(r) -> float:
-        return max(0.0, min(r["pos"] or 0, r["dur"] or 0))
-
-    def done(r) -> bool:
-        return bool(r["dur"]) and r["pos"] >= r["dur"] * 0.93
-
-    total = sum(secs(r) for r in rows)
-    eps_done = {(r["item_id"], r["n"]) for r in rows if done(r)}
-    titles = {r["title"] for r in rows}
-    people: dict = {}
-    for r in rows:
-        p = people.setdefault(r["uid"], {"secs": 0.0, "done": 0, "last": 0})
-        p["secs"] += secs(r)
-        p["done"] += done(r)
-        p["last"] = max(p["last"], r["ts"])
-    parts.append('<section class="grid kpis" aria-label="Підсумок">'
-                 + W.kpi("Переглянуто разом", fmt_hours(total), "сума по всіх учасниках")
-                 + W.kpi("Досмотрено", f"{len(eps_done)}", "серій і фільмів")
-                 + W.kpi("Назв", f"{len(titles)}", "фільмів і серіалів")
-                 + W.kpi("Глядачів", f"{len(people)}", "")
-                 + "</section>")
-
-    peak = max(p["secs"] for p in people.values()) or 1
-    trs = []
-    for i, (uid, p) in enumerate(sorted(people.items(), key=lambda kv: -kv[1]["secs"])):
-        trs.append(f'<tr><td>{W.medal(i)}</td><td>{W.who(uid, link=False)}</td>'
-                   f'<td{W.NUM}>{fmt_hours(p["secs"])}</td><td>{W.bar(p["secs"], peak)}</td>'
-                   f'<td{W.NUM}>{p["done"]}</td><td class="muted small">{W.when(p["last"])}</td></tr>')
-    parts.append('<section class="card"><h2>Хто скільки дивився</h2>'
-                 + W.table("Хто скільки дивився", ["", "Хто", "#Годин", "", "#Досмотрено", "Востаннє"], trs)
-                 + "</section>")
-
-    # хронологія: день → що дивились (фільм/серія) → хто
-    days: dict = {}
-    for r in rows:
-        day = W.when(r["ts"], "%Y-%m-%d")
-        g = days.setdefault(day, {}).setdefault((r["item_id"], r["n"]), {"r": r, "who": []})
-        g["who"].append(r)
-    blocks = []
-    for day in sorted(days, reverse=True)[:60]:
-        items = []
-        for (iid, n), g in sorted(days[day].items(), key=lambda kv: -max(x["ts"] for x in kv[1]["who"])):
-            r = g["r"]
-            name = esc(r["title"]) + (f" ({r['year']})" if r["year"] else "")
-            if r["kind"] == "series":
-                f = next((x for x in meta_of(r).get("files", []) if x["n"] == n), {"src": ""})
-                name += f' · <b>{esc(ep_label(f, n))}</b>'
-            link = f'<a href="/kino/{iid}?n={n}">{name}</a>' if r["state"] == "ready" else f'<span>{name}</span>'
-            who = ", ".join(f'{esc(W.dirs.name(x["uid"]))} <span class="muted small">{fmt_hours(secs(x))}'
-                            f'{" ✓" if done(x) else ""}</span>' for x in sorted(g["who"], key=lambda x: -secs(x)))
-            together = ' <span class="k-q">👥 разом</span>' if len(g["who"]) > 1 else ""
-            items.append(f'<li><div>{link}{together}</div><div class="small">{who}</div></li>')
-        d = dt.datetime.strptime(day, "%Y-%m-%d")
-        label = f'{d.day} {MONTHS[d.month - 1]}'
-        day_secs = sum(secs(x) for g in days[day].values() for x in g["who"])
-        blocks.append(f'<section class="card"><h2>{label} <span class="muted small">· {fmt_hours(day_secs)}</span></h2>'
-                      f'<ul class="k-hist">{"".join(items)}</ul></section>')
-    parts.append("".join(blocks))
-    return kpage("Історія переглядів", "".join(parts), user, dock="/kino/history")
+    return await kinonew.history(request, user)
 
 
 MONTHS = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня",
@@ -1462,13 +1286,9 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     if hold:
         rate += (f'<a class="card k-nextcard" href="/kino/seed/{esc(it["hash"])}"><span class="k-nc-t">🌱 Ще й на роздачі</span>'
                  '<span class="k-nc-s">Сторінка роздачі лишається окремо — видалення звідси роздачу не чіпає</span></a>')
-    if kinonew.is_new(uid):                          # новий вигляд: банер → плеєр на його місці, решта — вкладки
-        body = kinonew.film_page(request, it, name=name, tm=tm, f=f, n=n, sub=sub, player=player, ep_html=ep_html,
-                                 eps=eps, qual=qual, heat=heat, who=who, rate=rate0, next_card=card0, resume=resume,
-                                 color=color, extra=extra, hold=bool(hold), note=note, next_href=next_href, every=every)
-        return kpage(name, body, user, player=True)
-    body = (f'{hero}{take_flash(request)}{note}<div class="k-watch"><div class="k-main">{player}{ep_html}'
-            f'{qual}{heat}{eps}{extra}</div>{side}</div>')
+    body = kinonew.film_page(request, it, name=name, tm=tm, f=f, n=n, sub=sub, player=player, ep_html=ep_html,
+                             eps=eps, qual=qual, heat=heat, who=who, rate=rate0, next_card=card0, resume=resume,
+                             color=color, extra=extra, hold=bool(hold), note=note, next_href=next_href, every=every)
     return kpage(name, body, user, player=True)
 
 

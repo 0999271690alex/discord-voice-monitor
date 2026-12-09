@@ -38,7 +38,6 @@ try:                             # «Мій список бачать усі» (
     core.db.c.execute("ALTER TABLE kino_ui ADD COLUMN pub INTEGER DEFAULT 0")
 except Exception:  # noqa: BLE001 — колонка вже є
     pass
-OFFER_AGAIN = 7 * 86400          # «Пізніше» / повернувся на старий — знову запропонуємо через тиждень
 
 
 # ─── Вибір вигляду ─────────────────────────────────────────────────────────
@@ -55,8 +54,8 @@ def on_tv() -> bool:
 
 
 def is_new(uid: int) -> bool:
-    """Новий вигляд: за вибором людини, а на ТВ — завжди (старого вигляду для пульта нема)."""
-    return bool(uid) and (on_tv() or pref(uid)["v"] == "new")
+    """Вигляд один — новий (старий прибрано): для всіх, хто увійшов."""
+    return bool(uid)
 
 
 def set_pref(uid: int, **kw) -> None:
@@ -64,11 +63,6 @@ def set_pref(uid: int, **kw) -> None:
     p.update(kw)
     core.db.x("INSERT OR REPLACE INTO kino_ui(uid, v, light, offer, pub) VALUES(?,?,?,?,?)",
               (uid, p["v"], int(p["light"] or 0), int(p["offer"] or 0), int(p.get("pub") or 0)))
-
-
-def want_offer(uid: int) -> bool:
-    p = pref(uid)
-    return bool(uid) and p["v"] != "new" and time.time() - (p["offer"] or 0) > OFFER_AGAIN
 
 
 def _safe_next(n: str) -> str:
@@ -86,12 +80,7 @@ async def kino_ui_set(request: Request):
     v = (form.get("v") or [""])[0]
     uid = user["id"]
     now = int(time.time())
-    if v in ("new", "old"):
-        set_pref(uid, v=v, offer=now)
-        core.log.info("kino: %s switched to %s look", uid, v)
-    elif v == "later":
-        set_pref(uid, offer=now)
-    elif v == "theme":
+    if v == "theme":
         set_pref(uid, light=0 if pref(uid)["light"] else 1)
     elif v == "pub":
         set_pref(uid, pub=0 if pref(uid)["pub"] else 1)
@@ -128,7 +117,6 @@ I = {
     "dice": "M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zM9 9h.01M15 15h.01",
     "quality": "M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M6 15v4",
     "app": "M3 5h18v11H3zM8 20h8M12 16v4",
-    "old": "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3",
     "sun": "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
     "moon": "M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z",
     "play": "M7 4l13 8-13 8z",
@@ -317,8 +305,6 @@ def shell(body: str, uid: int) -> str:
         fly += (f'<a class="kn-fi kn-fold" href="/">{ico(I["stats"]).replace("<svg", "<svg class=kn-fic", 1)}'
                 f'Статистика серверу</a><a class="kn-fi" href="/logout">{ico(I["out"]).replace("<svg", "<svg class=kn-fic", 1)}'
                 f'Вийти · {esc(W.dirs.name(uid))}</a>')
-        fly += _form("old", "Повернути старий вигляд", "kn-fi", full,
-                     f'<span class="kn-fic">{ico(I["old"])}</span>')
     theme = _form("theme", f'<span class="kn-l">{"Темна тема" if light else "Світла тема"}</span>', "kn-i kn-theme", full,
                   ico(I["moon" if light else "sun"]))
     logo = (f'<a class="kn-logo" href="/kino"{" tabindex=-1" if tv else ""} aria-label="Кінозал — на Афішу"><span class="kn-k">К</span>'
@@ -341,15 +327,6 @@ def shell(body: str, uid: int) -> str:
             f'<div class="kn-fly"><div class="kn-box" role="menu">{fly}</div></div></details>'
             f'{theme}</div></nav>'
             f'<div class="kn-main">{body}</div></div>' + sov)
-
-
-def offer(nxt: str) -> str:
-    """Пропозиція в старому вигляді — карткою вгорі сторінки (не поверх плеєра)."""
-    return ('<aside class="kn-offer" aria-label="Новий вигляд кінозалу"><div class="kn-otx"><b>🎬 Новий вигляд кінозалу</b>'
-            '<span>Меню зліва, пошук одразу в нас і на TMDB зі сторінкою й трейлером, окремі списки серіалів і роздач. '
-            'Повернутись на старий можна будь-коли — у меню «Ще».</span></div><div class="kn-oact">'
-            + _form("new", "Спробувати", "kn-btn kn-pri", nxt) + _form("later", "Пізніше", "kn-btn kn-ghost", nxt)
-            + '</div></aside>')
 
 
 def wrap(doc: str, body_new: bool, uid: int) -> str:
