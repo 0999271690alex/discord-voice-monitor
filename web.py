@@ -12,6 +12,7 @@ import base64
 import contextvars
 import datetime as dt
 import hashlib
+import hmac
 import html
 import json
 import ipaddress
@@ -61,6 +62,16 @@ ADMIN_BITS = 0x8 | 0x20          # Administrator | Manage Server
 STATIST_ROLE = "📊 Статист"      # бачить статистику, нічого не змінює, крім своїх ігрових акаунтів
 KINOLOH_ROLE = "🍿 Кінолох"      # кінозал: дивитись і додавати до KINOLOH_GB за раз, без видалення
 KINOLOH_GB = float(os.getenv("KINOLOH_GB", "10"))
+# «Локалка»: кінозал напряму по домашній мережі. Лише для цієї ролі (власника й адмінів автоматично НЕ пускаємо).
+# Порівняння за назвою без регістру, емодзі й пробілів; типово приймаємо «Бох» і «Бог».
+LAN_ROLE = os.getenv("KINO_LAN_ROLE", "Бох")
+
+
+def role_key(s: str) -> str:
+    return "".join(ch for ch in (s or "").lower() if ch.isalpha())
+
+
+LAN_ROLE_KEYS = {role_key(LAN_ROLE)} | (set() if os.getenv("KINO_LAN_ROLE") else {"бох", "бог"})
 CACHE_TTL = 600                   # с: учасники, канали, ролі з Discord
 ACCESS_TTL = 300                  # с: як часто перевіряти, чи доступ досі є
 PERIOD_LABEL = {1: "24 години", 7: "Тиждень", 30: "Місяць", 0: "Весь час"}
@@ -116,6 +127,8 @@ def asset(name: str) -> str:
 
 
 _WSS = " wss://" + WEB_URL.split("://", 1)[-1] if WEB_URL.startswith("https://") else ""
+_LAN_BASE = os.getenv("KINO_LAN_URL", "").rstrip("/")
+_WSS += " ws://" + _LAN_BASE.split("://", 1)[-1] if _LAN_BASE.startswith("http://") else ""   # «Разом» на LAN-адресі: ws:// свого origin
 CSP = ("default-src 'self'; media-src 'self' blob:; img-src 'self' https://image.tmdb.org https://cdn.discordapp.com https://*.steamstatic.com https://*.wgcdn.co https://api.worldoftanks.eu https://api.worldoftanks.com https://api.worldoftanks.asia data:; script-src 'self'; "
        f"style-src 'self'; connect-src 'self'{_WSS}; font-src 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'; object-src 'none'")
@@ -124,7 +137,99 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
 _LAN = tuple(ipaddress.ip_network(n) for n in ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"))
-_LAN_OK = ("/kino/m/", "/kino/sv/", "/kino/lanping")
+_LAN_OK = ("/kino/m/", "/kino/sv/", "/kino/lanping", "/kino/lan-in")
+LAN_COOKIE_TTL = 7 * 86400
+LAN_TOKEN_TTL = 60
+_LAN_KEY = hashlib.sha256(b"kino-lan|" + _secret_key().encode()).digest()
+_lan_used: dict[str, float] = {}               # використані одноразові токени (nonce → термін)
+
+
+def _lan_sig(payload: str) -> str:
+    return hmac.new(_LAN_KEY, payload.encode(), "sha256").hexdigest()[:32]
+
+
+def lan_token(uid: int) -> str:
+    """Підписаний одноразовий токен (≈60 с) для переходу з https-сайту на LAN-адресу."""
+    p = f"t.{int(uid)}.{int(time.time()) + LAN_TOKEN_TTL}.{secrets.token_urlsafe(9)}"
+    return f"{p}.{_lan_sig(p)}"
+
+
+def lan_token_uid(tok: str) -> int | None:
+    """→ uid, якщо підпис і термін дійсні й токен ще не використаний (спалюємо при першій перевірці)."""
+    try:
+        kind, uid_s, exp_s, nonce, sig = (tok or "").split(".")
+        uid, exp = int(uid_s), int(exp_s)
+    except ValueError:
+        return None
+    if kind != "t" or not hmac.compare_digest(sig, _lan_sig(f"{kind}.{uid_s}.{exp_s}.{nonce}")) or exp < time.time():
+        return None
+    now = time.time()
+    for k in [k for k, v in _lan_used.items() if v < now]:
+        del _lan_used[k]
+    if nonce in _lan_used:
+        return None
+    _lan_used[nonce] = exp + 5
+    return uid
+
+
+def is_lan_scope(scope) -> bool:
+    """Запит напряму з домашньої мережі (не через Tailscale/Funnel і не з самого сервера)."""
+    c = (scope.get("client") or ("", 0))[0]
+    if not c:
+        return False
+    hdr = {k for k, _ in scope.get("headers", ())}
+    if b"x-forwarded-for" in hdr or b"tailscale-funnel-request" in hdr:
+        return False
+    try:
+        a = ipaddress.ip_address(c)
+    except ValueError:
+        return False
+    return not a.is_loopback and any(a in n for n in _LAN)
+
+
+class _LanGate:
+    """Усередині LAN-сесії: пускає на /kino* і /static лише людину з LAN-сесією, у якої ЗАРАЗ є роль (перевірка при кожному
+    запиті, також для WebSocket). Решта з LAN — 403 у lan_guard (він бачить прапор lan_ok)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            path = scope.get("path", "")
+            ok = False
+            try:
+                uid = int((scope.get("session") or {}).get("uid") or 0)
+            except (TypeError, ValueError):
+                uid = 0
+            if uid and (path == "/kino" or path.startswith(("/kino/", "/static/"))):
+                await dirs.refresh(guild_id())
+                ok = dirs.has_lan_role(uid)
+            if ok:
+                scope["lan_ok"] = True
+            elif scope["type"] == "websocket" and not path.startswith(_LAN_OK):
+                await receive()
+                await send({"type": "websocket.close", "code": 4403})
+                return
+        await self.app(scope, receive, send)
+
+
+class _Sess:
+    """Сесія сайту. З домашньої мережі — ОКРЕМА сесія: кукі vm_lan (без Secure — на http інакше не збережеться), інший ключ
+    підпису; кукі основного сайту сюди не потрапляє й навпаки."""
+
+    def __init__(self, app):
+        self.main = SessionMiddleware(app, secret_key=_secret_key(), session_cookie="vm_session",
+                                      max_age=14 * 86400, same_site="lax", https_only=HTTPS)
+        self.lan = SessionMiddleware(_LanGate(app), secret_key=_LAN_KEY.hex(), session_cookie="vm_lan",
+                                     max_age=LAN_COOKIE_TTL, same_site="lax", https_only=False)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket") and is_lan_scope(scope):
+            scope["lan_client"] = True
+            await self.lan(scope, receive, send)
+        else:
+            await self.main(scope, receive, send)
 
 
 @app.middleware("http")
@@ -132,7 +237,7 @@ async def lan_guard(request: Request, call_next):
     """Сайт слухає й у домашній мережі (відео для ТВ напряму, без Tailscale). Звідти пускаємо лише потік і перевірку
     зв'язку — решта (вхід, сторінки, API) лише через Tailscale/Funnel, як і раніше."""
     c = request.client.host if request.client else ""
-    if c and not request.headers.get("x-forwarded-for") and not request.headers.get("tailscale-funnel-request"):
+    if c and not request.scope.get("lan_ok") and not request.headers.get("x-forwarded-for") and not request.headers.get("tailscale-funnel-request"):
         try:
             a = ipaddress.ip_address(c)
         except ValueError:
@@ -169,8 +274,7 @@ class _GZip(GZipMiddleware):
 
 
 app.add_middleware(_GZip, minimum_size=800)
-app.add_middleware(SessionMiddleware, secret_key=_secret_key(), session_cookie="vm_session",
-                   max_age=14 * 86400, same_site="lax", https_only=HTTPS)
+app.add_middleware(_Sess)
 
 
 @app.get("/static/{name}")
@@ -261,6 +365,11 @@ class Directory:
     def has_role(self, uid: int, name: str) -> bool:
         m = self.members.get(uid)
         return bool(m) and any(self.role_names.get(r) == name for r in m["roles"])
+
+    def has_lan_role(self, uid: int) -> bool:
+        """Роль для «Локалки» (див. LAN_ROLE): без урахування регістру й емодзі. Нема даних про учасника — ні."""
+        m = self.members.get(uid)
+        return bool(m) and any(role_key(self.role_names.get(r, "")) in LAN_ROLE_KEYS for r in m["roles"])
 
     def is_admin(self, gid: int, uid: int) -> bool:
         m = self.members.get(uid)

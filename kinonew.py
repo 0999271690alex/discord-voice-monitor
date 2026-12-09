@@ -303,9 +303,17 @@ def shell(body: str, uid: int) -> str:
     else:
         fly = "".join(f'<a class="kn-fi" role="menuitem" href="{href}"><span class="kn-fic">{ico(I[key])}</span>'
                       f'<span class="kn-ft"><b>{name}</b><small>{sub}</small></span></a>' for href, key, name, sub in MORE)
-        fly += (f'<a class="kn-fi kn-fold" href="/">{ico(I["stats"]).replace("<svg", "<svg class=kn-fic", 1)}'
-                f'Статистика серверу</a><a class="kn-fi" href="/logout">{ico(I["out"]).replace("<svg", "<svg class=kn-fic", 1)}'
-                f'Вийти · {esc(W.dirs.name(uid))}</a>')
+        req = K.REQ.get()
+        if req is not None and req.scope.get("lan_client"):          # LAN-версія: назад на звичайний сайт
+            fly += (f'<a class="kn-fi" href="{esc(W.WEB_URL)}/kino"><span class="kn-fic">{ico(I["home"])}</span>'
+                    f'<span class="kn-ft"><b>Повернутись на звичайний сайт</b><small>через інтернет</small></span></a>')
+        elif K.LAN_URL and W.dirs.has_lan_role(uid):                 # лише для ролі «Бох»: перейти на домашню адресу
+            fly += (f'<a class="kn-fi" href="/kino/lan-go"><span class="kn-fic">{ico(I["seed"])}</span>'
+                    f'<span class="kn-ft"><b>Локалка</b><small>напряму по домашній мережі</small></span></a>')
+        if not (req is not None and req.scope.get("lan_client")):    # на LAN «Статистика» і «Вийти» недоступні (403)
+            fly += (f'<a class="kn-fi kn-fold" href="/">{ico(I["stats"]).replace("<svg", "<svg class=kn-fic", 1)}'
+                    f'Статистика серверу</a><a class="kn-fi" href="/logout">{ico(I["out"]).replace("<svg", "<svg class=kn-fic", 1)}'
+                    f'Вийти · {esc(W.dirs.name(uid))}</a>')
     theme = _form("theme", f'<span class="kn-l">{"Темна тема" if light else "Світла тема"}</span>', "kn-i kn-theme", full,
                   ico(I["moon" if light else "sun"]))
     logo = (f'<a class="kn-logo" href="/kino"{" tabindex=-1" if tv else ""} aria-label="Кінозал — на Афішу"><span class="kn-k">К</span>'

@@ -1520,6 +1520,31 @@ async def kino_lanping():
     return Response("ok", media_type="text/plain", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/kino/lan-go")
+async def kino_lan_go(request: Request):
+    """«Локалка»: на основному сайті (залогінений, з роллю W.LAN_ROLE) → одноразовий токен і перехід на LAN_URL."""
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    if not LAN_URL or request.scope.get("lan_client") or not W.dirs.has_lan_role(user["id"]):
+        return Response("Forbidden", status_code=403)
+    return RedirectResponse(f"{LAN_URL}/kino/lan-in?t={W.lan_token(user['id'])}", status_code=303)
+
+
+@app.get("/kino/lan-in")
+async def kino_lan_in(request: Request):
+    """LAN-бік: токен → окрема LAN-сесія (кукі vm_lan без Secure). Лише з домашньої мережі, лише з роллю; токен одноразовий."""
+    if not request.scope.get("lan_client"):
+        return Response("Forbidden", status_code=403)
+    uid = W.lan_token_uid(request.query_params.get("t", ""))
+    await W.dirs.refresh(W.guild_id())
+    if not uid or not W.dirs.has_lan_role(uid):
+        return Response("Forbidden", status_code=403)
+    request.session.clear()
+    request.session["uid"] = uid
+    return RedirectResponse("/kino", status_code=303, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/kino/vlc/{iid:int}/{n:int}.m3u")
 async def kino_vlc(request: Request, iid: int, n: int):
     user, deny = await kgate(request)
