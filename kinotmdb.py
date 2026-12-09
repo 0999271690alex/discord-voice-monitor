@@ -412,7 +412,7 @@ def cast(tm: dict | None) -> str:
 
 
 def similar(tm: dict | None, ours: dict[int, int]) -> str:
-    """«Схоже на це»: якщо вже є в кінозалі — дивимось у нас, інакше — сторінка на TMDB."""
+    """«Схоже на це»: якщо вже є в кінозалі — дивимось у нас, інакше — наша сторінка фільму (/kino/t/…)."""
     if not tm or not tm.get("similar"):
         return ""
     li = []
@@ -421,8 +421,8 @@ def similar(tm: dict | None, ours: dict[int, int]) -> str:
         if r["id"] in ours:
             href, attrs, badge = f"/kino/{ours[r['id']]}", "", '<span class="k-have">▶ є в кінозалі</span>'
         else:
-            href = f"https://www.themoviedb.org/{'tv' if r['kind'] == 'series' else 'movie'}/{r['id']}"
-            attrs, badge = ' target="_blank" rel="noopener noreferrer"', ""
+            href = f"/kino/t/{'series' if r['kind'] == 'series' else 'movie'}/{r['id']}"   # наша сторінка, не TMDB
+            attrs, badge = "", ""
         li.append(f'<li><a href="{esc(href)}"{attrs}><img src="{esc(r["poster"])}" alt="" loading="lazy" decoding="async">'
                   f'<span>{name}</span>{badge}</a></li>')
     return f'<section class="card"><h2>Схоже на це</h2><ul class="k-sim">{"".join(li)}</ul></section>'
