@@ -111,16 +111,12 @@ def main() -> None:
                 fails.append(f"POST /kino/later не перемикає ({states})")
             print("  later toggle:", states)
 
-    # Новий вигляд кінозалу (kinonew): пропозиція в старому → «Спробувати» → ті самі сторінки в новому.
+    # Кінозал (kinonew): вигляд один — усі сторінки в новому каркасі з меню.
     old = get("/kino")
     m = re.search(r'name="csrf" value="([^"]+)"', old)
-    if "kn-offer" not in old and "kino_ui" not in old:
-        print("  (пропозиції нема — людина вже вибирала вигляд)")
     if m:
-        r = cl.post("/kino/ui", data={"csrf": m.group(1), "v": "new", "next": "/kino"}, headers={"origin": HOST},
-                    follow_redirects=True)
-        if r.status_code != 200 or "kn-rail" not in r.text:
-            fails.append(f"POST /kino/ui v=new: {r.status_code}, меню зліва {'є' if 'kn-rail' in r.text else 'нема'}")
+        if "kn-rail" not in old:
+            fails.append("GET /kino: нема меню (kn-rail)")
         new_pages = ["/kino", "/kino/catalog", "/kino/catalog?t=series&s=az", "/kino/catalog?t=movie", "/kino/seeds", "/kino/seeds?s=soon", "/kino/find", "/kino/find?q=дюна",
                      "/kino/api/find?q=дюна", "/kino/t/movie/693134", "/kino/history", "/kino/quality", "/kino/manage",
                      "/kino/fav", "/kino/fav?t=others", "/kino/rating", "/kino/rating?p=month", "/kino/rating?p=all", "/kino/history?who=all", "/kino/wish", "/kino/later"]
@@ -198,10 +194,6 @@ def main() -> None:
                         follow_redirects=True)
             if "kn-light" not in r.text:
                 fails.append("світла тема не вмикається")
-            r = cl.post("/kino/ui", data={"csrf": m2.group(1), "v": "old", "next": "/kino"}, headers={"origin": HOST},
-                        follow_redirects=True)
-            if "kn-rail" in r.text:
-                fails.append("«Повернути старий вигляд» не спрацював")
         print("  новий вигляд: ок")
 
 

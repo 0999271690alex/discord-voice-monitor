@@ -2,7 +2,7 @@
 
 Запуск: venv/bin/uvicorn web:app --host 127.0.0.1 --port 8080
 Назовні його виставляє Tailscale Funnel (HTTPS), порт на роутері відкривати не треба.
-Фронтенд: static/app.css, static/app.js, static/chart.umd.min.js (Chart.js 4.4.1, свій, без CDN).
+Фронтенд: static/app2.css, static/app.js, static/chart.umd.min.js (Chart.js 4.4.1, свій, без CDN).
 Жодних inline-скриптів і стилів — діє суворий Content-Security-Policy.
 """
 from __future__ import annotations
@@ -87,14 +87,14 @@ def _bar_classes() -> str:
 
 def _load_static() -> dict[str, tuple[bytes, str, str]]:
     out = {}
-    for name, ctype in (("app.css", "text/css"), ("app2.css", "text/css"), ("app.js", "text/javascript"),
+    for name, ctype in (("app2.css", "text/css"), ("app.js", "text/javascript"),
                         ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
                         ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript"),
                         ("kino2.css", "text/css"), ("kino2.js", "text/javascript"),
                         ("nav.js", "text/javascript")):
         with open(os.path.join(STATIC, name), "rb") as f:
             data = f.read()
-        if name in ("app.css", "app2.css"):
+        if name == "app2.css":
             data += b"\n" + _bar_classes().encode()
         out[name] = (data, ctype + "; charset=utf-8", hashlib.sha256(data).hexdigest()[:10])
     for name in ("unbounded-cyr.woff2", "unbounded-lat.woff2", "onest-cyr.woff2", "onest-lat.woff2"):
@@ -104,9 +104,7 @@ def _load_static() -> dict[str, tuple[bytes, str, str]]:
     return out
 
 
-# Два вигляди сайту: новий («табло», app2.css) і старий (app.css). Вибір — у кукі ui.
-UI_COOKIE = "ui"
-_ui = contextvars.ContextVar("ui", default="new")
+# Вигляд сайту один — «табло» (app2.css); кукі ui і перемикач «старий вигляд» прибрано.
 _path = contextvars.ContextVar("path", default="/")
 
 
@@ -146,7 +144,6 @@ async def lan_guard(request: Request, call_next):
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    _ui.set("old" if request.cookies.get(UI_COOKIE) == "old" else "new")
     _path.set(request.url.path + (f"?{request.url.query}" if request.url.query else ""))
     resp = await call_next(request)
     h = resp.headers
@@ -182,17 +179,6 @@ async def static_file(name: str):
         return Response("Not found", status_code=404)
     data, ctype, _ = ASSETS[name]
     return Response(data, media_type=ctype, headers={"Cache-Control": "public, max-age=31536000, immutable"})
-
-
-@app.get("/ui")
-async def switch_ui(v: str = "new", next: str = "/"):
-    """Перемикач вигляду сайту: /ui?v=old або /ui?v=new; повертає на ту саму сторінку."""
-    if not next.startswith("/") or next.startswith("//") or chr(92) in next:
-        next = "/"
-    resp = RedirectResponse(next, status_code=303)
-    resp.set_cookie(UI_COOKIE, "old" if v == "old" else "new", max_age=365 * 86400, httponly=True,
-                    samesite="lax", secure=HTTPS)
-    return resp
 
 
 # ─── Довідник із Discord (імена, аватарки, канали, ролі) ────────────────────
@@ -353,12 +339,8 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
     scripts = (f'<script src="{asset("chart.umd.min.js")}" defer></script>'
                f'<script src="{asset("app.js")}" defer></script>') if charts else ""
     scripts += f'<script src="{asset("nav.js")}" defer></script>'
-    old = _ui.get() == "old"
-    css = "app.css" if old else "app2.css"
-    fonts = "" if old else ('<link rel="preload" href="/static/onest-cyr.woff2" as="font" type="font/woff2" crossorigin>'
-                            '<link rel="preload" href="/static/unbounded-cyr.woff2" as="font" type="font/woff2" crossorigin>')
-    nxt = urlencode({"v": "new" if old else "old", "next": _path.get()})
-    switch = f' · <a href="/ui?{esc(nxt)}">{"Новий вигляд" if old else "Старий вигляд"}</a>'
+    fonts = ('<link rel="preload" href="/static/onest-cyr.woff2" as="font" type="font/woff2" crossorigin>'
+             '<link rel="preload" href="/static/unbounded-cyr.woff2" as="font" type="font/woff2" crossorigin>')
     doc = f"""<!DOCTYPE html>
 <html lang="uk">
 <head>
@@ -368,10 +350,10 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
 <meta name="robots" content="noindex, nofollow">
 <meta name="description" content="Статистика Discord-серверу: час у войсі, лідерборди, рекорди.">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="{"#111214" if old else "#121110"}">
+<meta name="theme-color" content="#121110">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%8A%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://cdn.discordapp.com">{fonts}
-<link rel="stylesheet" href="{asset(css)}">
+<link rel="stylesheet" href="{asset("app2.css")}">
 {scripts}
 </head>
 <body>
@@ -383,7 +365,7 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
 <main id="main" tabindex="-1">
 {body}
 </main>
-<footer>Дані збирає бот mon · час — {esc(str(core.TZ))}{switch}</footer>
+<footer>Дані збирає бот mon · час — {esc(str(core.TZ))}</footer>
 </body>
 </html>"""
     return HTMLResponse(doc, status_code=status, headers={"Cache-Control": "no-store"})
