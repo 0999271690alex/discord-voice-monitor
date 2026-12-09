@@ -48,10 +48,27 @@ lock = threading.Lock()
 
 def safe_join(base: str, rel: str) -> str:
     """Шлях усередині base (без ../ і абсолютних шляхів)."""
-    p = os.path.realpath(os.path.join(base, rel))
+    p = os.path.realpath(os.path.join(base, ondisk(base, rel)))
     if not (p == os.path.realpath(base) or p.startswith(os.path.realpath(base) + os.sep)):
         raise ValueError("шлях поза теками кіно")
     return p
+
+
+def ondisk(base: str, rel: str) -> str:
+    """qBittorrent під LANG=C пише на диск кирилицю точками («[Далі Буде]» → «[.... ....]»), а в списку файлів
+    торента лишається справжня назва. Якщо шляху нема — шукаємо той самий, де кожен не-ASCII символ = «.»."""
+    if os.path.exists(os.path.join(base, rel)):
+        return rel
+    cur, out = base, []
+    for part in rel.replace("\\", "/").split("/"):
+        cand = re.sub(r"[^\x00-\x7f]", ".", part)
+        for name in (part, cand):
+            if name and os.path.exists(os.path.join(cur, name)):
+                part = name
+                break
+        out.append(part)
+        cur = os.path.join(cur, part)
+    return "/".join(out)
 
 
 def safe_id(i: str) -> str:
