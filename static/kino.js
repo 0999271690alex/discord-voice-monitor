@@ -562,16 +562,19 @@
   // Стрибок, який зробив сам плеєр (щоб наздогнати інших), — не дія людини: його не розсилаємо.
   // Поки нове місце довантажується, спільна позиція тікає вперед — тому стрибаємо з запасом
   // і не женемося за нею знову, доки попередній стрибок не доїхав (інакше картинка висне по колу).
-  var jumping = false, lastJump = 0, lead = 1;
+  var jumping = false, lastJump = 0, lead = 1, jumpTo = 0;
   function jump(t, ahead) {
     if (ahead) {
       lead = performance.now() - lastJump < 15000 ? Math.min(lead * 2, 8) : 1;
       t += lead;
     }
     var d = isFinite(v.duration) && v.duration > 0 ? v.duration - 1 : t;
+    t = Math.max(0, Math.min(t, d));
+    if (Math.abs(t - v.currentTime) < 0.05) return;     // стрибка не буде → не буде й 'seeked': не лишаємо прапор «наш стрибок»
     jumping = true;
+    jumpTo = t;
     lastJump = performance.now();
-    v.currentTime = Math.max(0, Math.min(t, d));
+    v.currentTime = t;
   }
 
   function expected() {
@@ -632,7 +635,10 @@
   v.addEventListener('play', function () { if (room && st && !st.playing) local('play'); over.hidden = true; blocked = false; });
   v.addEventListener('pause', function () { save(true); if (room && st && st.playing && !v.ended) local('pause'); });
   v.addEventListener('seeked', function () {
-    if (jumping) { jumping = false; return; }          // це плеєр сам наздоганяв — не людина
+    if (jumping) {                                      // це плеєр сам наздоганяв — не людина; але лише якщо місце збігається
+      jumping = false;                                  // й стрибок свіжий: інакше це справжня перемотка людини
+      if (performance.now() - lastJump < 8000 && Math.abs(v.currentTime - jumpTo) < 2.5) return;
+    }
     if (room && st && Math.abs(v.currentTime - expected()) > 1.5) local('seek');
   });
 
