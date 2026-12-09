@@ -755,6 +755,8 @@ html.tv .kn-sbox { width: 860px; max-width: calc(100vw - 96px); max-height: calc
 
 /* ── «Зараз дивляться друзі»: перше на Афіші ТВ (рендериться лише в програмі; видно лише на ТВ) ── */
 html:not(.tv) .kn-tvonly { display: none; }
+html:not(.tv) .kn-livesec.kn-lempty { display: none; }       /* сайт: нікого немає — секції не видно */
+html:not(.tv) .kn-livesec .kn-lrow { padding-bottom: 6px; }
 html.tv .kn-livesec { margin-top: 8px; }
 html.tv .kn-livesec h2 { display: flex; align-items: center; gap: 0; }
 html.tv .kn-livesec h2 > * { margin-right: 10px; }
@@ -919,3 +921,42 @@ html.tv .k-vote.on { border-color: var(--accent, #c6ef5f); color: var(--accent, 
 html.tv .k-vote:focus, html.tv .k-get button:focus { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); box-shadow: var(--kn-ring); outline: 0; }
 html.tv .k-roll .k-reel { min-height: 40px; }
 html.tv .kn-favtabs { margin-bottom: 12px; }
+
+/* ═══ ТВ, етап 3: вхід (без меню), очікування, помилки й порожні стани ═══ */
+html.tv .kn-plain .kn-main { padding: 28px 48px 24px; margin: 0; }
+html.tv .kn-login { max-width: 864px; margin: 0 auto; }
+html.tv .kn-lh { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; margin-bottom: 22px; }
+html.tv .kn-lk { display: inline-block; width: 36px; height: 36px; margin-right: 12px; line-height: 36px; text-align: center; border-radius: 10px;
+  background: var(--accent, #c6ef5f); color: var(--accent-ink, #151a06); font: 800 20px var(--display, sans-serif); }
+html.tv .kn-lh b { font: 800 22px var(--display, sans-serif); }
+html.tv .kn-login h1 { margin: 0 0 8px; font: 800 38px/1.15 var(--display, sans-serif); }
+html.tv .kn-lsub { margin: 0 0 18px; font-size: 18px; color: var(--text-2, #c4beb2); }
+html.tv .kn-lerr { margin: 0 0 14px; padding: 10px 16px; border-radius: 12px; background: rgba(255, 120, 100, .14); color: #ffb3a8; font-size: 16px; }
+html.tv .kn-lnote { margin: 16px 0 0; font-size: 14px; color: var(--text-3, #9d978b); }
+html.tv .kn-who { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; margin: 0 -6px 14px; }
+html.tv .kn-av { -webkit-flex: none; flex: none; width: 108px; margin: 0 6px 10px; padding: 10px 4px 8px; border: 0; border-radius: 16px; background: var(--surface, #1c1b18);
+  color: var(--text, #f1eee7); font: 700 15px var(--font, sans-serif); text-align: center; cursor: pointer; }
+html.tv .kn-av img { display: block; width: 64px; height: 64px; margin: 0 auto 6px; border-radius: 50%; }
+html.tv .kn-av span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+html.tv .kn-av:focus { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); box-shadow: var(--kn-ring); }
+html.tv .kn-lact { display: -webkit-flex; display: flex; margin-top: 8px; }
+html.tv .kn-lact > *, html.tv .kn-lact .kn-rsf { margin-right: 12px; }
+html.tv .kn-rsf { margin: 0; }
+html.tv .kn-btn[disabled] { opacity: .45; cursor: default; }
+html.tv .kn-wcols { display: -webkit-flex; display: flex; margin-top: 14px; }
+html.tv .kn-wl { -webkit-flex: none; flex: none; width: 430px; margin-right: 40px; }
+html.tv .kn-lcode { padding: 18px 22px; border-radius: 20px; background: var(--surface, #1c1b18); text-align: center; }
+html.tv .kn-lcode small { display: block; font-size: 14px; color: var(--text-3, #9d978b); text-transform: uppercase; letter-spacing: .06em; }
+html.tv .kn-lcode .k-code { display: block; margin: 6px 0; font: 800 64px/1.1 var(--display, sans-serif); letter-spacing: .04em; }
+html.tv .kn-lcode span { font-size: 14px; color: var(--text-2, #c4beb2); }
+html.tv .kn-lst { margin: 14px 0 4px; font-size: 17px; color: var(--accent, #c6ef5f); }
+html.tv .kn-lst.kn-bad { color: #ffb3a8; }
+html.tv .kn-steps { -webkit-flex: 1; flex: 1; margin: 0; padding: 8px 0 0; list-style: none; }
+html.tv .kn-steps li { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; margin-bottom: 18px; font-size: 19px; }
+html.tv .kn-steps li b { -webkit-flex: none; flex: none; width: 40px; height: 40px; margin-right: 16px; line-height: 40px; text-align: center; border-radius: 50%;
+  background: var(--accent-soft, rgba(198, 239, 95, .14)); color: var(--accent, #c6ef5f); font-size: 18px; }
+html.tv .kn-steps em { font-style: normal; font-weight: 800; }
+html.tv .kn-ecode { margin: -8px 0 18px; font-size: 14px; color: var(--text-3, #9d978b); }
+html.tv .kn-ebar { display: block; width: 320px; margin: 0 auto 20px; }
+html.tv .kn-empty .kn-eact { display: -webkit-flex; display: flex; -webkit-justify-content: center; justify-content: center; }
+html.tv .kn-empty .kn-eact .kn-btn { margin: 0 6px; }

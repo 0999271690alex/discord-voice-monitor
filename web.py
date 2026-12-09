@@ -702,13 +702,25 @@ async def healthz():
 
 @app.exception_handler(404)
 async def not_found(request: Request, exc):
+    if request.url.path.startswith("/kino"):
+        import kinonew
+        r = await kinonew.tv_error(request, 404)
+        if r is not None:
+            return r
     return page("Не знайдено", '<div class="card center-card"><span class="big" aria-hidden="true">🕳️</span>'
                 '<h1>Такої сторінки немає</h1><p><a class="btn" href="/">На головну</a></p></div>', status=404)
 
 
 @app.exception_handler(Exception)
 async def server_error(request: Request, exc):
-    core.log.exception("web error on %s", request.url.path)
+    import secrets
+    request.state.err_ref = secrets.token_hex(2).upper()            # той самий код — на сторінці ТВ і в журналі з трасуванням
+    core.log.exception("web error [%s] on %s", request.state.err_ref, request.url.path)
+    if request.url.path.startswith("/kino"):
+        import kinonew
+        r = await kinonew.tv_error(request, 500)
+        if r is not None:
+            return r
     return page("Помилка", '<div class="card center-card"><span class="big" aria-hidden="true">🛠️</span>'
                 '<h1>Щось зламалось</h1><p>Спробуй оновити сторінку за хвилину.</p></div>', status=500)
 

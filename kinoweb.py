@@ -1146,7 +1146,10 @@ def kpage(title: str, body: str, user: dict | None, status: int = 200, player: b
     """Звичайна сторінка сайту + стилі й скрипти кінозалу. dock — шлях активного пункту нижнього меню (телефон)."""
     uid = VIEWER.get() if user else 0
     new = kinonew.is_new(uid)
-    if new:                                          # новий вигляд: меню зліва замість нижнього
+    plain = not user and kinonew.on_tv()             # ТВ без входу (сторінки входу): без меню, лише вміст і клавіатура
+    if plain:
+        body = kinonew.shell_plain(body)
+    elif new:                                        # новий вигляд: меню зліва замість нижнього
         body = kinonew.shell(body, uid)
     else:
         if dock and user:
@@ -1161,8 +1164,8 @@ def kpage(title: str, body: str, user: dict | None, status: int = 200, player: b
         extra += f'<script src="{W.asset("hls.min.js")}" defer></script>'
     extra += f'<script src="{W.asset("kino.js")}" defer></script>'
     doc = resp.body.decode().replace("</head>", extra + "\n</head>", 1)
-    if uid:
-        doc = kinonew.wrap(doc, new, uid)
+    if uid or plain:
+        doc = kinonew.wrap(doc, True if plain else new, uid)
     return HTMLResponse(doc, status_code=status, headers={"Cache-Control": "no-store"})
 
 
@@ -1264,6 +1267,8 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         return deny
     uid = user["id"]
     it = item(iid)
+    if kinonew.on_tv() and (not it or it["state"] == "removed" or it["state"] != "ready"):
+        return kinonew.film_state_tv(it, user)
     if not it or it["state"] == "removed":
         return W.page("Не знайдено", '<div class="card center-card"><span class="big" aria-hidden="true">🕳️</span>'
                       '<h1>Такого фільму вже немає</h1><p><a class="btn" href="/kino">До кінозалу</a></p></div>',
@@ -2273,6 +2278,7 @@ _login_rate: list[float] = []
 
 @app.get("/kino/login", response_class=HTMLResponse)
 async def kino_login(request: Request):
+    REQ.set(request)                                 # UA ТВ → сторінки входу для пульта
     if request.session.get("uid"):
         return RedirectResponse("/kino")
     try:
@@ -2299,6 +2305,9 @@ async def kino_login(request: Request):
                   f'<input type="hidden" name="csrf" value="{esc(csrf)}">{people}</form>')
     note = "" if tail else ('<p class="muted small">⚠️ Tailscale на цьому пристрої вимкнений — увійти можна, '
                             'але відео йтиме повільно.</p>')
+    if kinonew.on_tv():
+        errt = '<p class="kn-lerr" role="alert">Такого ніка серед кіноклубу не знайшлось — перевір написання.</p>' if err else ""
+        return kpage("Вхід у кінозал", kinonew.login_tv(csrf, errt, kino_people() if tail else [], tail), None)
     return kpage("Вхід у кінозал", f"""<div class="card k-login"><h1>🍿 Хто дивиться?</h1>
 <p class="muted">Введи свій нік — mon надішле тобі в Discord кнопку підтвердження.</p>
 {err}{nick}{people}{note}</div>""", None)
@@ -2306,6 +2315,7 @@ async def kino_login(request: Request):
 
 @app.post("/kino/login")
 async def kino_login_start(request: Request):
+    REQ.set(request)                                 # UA ТВ → сторінки входу для пульта
     if not same_origin(request):
         return RedirectResponse("/kino/login", status_code=303)
     form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")[:2000]).items()}
@@ -2331,6 +2341,10 @@ async def kino_login_start(request: Request):
     _login_rate[:] = [t for t in _login_rate if now - t < 600]
     recent = core.db.q("SELECT 1 FROM kino_login WHERE uid=? AND ts>?", (uid, int(now) - 60))
     mine = request.session.get("klogin")                 # вже чекаємо цей запит (повернувся «Назад» і натиснув ще раз) —
+    if recent and mine:                                   # відхилили запит у Discord / він протух — повтор одразу, без 60 с очікування
+        r1 = core.db.q("SELECT state, uid FROM kino_login WHERE token=?", (mine,))
+        if r1 and r1[0]["uid"] == uid and r1[0]["state"] in ("no", "expired"):
+            recent = []
     if recent and mine:                                   # не лякати «зачекай», а повернути на сторінку очікування:
         r0 = core.db.q("SELECT state, uid FROM kino_login WHERE token=?", (mine,))   # якщо вже підтвердив у ЛС — увійде
         if r0 and r0[0]["uid"] == uid and r0[0]["state"] in ("pending", "ok"):
@@ -2390,11 +2404,15 @@ async def send_login_dm(uid: int, token: str, code: str, where: str = "кіно�
 
 @app.get("/kino/login/wait", response_class=HTMLResponse)
 async def kino_login_wait(request: Request):
+    REQ.set(request)                                 # UA ТВ → сторінки входу для пульта
     token = request.session.get("klogin")
     r = core.db.q("SELECT * FROM kino_login WHERE token=?", (token or "",))
     if not r:
         return RedirectResponse("/kino/login")
     r = r[0]
+    if kinonew.on_tv():
+        return kpage("Підтверди вхід", kinonew.wait_tv(r, login_back(request.session.get("knext", "/kino")), W.dirs.name(int(r["uid"])),
+                                                       csrf_token(request), LOGIN_TTL), None)
     return kpage("Підтверди вхід", f"""<div class="card center-card k-wait" id="kwait">
 <span class="big" aria-hidden="true">📨</span><h1>Глянь ЛС від mon</h1>
 <p>Натисни «Так, це я» в Discord. Код має збігатися:</p>

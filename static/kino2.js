@@ -12,7 +12,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   var res = document.getElementById('knres');
   var timer = 0, seq = 0, last = '';
   var kb = sov ? sov.querySelector('.kn-kbd') : null;      // ТВ: власна екранна клавіатура замість системної
-  var mode = 'search', subAction = '', subLabel = 'Шукати', lang = 'uk';
+  var mode = 'search', subAction = '', subLabel = 'Шукати', lang = 'uk', postField = '', postCsrf = '';
 
   // Розкладки: 9 клавіш у ряду (ТВ). Решта рядів — службові клавіші.
   var LAY = {
@@ -39,7 +39,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
       '<button type="button" class="kn-key kn-w4" data-k="space">пробіл</button>' +
       '<button type="button" class="kn-key kn-w2" data-k="del">⌫ стерти</button>' +
       '<button type="button" class="kn-key" data-k="lang:' + o[2] + '">' + o[3] + '</button></div>';
-    if (mode === 'submit') h += '<div class="kn-kr kn-ksubr"><button type="button" class="kn-btn kn-pri kn-ksub" data-k="go">' + subLabel + '</button></div>';
+    if (mode === 'submit' || mode === 'post') h += '<div class="kn-kr kn-ksubr"><button type="button" class="kn-btn kn-pri kn-ksub" data-k="go">' + subLabel + '</button></div>';
     kb.innerHTML = h;
   }
   function keyEl(k) { return kb.querySelector('[data-k="' + k + '"]'); }
@@ -54,6 +54,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     } catch (x) { /* без сховища */ }
   }
   function hintHtml() {
+    if (mode === 'post') return '<p class="kn-hint">Набери свій нік у Discord і натисни «' + subLabel + '». Регістр не важливий.</p>';
     if (mode === 'submit') return '<p class="kn-hint">Набери назву й натисни «' + subLabel + '».</p>';
     var r = recent(), h = '<p class="kn-hint">Почни вводити назву — покажу, що є в нас і на TMDB.</p>';
     if (!r.length) return h;
@@ -73,6 +74,8 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
       mode = opts.mode || 'search';
       subAction = opts.action || '';
       subLabel = opts.label || 'Шукати';
+      postField = opts.field || '';
+      postCsrf = opts.csrf || '';
       sov.setAttribute('data-mode', mode);
       var v = text;
       if (v === undefined || v === null || v === '') { try { v = mode === 'search' ? sessionStorage.getItem('knsq') || '' : ''; } catch (x) { v = ''; } }
@@ -118,6 +121,15 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
         }
         if (k === 'go') {
           var t = q.value.trim();
+          if (t && mode === 'post') {                         // вхід за ніком: POST із CSRF (не в адресі)
+            var f = document.createElement('form'), i1 = document.createElement('input'), i2 = document.createElement('input');
+            f.method = 'post'; f.action = subAction;
+            i1.type = 'hidden'; i1.name = 'csrf'; i1.value = postCsrf;
+            i2.type = 'hidden'; i2.name = postField || 'q'; i2.value = t;
+            f.appendChild(i1); f.appendChild(i2); document.body.appendChild(f);
+            HTMLFormElement.prototype.submit.call(f);
+            return;
+          }
           if (t) location.href = subAction + (subAction.indexOf('?') < 0 ? '?' : '&') + 'q=' + encodeURIComponent(t);
           return;
         }
@@ -164,8 +176,9 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
       el.addEventListener('click', function (e) {
         e.preventDefault();
         var m = el.getAttribute('data-kbd');
-        openSearch(el.getAttribute('data-q') || '', m === 'search' ? {} : { mode: 'submit', action: el.getAttribute('data-action'),
-          label: el.getAttribute('data-label') || 'Шукати', lang: el.getAttribute('data-lang') || 'uk' });
+        openSearch(el.getAttribute('data-q') || '', m === 'search' ? {} : { mode: m === 'post' ? 'post' : 'submit', action: el.getAttribute('data-action'),
+          label: el.getAttribute('data-label') || 'Шукати', lang: el.getAttribute('data-lang') || 'uk',
+          field: el.getAttribute('data-field') || '', csrf: el.getAttribute('data-csrf') || '' });
       });
     });
   }
@@ -557,7 +570,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
       var lt = lastTarget();
       if (lt && Math.abs(lt.getBoundingClientRect().top + window.pageYOffset - abs) < 8) { scrollToY(maxY()); return; }
     }
-    if (abs < H * 0.5 || abs + r.height < H * 0.62) { scrollToY(0); return; }       // перший екран — завжди з верху (видно меню)
+    if (abs < H * 0.5 || abs + r.height < H * 0.62 || abs + r.height <= H - 8) { scrollToY(0); return; }       // перший екран — завжди з верху (видно меню)
     if (el === lastTarget()) { scrollToY(maxY()); return; }                          // найнижчий: щоб було видно «Це все»
     if (r.top < TOP) scrollToY(abs - TOP);
     else if (r.bottom > H - BOTTOM) scrollToY(abs + Math.min(r.height, H - TOP - BOTTOM) - H + BOTTOM);
@@ -589,6 +602,8 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     }
     return items(main)[0];
   }
+  // Початковий фокус без стрибка сторінки: що вміщається на перший екран — лишаємо зверху (видно меню); далекий — не скролимо
+  function goFirst(el) { go(el); }
   function firstIn(L) { return L.querySelector('[data-first]') || items(L)[0]; }   // у діалозі — безпечна кнопка (правило 13)
 
   // Історія (до етапу «Рейтинг»): запис без посилання й кнопки — теж зупинка фокуса, щоб дійти до низу
@@ -612,7 +627,13 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     e.preventDefault();                                   // вимикає вбудовану навігацію WebView і прокрутку
     var L = layer();
     if (!cur || cur === body || cur === root || !shown(cur)) {
-      go(L ? firstIn(L) : (lastMain && shown(lastMain) ? lastMain : firstMain())); return;
+      var fm = L ? firstIn(L) : (lastMain && shown(lastMain) ? lastMain : firstMain());
+      if (!fm && !L) {
+        if (dir === 'D') { if (canDown()) scrollToY(window.pageYOffset + window.innerHeight * 0.4); }
+        else if (dir === 'U') { if (window.pageYOffset > 0) scrollToY(window.pageYOffset - window.innerHeight * 0.4); else go(navTarget()); }
+        return;
+      }   // на сторінці без дій — гортаємо/йдемо в меню, не глухий кут
+      go(fm); return;
     }
     if (L && !L.contains(cur)) { go(firstIn(L)); return; }           // меню щойно відкрилось
     if (cur.classList.contains('kn-scrl') && (dir === 'U' || dir === 'D') && scrlStep(cur, dir)) return;
@@ -758,11 +779,35 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     if (play && shown(play)) { go(play); return; }
     var a = document.activeElement;
     if (a && a !== body && a !== root && shown(a) && main.contains(a)) { lastMain = a; return; }   // сторінка вже вибрала (оновлення програми тощо)
-    go(firstMain());
+    goFirst(firstMain());
   }
   if (document.readyState === 'complete') setTimeout(start, 80);
   else window.addEventListener('load', function () { setTimeout(start, 80); });
   window.addEventListener('pageshow', function (e) { if (e.persisted) setTimeout(start, 80); });
+
+  // ── Вхід: початково — аватарка того, хто входив на цьому ТВ останнім; очікування — зворотні відліки ──
+  each(main.querySelectorAll('.kn-av'), function (b) {
+    b.addEventListener('click', function () { try { localStorage.setItem('knlastuid', b.getAttribute('data-u')); } catch (x) { /* без сховища */ } });
+  });
+  (function () {
+    var last = ''; try { last = localStorage.getItem('knlastuid') || ''; } catch (x) { last = ''; }
+    if (!/^[0-9]+$/.test(last)) last = '';
+    var av = last ? main.querySelector('.kn-av[data-u="' + last + '"]') : null;
+    if (av) setTimeout(function () { if (shown(av)) go(av); }, 120);
+    var ttl = main.querySelector('[data-ttl]'), cd = main.querySelector('button[data-cd]'), cdt = main.querySelector('[data-cdt]');
+    if (!ttl && !cd) return;
+    var t0 = Date.now(), tl = ttl ? +ttl.getAttribute('data-ttl') : 0, cl = cd ? +cd.getAttribute('data-cd') : 0;
+    function fmt(n) { return Math.floor(n / 60) + ':' + (n % 60 < 10 ? '0' : '') + (n % 60); }
+    var iv = setInterval(function () {
+      var d = Math.floor((Date.now() - t0) / 1000);
+      if (ttl) { var l = Math.max(0, tl - d); ttl.textContent = fmt(l); if (!l) { clearInterval(iv); location.reload(); } }
+      if (cd) {
+        var c = Math.max(0, cl - d);
+        if (cdt) cdt.textContent = fmt(c);
+        if (!c && cd.disabled) { cd.disabled = false; cd.removeAttribute('data-cd'); if (cdt && cdt.parentNode) cdt.parentNode.removeChild(cdt); cd.innerHTML = 'Надіслати ще раз'; }
+      }
+    }, 1000);
+  })();
 
   // ── «Зараз дивляться друзі»: OK — одразу в плеєр програми і в ту саму кімнату; оновлення кожні 15 с ──
   var live = document.getElementById('knlive');
@@ -803,14 +848,42 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     if (gone && keep[gone.getAttribute('data-key')]) go(gone);
     else if (had && !live.contains(document.activeElement)) go(firstMain());
   }
-  var busy = false;
+  var busy = false, stopped = false;
   setInterval(function () {
-    if (busy || (document.visibilityState && document.visibilityState !== 'visible')) return;
+    if (stopped || busy || (document.visibilityState && document.visibilityState !== 'visible')) return;
     busy = true;
     var rel = setTimeout(function () { busy = false; }, 10000);   // завислий запит не зупиняє оновлення
     fetch('/kino/api/live', { credentials: 'same-origin' })
-      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (r) { if (r.status === 403) { stopped = true; } return r.ok ? r.json() : null; })
       .then(function (j) { clearTimeout(rel); busy = false; if (j) patch(j); })
       .catch(function () { clearTimeout(rel); busy = false; });
   }, 15000);
 })();
+
+// ── «Зараз дивляться друзі» на сайті (браузер): оновлення раз на 15 с; на ТВ це робить блок вище ──
+(function () {
+  var live = document.getElementById('knlive');
+  if (!live || document.documentElement.classList.contains('tv')) return;
+  var busy = false, stopped = false;
+  setInterval(function () {
+    if (stopped || busy || (document.visibilityState && document.visibilityState !== 'visible')) return;
+    busy = true;
+    var rel = setTimeout(function () { busy = false; }, 10000);
+    fetch('/kino/api/live', { credentials: 'same-origin' })
+      .then(function (r) { if (r.status === 403) { stopped = true; } return r.ok ? r.json() : null; })
+      .then(function (j) {
+        clearTimeout(rel); busy = false;
+        if (!j) return;
+        live.innerHTML = j.html || '';
+        var empty = !j.keys || !j.keys.length;
+        if (empty) live.classList.add('kn-lempty'); else live.classList.remove('kn-lempty');
+      })
+      .catch(function () { clearTimeout(rel); busy = false; });
+  }, 15000);
+})();
+
+// ── Вихід: забуваємо, хто останній тиснув аватарку на цьому пристрої ──
+document.addEventListener('click', function (e) {
+  var a = e.target && e.target.closest ? e.target.closest('a[href="/logout"]') : null;
+  if (a) { try { localStorage.removeItem('knlastuid'); } catch (x) { /* без сховища */ } }
+}, true);

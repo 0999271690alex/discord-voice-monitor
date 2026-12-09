@@ -171,6 +171,119 @@ def legacy(body: str) -> str:
     return _RE_H1.sub('<div class="head kn-lh"><div><h1>', body)
 
 
+def tv_sov() -> str:
+    """Оверлей з екранною клавіатурою для ТВ (пошук, «Додати фільм», вхід за ніком) — один компонент."""
+    return ('<div class="kn-sov" id="knsov" hidden><div class="kn-sbg" data-close="1"></div>'
+           '<div class="kn-sbox kn-tvs" role="dialog" aria-label="Пошук"><form class="kn-sin" method="get" action="/kino/find">'
+           f'{ico(I["search"])}<input name="q" id="knq" readonly tabindex="-1" autocomplete="off" placeholder="Почни набирати назву" '
+           'aria-label="Що шукаємо"><span class="kn-caret" aria-hidden="true"></span>'
+           '<button type="button" class="kn-x" data-close="1" tabindex="-1" aria-label="Закрити пошук">✕</button></form>'
+           '<div class="kn-sbody"><div class="kn-kbd" role="group" aria-label="Екранна клавіатура"></div>'
+           '<div id="knres" class="kn-res" aria-live="polite"></div></div>'
+           '<p class="kn-skeys"><b>OK</b> — ввести літеру · <b>→</b> з правого краю — до результатів · <b>«Назад»</b> — закрити</p>'
+           '</div></div>')
+
+
+def shell_plain(body: str) -> str:
+    """ТВ, сторінки без меню (вхід): лише вміст і екранна клавіатура — смуги меню нема (єдиний виняток із правила меню вгорі)."""
+    return f'<div class="kn kn-plain"><div class="kn-main">{body}</div></div>' + tv_sov()
+
+
+def tv_state(icon: str, title: str, text: str, actions: list, extra: str = "") -> str:
+    """Помилка / порожнеча для пульта (макети tv/11-*): одна зрозуміла дія, головна кнопка — початковий фокус.
+    actions — [(підпис, href, головна)]."""
+    btns = "".join(f'<a class="kn-btn {"kn-pri" if i == 0 else "kn-ghost"}" href="{esc(h)}"{" data-start" if i == 0 else ""}>{esc(t)}</a>'
+                   for i, (t, h, _m) in enumerate(actions))
+    return (f'<div class="kn-empty"><span class="kn-eic">{icon}</span><h2>{esc(title)}</h2><p>{text}</p>{extra}'
+            f'<div class="kn-eact">{btns}</div></div>')
+
+
+def login_tv(csrf: str, err: str, people: list, tail: bool) -> str:
+    """Вхід (макети tv/10-login): аватарки (лише в tailnet) + «Ввести нік» з екранною клавіатурою. Меню нема."""
+    who = ""
+    if tail and people:
+        who = (f'<form method="post" action="/kino/login" class="kn-who" aria-label="Хто дивиться"><input type="hidden" name="csrf" value="{esc(csrf)}">'
+               + "".join(f'<button type="submit" name="uid" value="{u}" class="kn-av" data-u="{u}">{W.avatar_img(u, 64)}'
+                         f'<span>{esc(W.dirs.name(u))}</span></button>' for u in people) + '</form>')
+    sub = ("Вибери себе — mon надішле тобі в Discord кнопку «Так, це я»." if who
+           else "Введи свій нік у Discord — mon надішле тобі кнопку «Так, це я».")
+    note = "" if tail else '<p class="kn-lnote">Tailscale на цьому пристрої вимкнений — увійти можна, але відео йтиме повільно.</p>'
+    return (f'<div class="kn-login"><header class="kn-lh"><span class="kn-lk">К</span><b>Кінозал</b></header>'
+            f'<h1>Хто дивиться?</h1><p class="kn-lsub">{sub}</p>{err}{who}'
+            f'<div class="kn-lact"><button type="button" class="kn-btn {"kn-ghost" if who else "kn-pri"}" data-kbd="post" data-action="/kino/login" '
+            f'data-field="nick" data-csrf="{esc(csrf)}" data-lang="en" data-label="Увійти"{"" if who else " data-start"}>Ввести нік</button></div>{note}</div>')
+
+
+def wait_tv(r, back: str, nick: str, csrf: str, ttl: int) -> str:
+    """Очікування підтвердження входу (макети tv/10-login-wait, -expired). Код — головний шлях; QR не робимо."""
+    left = int(r["ts"] + ttl - time.time())
+    since = int(time.time() - r["ts"])
+    exp = r["state"] in ("no", "used") or left <= 0
+    code = f'<div class="kn-lcode"><small>Код на екрані</small><b class="k-code">{esc(r["code"])}</b><span>має збігатися з кодом у ЛС</span></div>'
+    if r["state"] == "no":
+        st = '<p class="kn-lst kn-bad" id="kwaitmsg">Вхід відхилено в Discord.</p>'
+    elif exp:
+        st = '<p class="kn-lst kn-bad" id="kwaitmsg">Час вийшов — запит більше не дійсний</p>'
+    else:
+        st = f'<p class="kn-lst" id="kwaitmsg">Чекаю підтвердження · ще <span data-ttl="{left}">{left // 60}:{left % 60:02d}</span></p>'
+    resend_in = 0 if exp else max(0, 60 - since)
+    resend = (f'<form method="post" action="/kino/login" class="kn-rsf"><input type="hidden" name="csrf" value="{esc(csrf)}">'
+              f'<input type="hidden" name="nick" value="{esc(nick)}"><button type="submit" class="kn-btn {"kn-pri" if exp else "kn-ghost"}"'
+              f'{" data-start" if exp else ""}{f" disabled data-cd={resend_in}" if resend_in else ""}>Надіслати ще раз'
+              f'{f" · <span data-cdt>0:{resend_in:02d}</span>" if resend_in else ""}</button></form>')
+    other = f'<a class="kn-btn {"kn-ghost" if exp else "kn-pri"}" href="{esc(back)}"{"" if exp else " data-start"}>Інший нік</a>'
+    acts = (resend + other) if exp else (other + resend)
+    steps = ('<ol class="kn-steps"><li><b>1</b><span>Відкрий <em>Discord</em> на телефоні</span></li>'
+             '<li><b>2</b><span>У ЛС від <em>mon</em> натисни «Так, це я»</span></li>'
+             '<li><b>3</b><span>ТВ увійде сам — нічого не тисни</span></li></ol>')
+    return (f'<div class="kn-login kn-wait" id="kwait"><header class="kn-lh"><span class="kn-lk">К</span><b>Кінозал</b></header>'
+            f'<h1>Підтверди вхід у Discord</h1><div class="kn-wcols"><div class="kn-wl">{code}{st}<div class="kn-lact">{acts}</div></div>{steps}</div></div>')
+
+
+def film_state_tv(it, user: dict):
+    """/kino/{id} на ТВ, коли фільму нема, його прибрали або він ще не готовий (макети tv/11-gone). Головна кнопка — у фокусі."""
+    if it and it["state"] not in ("removed", "ready"):
+        pct = int(100 * (it["pct"] or 0))
+        name = it["title"] + (f" ({it['year']})" if it["year"] else "")
+        bar = f'<span class="bar kn-ebar"><i class="w{pct}"></i></span>'
+        body = tv_state(ico(I["seed"], 34), name, f"Ще готується — {pct}%. Бот напише в Discord, коли можна дивитись.",
+                        [("До кінозалу", "/kino", True)], bar)
+        return K.kpage(name, body, user, refresh=20)
+    if it:
+        when = ""
+        title = f"«{it['title']}» прибрали з кінозалу."
+        body = tv_state(ico(I["home"], 34), "Цього фільму вже нема", f"{esc(title)} Можна знайти його знову або додати заново.{when}",
+                        [(f"Шукати «{it['title'][:24]}»", "/kino/find?" + urlencode({"q": it["title"]}), True), ("На Афішу", "/kino", False)])
+    else:
+        body = tv_state(ico(I["home"], 34), "Такого фільму нема", "У кінозалі нема запису з таким номером.",
+                        [("На Афішу", "/kino", True), ("Каталог", "/kino/catalog", False)])
+    return K.kpage("Не знайдено", body, user, status=404)
+
+
+async def tv_error(request: Request, code: int):
+    """404/500 під /kino на ТВ (макети tv/11-server): одна зрозуміла дія. None — не наш випадок (звичайна сторінка помилки)."""
+    try:
+        uid = request.session.get("uid")
+        if not uid or not request.url.path.startswith("/kino") or not app_ua(request)[1] or not K.kino_ok(uid):
+            return None
+        user = await W.current_user(request)
+        K.VIEWER.set(int(uid))
+        K.REQ.set(request)
+        if code == 404:
+            body = tv_state(ico(I["home"], 34), "Такої сторінки нема", "Посилання застаріло або сторінку прибрали.",
+                            [("На Афішу", "/kino", True), ("Каталог", "/kino/catalog", False)])
+        else:
+            ref = getattr(request.state, "err_ref", None) or secrets.token_hex(2).upper()
+            core.log.error("kino TV 500 [%s] %s", ref, request.url.path)
+            body = tv_state(ico(I["home"], 34), "Щось зламалось у нас", "Помилку записано. Спробуй за хвилину.",
+                            [("Спробувати ще раз", request.url.path, True), ("На Афішу", "/kino", False)],
+                            f'<p class="kn-ecode">Код помилки: {ref} · {dt.datetime.now(core.TZ).day} {MONTHS[dt.datetime.now(core.TZ).month - 1]}, '
+                            f'{dt.datetime.now(core.TZ):%H:%M}</p>')
+        return K.kpage("Помилка", body, user, status=code)
+    except Exception:  # noqa: BLE001 — сторінка помилки не має сама падати
+        return None
+
+
 def shell(body: str, uid: int) -> str:
     body = legacy(body)
     path = W._path.get().split("?")[0]
@@ -207,15 +320,7 @@ def shell(body: str, uid: int) -> str:
     logo = (f'<a class="kn-logo" href="/kino"{" tabindex=-1" if tv else ""} aria-label="Кінозал — на Афішу"><span class="kn-k">К</span>'
             f'<span class="kn-l">Кінозал</span></a>')
     if tv:                                            # ТВ: власна клавіатура (її малює kino2.js), поле-«табло» не фокусується
-        sov = ('<div class="kn-sov" id="knsov" hidden><div class="kn-sbg" data-close="1"></div>'
-               '<div class="kn-sbox kn-tvs" role="dialog" aria-label="Пошук"><form class="kn-sin" method="get" action="/kino/find">'
-               f'{ico(I["search"])}<input name="q" id="knq" readonly tabindex="-1" autocomplete="off" placeholder="Почни набирати назву" '
-               'aria-label="Що шукаємо"><span class="kn-caret" aria-hidden="true"></span>'
-               '<button type="button" class="kn-x" data-close="1" tabindex="-1" aria-label="Закрити пошук">✕</button></form>'
-               '<div class="kn-sbody"><div class="kn-kbd" role="group" aria-label="Екранна клавіатура"></div>'
-               '<div id="knres" class="kn-res" aria-live="polite"></div></div>'
-               '<p class="kn-skeys"><b>OK</b> — ввести літеру · <b>→</b> з правого краю — до результатів · <b>«Назад»</b> — закрити</p>'
-               '</div></div>')
+        sov = tv_sov()
     else:
         sov = ('<div class="kn-sov" id="knsov" hidden><div class="kn-sbg" data-close="1"></div>'
                '<div class="kn-sbox" role="dialog" aria-label="Пошук"><form class="kn-sin" method="get" action="/kino/find">'
@@ -254,7 +359,7 @@ def wrap(doc: str, body_new: bool, uid: int) -> str:
         if not n_sub:
             core.log.warning("kino.wrap: на ТВ не вдалося поставити клас tv на <html> — шаблон змінився?")
     if body_new:
-        cls = "kn-body kn-light" if pref(uid)["light"] else "kn-body"
+        cls = "kn-body kn-light" if uid and pref(uid)["light"] else "kn-body"
         doc = doc.replace("<body>", f'<body class="{cls}">', 1).replace('<main id="main"', '<main id="main" class="knm"', 1)
     return doc
 
@@ -545,9 +650,9 @@ def live_inner(uid: int) -> tuple[str, list[str]]:
             + "".join(_live_card(d) for d in lst) + '</div>'), [d["key"] for d in lst]
 
 
-def live_html(uid: int) -> str:
+def live_html(uid: int, tv: bool = True) -> str:
     inner, keys = live_inner(uid)
-    return (f'<section class="kn-sec kn-livesec kn-tvonly{"" if keys else " kn-lempty"}" id="knlive" '
+    return (f'<section class="kn-sec kn-livesec{" kn-tvonly" if tv else ""}{"" if keys else " kn-lempty"}" id="knlive" '
             f'aria-label="Зараз дивляться друзі">{inner}</section>')
 
 
@@ -564,6 +669,8 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
     if is_tv:                                          # ТВ: перше — хто зараз дивиться, далі «Продовжити»
         parts.append(live_html(uid))
         parts.append(_continue_html(uid))
+    elif not in_app:                                   # сайт у браузері: «Зараз дивляться друзі» (порожнє ховаємо; оновлює kino2.js)
+        parts.append(live_html(uid, tv=False))
     if groups:                                         # мозаїка: найновіше велике + чотири поруч
         top = groups[:5]
         it, grp = top[0]
@@ -884,6 +991,8 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
     parts.append(f'<section class="kn-sec"><div class="kn-sh">{_pills("/kino/catalog", t, KINDS, "t", f"&s={s}{keep_g}")}'
                  f'<span class="kn-sp"></span>{_pills("/kino/catalog", s, SORTS_SER, "s", f"&t={t}{keep_g}")}</div>{glist}'
                  + (f'<div class="kn-grid">{cards}</div>' if cards else
+                    tv_state(ico(I["add"], 34), "Тут поки порожньо", "Нічого не знайшлось у цьому розділі. Додай фільм — бот знайде роздачу й підготує її.",
+                             [("Додати фільм", "/kino/manage", True)]) if on_tv() else
                     '<p class="muted">Тут поки порожньо — знайди щось через «Пошук».</p>')
                  + (f'<p class="kn-end">Це все · {plural(len(groups), "назва", "назви", "назв")}</p>' if on_tv() and cards else "") + '</section>')
     return K.kpage("Каталог", "".join(parts), user)

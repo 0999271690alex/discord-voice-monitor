@@ -103,8 +103,8 @@
     var tick = function () {
       fetch('/kino/login/check', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
         if (d.state === 'ok') { location.href = d.next === '/' ? '/' : '/kino'; return; }
-        if (d.state === 'no') { msg.textContent = 'Вхід відхилено в Discord.'; return; }
-        if (d.state === 'expired') { msg.textContent = 'Час вийшов — спробуй ще раз.'; return; }
+        if (d.state === 'no') { msg.textContent = 'Вхід відхилено в Discord.'; setTimeout(function () { location.reload(); }, 800); return; }
+        if (d.state === 'expired') { msg.textContent = 'Час вийшов — спробуй ще раз.'; setTimeout(function () { location.reload(); }, 800); return; }
         setTimeout(tick, 2000);
       }).catch(function () { setTimeout(tick, 4000); });
     };

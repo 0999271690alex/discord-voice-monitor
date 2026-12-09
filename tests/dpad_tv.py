@@ -439,6 +439,7 @@ class Run:
 
 
 COOKIE = None   # заповнюється в main()
+GL: dict = {}   # core, K — для сценаріїв, що правлять тимчасову БД
 
 
 def fmt(c) -> str:
@@ -674,6 +675,9 @@ def check_page(R: Run, name: str, path: str, expect: dict) -> dict:
                 P.append("Афіша: друге «Назад» має віддати вихід програмі (false)")
     elif r2:
         P.append("«Назад» нагорі перехоплено сторінкою — програма не зможе піти на попередню")
+    if expect.get("far"):                                    # службові сторінки з єдиною дією внизу чи без дій: початковий фокус/меню/«Назад» — інакше
+        skip = ("початковий фокус", "меню не зверху", "«Назад» не прокрутив", "«Назад» нагорі", "↑ з низу", "↓ зі смуги", "↓ прокрутило")
+        P = [x for x in P if not x.startswith(skip)]
     return {"name": name, "problems": P, "stats": st}
 
 
@@ -1290,6 +1294,201 @@ def check_manage_flow(R: Run) -> list[str]:
     return P
 
 
+# ─── етап 3: вхід без меню, очікування, помилки й порожні стани ─────────────────────
+def no_rail_problems(R: Run) -> list[str]:
+    P: list[str] = []
+    m = R.m()
+    if R.c.ev("document.querySelectorAll('.kn-rail').length"):
+        P.append("на сторінці входу є меню (.kn-rail) — його там не має бути")
+    if not m["htmlTv"]:
+        P.append("на <html> нема класу tv")
+    if m["sw"] > m["iw"] + 1:
+        P.append(f"горизонтальна прокрутка: {m['sw']} > {m['iw']}")
+    if m["errs"]:
+        P.append("помилки JS: " + "; ".join(m["errs"][:3]))
+    return P
+
+
+def walk_all(R: Run, label: str) -> list[str]:
+    """Обійти пультом усі цілі сторінки (↓/→), жодної не пропустити; ні на що поза списком; нічого декоративного."""
+    P: list[str] = []
+    F = R.c.ev("window.__dp.all()")
+    want = {c["id"] for c in F if c["main"] and not c["layer"]}
+    seen = {R.cur()["id"]} if R.cur() else set()
+    for key in ("ArrowRight", "ArrowDown") * 14:
+        n = R.press(key)
+        if n:
+            seen.add(n["id"])
+            pr = vis_problem(n, R.m())
+            if pr:
+                P.append(f"{label}: {pr}")
+                break
+    for key in ("ArrowLeft", "ArrowUp") * 14:
+        n = R.press(key)
+        if n:
+            seen.add(n["id"])
+    lost = want - seen
+    if lost:
+        P.append(f"{label}: недосяжні пультом {len(lost)} з {len(want)}")
+    if R.c.ev("window.knBack ? !!knBack() : false"):
+        P.append(f"{label}: «Назад» перехоплено — програма не зможе піти назад")
+    return P
+
+
+def check_login(R: Run) -> list[str]:
+    P: list[str] = []
+    core = GL["core"]
+    R.set_cookie(None)
+    R.load("/kino/login")
+    P += no_rail_problems(R)
+    c = R.cur()
+    if not c:
+        return P + ["на вході немає початкового фокуса"]
+    if "kn-av" not in c["cls"] and "kn-btn" not in c["cls"]:
+        P.append(f"початковий фокус {fmt(c)}, а має бути аватарка або «Ввести нік»")
+    nav = R.c.ev("document.querySelectorAll('.kn-av').length")
+    if nav < 1:
+        P.append("аватарок нема (у tailnet мають бути всі з кіноклубу)")
+    R.shot("login")
+    # запам'ятана аватарка: фокус на ній після повторного відкриття
+    if nav:
+        R.c.ev("window.__dp.focusSel('.kn-av', 0)")
+        R.c.ev("localStorage.setItem('knlastuid', document.querySelectorAll('.kn-av')[0].getAttribute('data-u'))")
+        R.load("/kino/login")
+        c = R.cur()
+        if not c or "kn-av" not in c["cls"] or c["id"] != R.c.ev("window.__dp.rect('.kn-av[data-u=\"' + localStorage.getItem('knlastuid') + '\"]').id"):
+            P.append(f"після повторного входу фокус {fmt(c)}, а має бути остання аватарка")
+        R.c.ev("localStorage.removeItem('knlastuid')")
+        R.load("/kino/login")
+    P += walk_all(R, "вхід")
+    # «Ввести нік» → клавіатура (EN) → uk → нік → «Увійти» → очікування
+    if not R.c.ev("!!window.__dp.focusSel('[data-kbd=post]', 0)"):
+        return P + ["нема кнопки «Ввести нік»"]
+    R.settle()
+    R.press("Enter")
+    time.sleep(0.4)
+    if R.c.ev("document.getElementById('knsov').hidden"):
+        return P + ["«Ввести нік» не відкрило клавіатуру"]
+    if R.c.ev("document.querySelector('.kn-kbd').getAttribute('data-lang')") != "en":
+        P.append("клавіатура входу має відкриватись англійською")
+    if not goto_key(R, '.kn-kbd [data-k="lang:uk"]'):
+        return P + ["до «UK» не дійшов"]
+    R.press("Enter")
+    time.sleep(0.2)
+    if R.c.ev("document.querySelector('.kn-kbd').getAttribute('data-lang')") != "uk":
+        P.append("«УКР» не перемкнув розкладку")
+    P += type_keys(R, "олег")
+    if R.c.ev("document.getElementById('knq').value") != "олег":
+        P.append("нік набрано неправильно")
+    R.shot("login-nick")
+    R.back()
+    if not R.c.ev("document.getElementById('knsov').hidden"):
+        P.append("«Назад» не закрив клавіатуру входу")
+    c = R.cur()
+    if not c or "data-kbd" not in R.c.ev("document.activeElement.outerHTML.slice(0,120)"):
+        P.append(f"після «Назад» фокус {fmt(c)}, а має бути «Ввести нік»")
+    R.press("Enter")
+    time.sleep(0.4)
+    if goto_key(R, '.kn-kbd [data-k="lang:uk"]'):             # після повторного відкриття розкладка знову EN
+        R.press("Enter")
+        time.sleep(0.2)
+    R.c.ev("document.getElementById('knq').value = ''")
+    P += type_keys(R, "олег")
+    if goto_key(R, '.kn-kbd [data-k="go"]'):
+        R.press("Enter")
+        t0 = time.time()
+        while time.time() - t0 < 8 and R.c.ev("location.pathname") != "/kino/login/wait":
+            time.sleep(0.2)
+    if R.c.ev("location.pathname") != "/kino/login/wait":
+        return P + [f"після «Увійти» маємо {R.c.ev('location.pathname')}, а не /kino/login/wait"]
+    time.sleep(1.2)
+    R.c.ev(HELPERS)
+    # очікування
+    P += no_rail_problems(R)
+    if not R.c.ev("/\\S+ \\d+/.test(document.querySelector('.k-code').textContent)"):
+        P.append("код на екрані не показано")
+    c = R.cur()
+    if not c or "Інший нік" not in c["txt"]:
+        P.append(f"початковий фокус очікування {fmt(c)}, а має бути «Інший нік»")
+    dis = R.c.ev("(function(){var b=document.querySelector('.kn-rsf button'); return b ? b.disabled : null})()")
+    if dis is not True:
+        P.append("«Надіслати ще раз» має бути неактивною перші 60 с")
+    foc = [x["txt"] for x in R.c.ev("window.__dp.all()") if x["main"]]
+    if any("ще раз" in t for t in foc):
+        P.append(f"неактивна «Надіслати ще раз» потрапила у фокус: {foc}")
+    R.shot("login-wait")
+    P += walk_all(R, "очікування")
+    # час вийшов: код лишається, «Надіслати ще раз» — головна й у фокусі
+    core.db.x("UPDATE kino_login SET ts=ts-400")
+    R.load("/kino/login/wait")
+    c = R.cur()
+    if not c or "Надіслати ще раз" not in c["txt"]:
+        P.append(f"«Час вийшов»: фокус {fmt(c)}, а має бути «Надіслати ще раз»")
+    if not R.c.ev("/Час вийшов/.test(document.getElementById('kwaitmsg').textContent)"):
+        P.append("нема повідомлення «Час вийшов»")
+    R.shot("login-expired")
+    P += walk_all(R, "час вийшов")
+    R.set_cookie(OWNER)
+    return P
+
+
+def check_states(R: Run, ids: dict) -> list[dict]:
+    """Помилки й порожні стани (макети 11-*): 404-фільм, прибраний, ще готується, 404-сторінка, 500, порожній каталог."""
+    core = GL["core"]
+    out: list[dict] = []
+    R.set_cookie(OWNER)
+    mv = ids["Інтерстеллар"]
+    rows = [("/kino/999999 (нема)", "/kino/999999", "На Афішу"),
+            ("/kino/нема-такої (404)", "/kino/no-such-page-xyz", "На Афішу"),
+            ("/kino/__boom (500)", "/kino/__boom", "Спробувати ще раз")]
+    for name, path, start in rows:
+        R.press_count = 0
+        try:
+            res = check_page(R, name, path, {"start": start})
+        except Exception:  # noqa: BLE001
+            res = {"name": name, "problems": ["тест впав:\n" + traceback.format_exc()[-500:]], "stats": {}}
+        out.append(res)
+    old = core.db.q("SELECT state, pct FROM kino_items WHERE id=?", (mv,))[0]
+    try:
+        for name, state, pct, start in (("фільм прибрано", "removed", 1, "Шукати"), ("ще готується", "downloading", 0.42, "До кінозалу")):
+            core.db.x("UPDATE kino_items SET state=?, pct=? WHERE id=?", (state, pct, mv))
+            R.load(f"/kino/{mv}")
+            bar_ok = R.c.ev("!!document.querySelector('.kn-empty .bar i.w42')")
+            try:
+                res = check_page(R, f"/kino/{mv} ({name})", f"/kino/{mv}", {"start": start})
+            except Exception:  # noqa: BLE001
+                res = {"name": name, "problems": ["тест впав:\n" + traceback.format_exc()[-500:]], "stats": {}}
+            if state == "downloading" and not bar_ok:
+                res["problems"].append("нема смуги прогресу «42%»")
+            out.append(res)
+    finally:
+        core.db.x("UPDATE kino_items SET state=?, pct=? WHERE id=?", (old["state"], old["pct"], mv))
+    saved = core.db.q("SELECT id, state FROM kino_items")
+    core.db.x("UPDATE kino_items SET state='removed'")
+    try:
+        res = check_page(R, "/kino/catalog (порожньо)", "/kino/catalog", {"rail": "Каталог", "start": "Додати"})
+    except Exception:  # noqa: BLE001
+        res = {"name": "/kino/catalog (порожньо)", "problems": ["тест впав:\n" + traceback.format_exc()[-500:]], "stats": {}}
+    out.append(res)
+    for r_ in saved:
+        core.db.x("UPDATE kino_items SET state=? WHERE id=?", (r_["state"], r_["id"]))
+    return out
+
+
+def check_misc_pages(R: Run, ids: dict) -> list[dict]:
+    """Решта сторінок, що відкриваються пультом (torrents, space, manage/{id}, app, recs, later): без пасток."""
+    out = []
+    R.set_cookie(OWNER)
+    for path in ("/kino/torrents", "/kino/space", f"/kino/manage/{ids['Шерлок']}", "/kino/app", "/kino/recs", "/kino/later"):
+        R.press_count = 0
+        try:
+            res = check_page(R, path, path, {"far": True} if path in ("/kino/torrents", "/kino/space", "/kino/app") or "/kino/manage/" in path else {})
+        except Exception:  # noqa: BLE001
+            res = {"name": path, "problems": ["тест впав:\n" + traceback.format_exc()[-500:]], "stats": {}}
+        out.append(res)
+    return out
+
+
 def start(w_: int, h_: int, shots: str | None):
     """Сайт на тимчасовій базі + headless Chrome в режимі ТВ. → (Run, ids, cookie(uid)→str, base, stop())."""
     dpr = 2 if (w_, h_) == (960, 540) else 1
@@ -1304,8 +1503,17 @@ def start(w_: int, h_: int, shots: str | None):
     kino_engine.SEED_ON = False                     # без qBittorrent/Толоки
     K.via_tailnet = lambda r: True
     K.spawn = lambda coro: coro.close()
+
+    async def _dm(*a, **k):                           # «ЛС» від mon у тесті не шлемо
+        return True
+    K.send_login_dm = _dm
+    GL.update(core=core, K=K)
     ids = seed(W, K, core)
     seed2(W, K, core, ids)
+
+    @W.app.get("/kino/__boom")                      # збій сервера: сторінка помилки для пульта
+    async def _boom(request: Request):
+        raise RuntimeError("тестовий збій")
 
     @W.app.get("/__dpad/scrl")                      # тестова сторінка з довгим текстом у блоці прокрутки
     async def _scrl(request: Request):
@@ -1452,6 +1660,12 @@ def main() -> int:
             res["presses"] = R.press_count
             results.append(res)
         R.set_cookie(OWNER)
+        if args.extra:
+            if args.only in "вхід очікування":
+                results.append({"name": "вхід і очікування: клавіатура ніка, код, «Назад»", "problems": check_login(R), "stats": {}})
+            if args.only in "стани":
+                results += check_states(R, ids)
+                results += check_misc_pages(R, ids)
         for name, fn in [c_ for c_ in (("смуга меню зверху (лого, порядок, ▦, тема)", lambda: check_rail(R)),
                          ("OK: пілюлі, ▶-рядки, прибрані, «Ще раз»", lambda: check_history_actions(R, ids)),
                          ("повернення фокуса на той самий рядок", lambda: check_return_focus(R)),
