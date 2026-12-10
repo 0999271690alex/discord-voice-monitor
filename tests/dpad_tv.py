@@ -1489,6 +1489,100 @@ def check_misc_pages(R: Run, ids: dict) -> list[dict]:
     return out
 
 
+def check_web_structure(base: str, cookie) -> list[str]:
+    """Сайт (ПК/телефон) і ТВ без браузера: нова структура кінозалу (Афіша без повної сітки, «Улюблене» з вкладками,
+    редиректи /kino/wish і /kino/recs, «Пошук» із Толокою) — і те, що на ТВ усе лишилось як було."""
+    import urllib.error
+    import urllib.parse
+
+    class NoRedir(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    op = urllib.request.build_opener(NoRedir)
+
+    def get(path, ua):
+        rq = urllib.request.Request(base + path, headers={"User-Agent": ua, "Cookie": f"vm_session={cookie(OWNER)}"})
+        try:
+            r = op.open(rq, timeout=60)
+            return r.status, "", r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("Location", ""), e.read().decode(errors="replace")
+
+    P: list[str] = []
+
+    def need(cond, msg):
+        if not cond:
+            P.append(msg)
+
+    def fly(html_):                                   # пункти меню «Ще»
+        return html_.split('class="kn-fly"', 1)[-1].split("</details>", 1)[0] if 'class="kn-fly"' in html_ else ""
+    q = urllib.parse.quote("дюна")
+    # ── сайт ──
+    c, _, h = get("/kino", DESK_UA)
+    need(c == 200 and "Нове в кінозалі" in h and 'class="kn-catall" href="/kino/catalog"' in h, "сайт: Афіша без «Нове в кінозалі» і рядка «Увесь каталог»")
+    need("Усе в кінозалі" not in h and 'class="kn-grid"' not in h.split("Роздаємо", 1)[0], "сайт: на Афіші лишилась повна сітка «Усе в кінозалі»")
+    need('href="/kino/manage"' not in h.split('class="kn-main"', 1)[0], "сайт: у меню лишився «Додати фільм»")
+    f = fly(h)
+    need("Довідка" in f and "Якість і стиснення" not in f, "сайт: «Ще» — пункт має називатись «Довідка»")
+    need("Рулетка</b>" not in f and "Що подивитись</b>" not in f and "моє, спільне, що подивитись, рулетка" in f, "сайт: «Ще» — окремі «Рулетка»/«Що подивитись» мали зникнути")
+    c, _, h = get("/kino/catalog", DESK_UA)
+    need(c == 200 and "<h2>Продовжити</h2>" not in h and 'class="kn-grid"' in h, "сайт: Каталог без «Продовжити», із сіткою")
+    for old, tab in (("/kino/wish", "wish"), ("/kino/recs", "recs")):
+        c, loc, _ = get(old, DESK_UA)
+        need(c == 303 and loc == f"/kino/fav?t={tab}", f"сайт: {old} має переадресовувати (303) на /kino/fav?t={tab}, а віддав {c} {loc}")
+    c, loc, _ = get("/kino/wish?won=1&iid=2", DESK_UA)
+    need(c == 303 and "won=1" in loc and "iid=2" in loc, f"сайт: /kino/wish?won=…&iid=… втратив параметри: {loc}")
+    c, loc, _ = get("/kino/random", DESK_UA)
+    need(c == 303 and loc == "/kino/wish#kroll", f"сайт: /kino/random зламано: {c} {loc}")
+    c, _, h = get("/kino/fav", DESK_UA)
+    need(c == 200 and all(x in h for x in (">Мій список</a>", ">Спільне</a>", ">Що подивитись</a>", "Списки інших <span")) and ">Інших</a>" not in h,
+         "сайт: /kino/fav — три вкладки й «Списки інших ›» (без вкладки «Інших»)")
+    c, _, h = get("/kino/fav?t=others", DESK_UA)
+    need(c == 200 and "Списки інших" in h, "сайт: /kino/fav?t=others не відкривається")
+    c, _, h = get("/kino/fav?t=wish", DESK_UA)
+    need(c == 200 and 'aria-current=page>Спільне' in h and 'id="kroll"' in h and "Хочемо подивитись" in h, "сайт: вкладка «Спільне» (зміст /kino/wish, рулетка #kroll)")
+    c, _, h = get("/kino/fav?t=recs", DESK_UA)
+    need(c == 200 and 'aria-current=page>Що подивитись' in h and 'href="/kino/fav?t=wish#kroll"' in h
+         and h.index("Рулетка") < h.index("Для тебе"), "сайт: вкладка «Що подивитись» — «Рулетка» першим рядком, потім підбірки")
+    c, _, h = get(f"/kino/find?q={q}", DESK_UA)
+    need(c == 200 and "Одразу з Толоки" in h and 'id="knrels"' in h and "У нас — одразу дивитись" in h, "сайт: «Пошук» — блок «Одразу з Толоки» (окремим запитом)")
+    c, _, h = get("/kino/find", DESK_UA)
+    need(c == 200 and "Одразу з Толоки" not in h, "сайт: порожній «Пошук» не має шукати на Толоці")
+    c, _, h = get("/kino/find?q=" + urllib.parse.quote("https://toloka.to/t123456"), DESK_UA)
+    need(c == 200 and 'id="knrels"' in h, "сайт: посилання на Толоку в «Пошуку» — рядок «Качати»")
+    c, _, h = get("/kino/api/trels?q=" + urllib.parse.quote("https://toloka.to/t123456"), DESK_UA)
+    need(c == 200 and "Посилання на роздачу" in h and "/kino/manage/add" in h, "сайт: /kino/api/trels для посилання має давати «Качати»")
+    c, _, h = get(f"/kino/api/trels?q={q}", DESK_UA)
+    need(c == 200 and "/kino/manage/add" in h and "/kino/wish/add" in h, "сайт: /kino/api/trels для назви: «Качати» і «У бажане»")
+    c, _, h = get("/kino/manage", DESK_UA)
+    need(c == 200 and "Знайти або додати" in h, "сайт: /kino/manage має лишитись робочою сторінкою")
+    c, _, h = get("/kino/quality", DESK_UA)
+    need(c == 200 and "<h1>Довідка</h1>" in h and "Що означає якість" not in h.split("<h1>", 1)[-1].split("</h1>", 1)[0], "сайт: сторінка «Довідка» має мати h1 «Довідка»")
+    c, _, h = get("/kino/find?q=" + urllib.parse.quote("абвгде"), DESK_UA)
+    need(c == 200 and "TMDB" not in h.split('class="kn-resp"', 1)[-1].split('id="knsov"', 1)[0].split("kn-tol", 1)[0].replace("На TMDB — у нас ще нема", ""), "сайт: у порожньому стані «Пошуку» не має бути «TMDB»")
+    c, _, h = get("/kino/find", DESK_UA)
+    need("TMDB" not in h.split('class="kn-resp"', 1)[-1].split('id="knsov"', 1)[0], "сайт: порожній «Пошук» згадує TMDB")
+    c, _, h = get("/kino/fav", DESK_UA)
+    need(">Мій список</a>" in h, "сайт: перша вкладка має називатись «Мій список»")
+    c, _, h = get(f"/kino/api/trels?q={q}", DESK_UA)
+    need('aria-label="Качати: ' in h.replace('\\"', '"') and 'aria-label="У бажане: ' in h.replace('\\"', '"'), "сайт: кнопки Толоки без aria-label з назвою релізу")
+    c, _, h = get("/kino/quality", TV_UA)
+    need("Що означає якість" in h, "ТВ: заголовок довідки змінився")
+    c, _, h = get("/kino/fav", TV_UA)
+    need(">Моє</a>" in h and ">Мій список</a>" not in h.split("<h1>", 1)[0], "ТВ: вкладки «Улюбленого» змінились")
+    # ── ТВ: без змін ──
+    c, _, h = get("/kino", TV_UA)
+    need("Усе в кінозалі" in h and "kn-catall" not in h and "Нове в кінозалі" not in h and 'href="/kino/manage"' in h, "ТВ: Афіша змінилась (має бути повна сітка, «+»)")
+    f = fly(h)
+    need("Рулетка" in f and "Що подивитись" in f and "Якість і стиснення" in f, "ТВ: змінилось меню «Ще»")
+    c, _, h = get("/kino/catalog", TV_UA)
+    need(c == 200 and "<h2>Продовжити</h2>" in h or "<h2>Дивлюсь зараз</h2>" in h, "ТВ: у Каталозі зникло «Продовжити»")
+    for path in ("/kino/wish", "/kino/recs", "/kino/manage", "/kino/fav"):
+        c, loc, _ = get(path, TV_UA)
+        need(c == 200, f"ТВ: {path} має відкриватись без переадресації, а віддав {c} {loc}")
+    return P
+
+
 def start(w_: int, h_: int, shots: str | None):
     """Сайт на тимчасовій базі + headless Chrome в режимі ТВ. → (Run, ids, cookie(uid)→str, base, stop())."""
     dpr = 2 if (w_, h_) == (960, 540) else 1
@@ -1624,6 +1718,12 @@ def main() -> int:
         if "kn-hrow" in phone or 'class="tv app"' in phone:
             srv_p.append("телефон у програмі (без «TV» в UA) отримав ТВ-розмітку")
         results.append({"name": "сервер: ТВ завжди новий, ПК/телефон — без змін", "problems": srv_p, "stats": {}})
+        if args.only in "сайт структура":
+            try:
+                results.append({"name": "сайт: структура (Афіша, «Улюблене», редиректи, «Пошук» із Толокою); ТВ без змін",
+                                "problems": check_web_structure(base, cookie), "stats": {}})
+            except Exception:  # noqa: BLE001
+                results.append({"name": "сайт: структура", "problems": ["тест впав:\n" + traceback.format_exc()[-600:]], "stats": {}})
 
         pages = [
             ("/kino (Афіша)", "/kino", {"rail": "Афіша", "home": True}, OWNER),

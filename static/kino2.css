@@ -1135,3 +1135,33 @@ html.tv .kn-seg > a:focus, html.tv .kn-seg > button:focus, html.tv .kn-bt:focus 
 .kn-how:hover { color: var(--text); text-decoration: underline; }
 .kn-howp { margin: 14px 0 0; }
 html.tv .kn-how { height: 44px; padding: 0 12px; font-size: 20px; border-radius: 12px; }
+
+/* ── Сайт (ПК, планшет, телефон): Афіша без повної сітки, вкладки «Улюбленого», «Пошук» із Толокою. ТВ цих блоків не рендерить ── */
+.kn-catall { display: flex; align-items: center; gap: 16px; min-height: 64px; margin-top: 18px; padding: 12px 20px; border-radius: 16px; box-sizing: border-box;
+  background: var(--surface); border: 1px solid var(--line); color: var(--text); text-decoration: none; }
+.kn-catall:hover { background: var(--surface-2); text-decoration: none; }
+.kn-catall:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.kn-catall .kn-cai { display: flex; flex: none; color: var(--text-2); }
+.kn-catall .kn-cat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.kn-catall b { font-size: 17px; font-weight: 700; }
+.kn-catall small { font-size: 14px; color: var(--text-2); }
+.kn-catall .kn-cag { margin-left: auto; font-size: 26px; line-height: 1; color: var(--text-2); }
+.kn-sec > .kn-mosaic { margin-top: 0; }
+.kn-favtabs + .kn-h .kn-all { margin: 0 18px 0 0; align-self: center; }
+.kn-tol { margin-top: 8px; }
+.kn-tol .k-rels { margin-top: 0; }
+@media (max-width: 760px) {        /* телефон: картка «Зараз дивляться друзі» вміщається в екран (кнопка «Приєднатися» не обрізається) */
+  html:not(.tv) .kn-live { width: calc(100vw - 28px); max-width: 420px; height: 148px; grid-template-columns: 88px minmax(0, 1fr); }
+  html:not(.tv) .kn-lbar { left: 88px; }
+  html:not(.tv) .kn-lb { padding: 12px 14px; }
+  html:not(.tv) .kn-lp { gap: 8px; }
+  html:not(.tv) .kn-ljoin { padding: 6px 12px; }
+  .kn-catall { padding: 12px 16px; }
+}
+.kn-lnk { overflow-wrap: anywhere; }
+@media (max-width: 1000px) {       /* планшет і вужче, лише сайт: тач-цілі ≥ 44px у новому; назви на постерах мозаїки не рвуться посеред слова */
+  html:not(.tv) .kn-favtabs .kn-seg { height: 52px; }
+  html:not(.tv) .kn-favtabs .kn-seg > a { height: 44px; }
+  html:not(.tv) .kn-favtabs + .kn-h .kn-all, html:not(.tv) .kn-sec > h2 > .kn-all { display: inline-flex; align-items: center; min-height: 44px; }
+  html:not(.tv) .kn-four .k-ttl { overflow-wrap: break-word; font-size: 12px; }
+}

@@ -18,7 +18,7 @@ import os
 import re
 import secrets
 import time
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import httpx
 from fastapi import Request, WebSocket, WebSocketDisconnect
@@ -2688,10 +2688,15 @@ async def kino_manage_add(request: Request):
     if deny:
         return deny
     form = await post_form(request)
+    back = "/kino/manage" if kinonew.on_tv() else "/kino/find"     # сайт: помилку покаже «Пошук» (він і додає)
     if form is None:
-        return RedirectResponse("/kino/manage", status_code=303)
+        return RedirectResponse(back, status_code=303)
     link = (form.get("link") or [""])[0].strip()
     pick = (form.get("pick") or [""])[0]
+    if back == "/kino/find":                                       # сайт: запит не губиться (вставлене посилання, інакше назва)
+        keep = link or (form.get("q") or [""])[0].strip()
+        if keep:
+            back += "?" + urlencode({"q": keep[:500]})
     try:
         async with httpx.AsyncClient() as c:
             if pick:
@@ -2713,10 +2718,10 @@ async def kino_manage_add(request: Request):
         return no_space(request, e)
     except (kino.KinoError, httpx.HTTPError) as e:
         flash(request, f"❌ {e}")
-        return RedirectResponse("/kino/manage", status_code=303)
+        return RedirectResponse(back, status_code=303)
     except (ValueError, KeyError, IndexError):
         flash(request, "❌ Це не схоже на торент.")
-        return RedirectResponse("/kino/manage", status_code=303)
+        return RedirectResponse(back, status_code=303)
     if kino.warn_2k(item(iid)["release"] or ""):
         flash(request, kino.warn_2k(item(iid)["release"] or ""))
     spawn(kino_engine.finish(core.db, iid))

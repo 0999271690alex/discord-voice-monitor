@@ -199,7 +199,8 @@ async def wish_add(request: Request):
     if deny:
         return deny
     form = await K.post_form(request)
-    back = "/kino/manage"
+    import kinonew
+    back = "/kino/manage" if kinonew.on_tv() else "/kino/find"       # сайт: пошук і додавання — на «Пошуку»
     if form is None:
         return RedirectResponse(back, status_code=303)
     q = (form.get("q") or [""])[0][:100]
@@ -217,7 +218,8 @@ async def wish_add(request: Request):
               " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
               (W.guild_id(), user["id"], title, year, r.title, r.link, r.details, r.size, r.seeders,
                " · ".join(kino.tags_for(r)), int(time.time()), json.dumps([user["id"]])))
-    K.flash(request, f"⭐ «{title}» у списку бажаного. Звідти можна качати одразу або покрутити рулетку.")
+    K.flash(request, f"⭐ «{title}» у списку бажаного. Звідти можна качати одразу або покрутити рулетку." if kinonew.on_tv()
+            else f"⭐ «{title}» додано в «Спільне». Звідти можна качати одразу або покрутити рулетку.")
     return RedirectResponse(back, status_code=303)
 
 
@@ -295,13 +297,23 @@ async def wish_page(request: Request):
     user, deny = await K.kgate(request)
     if deny:
         return deny
+    import kinonew
+    if not kinonew.on_tv():                             # сайт: «Спільне» — вкладка «Улюбленого» (бот і закладки ведуть на /kino/wish)
+        keep = {k: v for k, v in request.query_params.items() if k in ("won", "iid")}
+        return RedirectResponse("/kino/fav?" + urlencode({"t": "wish", **keep}), status_code=303)
+    return K.kpage("Список бажаного", await wish_body(request, user), user)
+
+
+async def wish_body(request: Request, user: dict) -> str:
+    import kinonew
     uid = user["id"]
     tok = K.csrf_token(request)
     rows = sorted(wish_rows(), key=lambda w: (-len(votes_of(w)), -w["ts"]))
     parts = [K.take_flash(request),
-             W.head("⭐ Список бажаного", "Що хочемо подивитись — уже з вибраною роздачею. Голосуй 👍, качай одразу "
+             W.head("⭐ Список бажаного" if kinonew.on_tv() else "Спільне: що хочемо подивитись разом", "Що хочемо подивитись — уже з вибраною роздачею. Голосуй 👍, качай одразу "
                     "або крути рулетку: що випаде, те й поставиться на скачку.",
-                    '<a class="k-btn" href="/kino/manage">🔎 Знайти й додати</a>')]
+                    (f'<a class="k-btn" href="/kino/manage">🔎 Знайти й додати</a>' if kinonew.on_tv() else
+                     '<a class="k-btn" href="/kino/find">🔎 Пошук</a>'))]
     won = None
     try:
         won = wish(int(request.query_params.get("won", "0")))
@@ -345,6 +357,8 @@ async def wish_page(request: Request):
             + "</div></li>")
     parts.append('<section class="card"><h2>Хочемо подивитись</h2>'
                  + (f'<ul class="k-rels">{"".join(items)}</ul>' if items else
+                    W.empty("Поки порожньо. Знайди фільм у «Пошуку» і натисни «⭐ У бажане» біля потрібної роздачі.", "⭐")
+                    if not kinonew.on_tv() else
                     W.empty("Поки порожньо. Знайди фільм у пошуку на Толоці й натисни «⭐ У бажане».", "⭐"))
                  + "</section>")
     taken = core.db.q("SELECT * FROM kino_wish WHERE guild_id=? AND state='taken' ORDER BY ts DESC LIMIT 15", (W.guild_id(),))
@@ -352,7 +366,7 @@ async def wish_page(request: Request):
         lis = "".join(f'<li>{esc(w["title"])} <a href="/kino/manage/{w["item_id"]}" class="muted small">→ у кінозалі</a></li>'
                       for w in taken)
         parts.append(f'<section class="card"><h2>Уже взяли</h2><ul class="k-taken">{lis}</ul></section>')
-    return K.kpage("Список бажаного", "".join(parts), user)
+    return "".join(parts)
 
 
 # ─── Що подивитись (рекомендації) і «Подивитись пізніше» ────────────────────
@@ -449,7 +463,7 @@ async def later_page(request: Request):
         if r["iid"]:
             act = f'<a class="btn" href="/kino/{r["iid"]}">▶ Дивитись</a>'
         else:
-            act = (f'<a class="k-btn" href="/kino/manage?{urlencode({"q": r["title"]})}">🔎 Знайти на Толоці</a>')
+            act = (f'<a class="k-btn" href="{kinonew.add_url(r["title"])}">🔎 Знайти на Толоці</a>')
         items.append(f'<li class="k-rec">{_poster(r["poster"], r["title"])}<div><b>{esc(name)}</b>'
                      f'<span class="muted small">{"є в кінозалі" if r["iid"] else "ще нема в кінозалі"}</span>'
                      f'<div class="k-acts">{act}{later_form(tok, r["key"], True, "/kino/later")}</div></div></li>')
@@ -477,7 +491,8 @@ def rec_card(tok: str, uid: int, kind: str, tid: int, title: str, year, poster, 
     if rel and wish_ok:
         acts += (f'<form method="post" action="/kino/recs/{kind}/{tid}/wish">{_hidden(tok)}'
                  f'<button type="submit" class="k-btn">⭐ У бажане</button></form>')
-    acts += f'<a class="k-btn" href="/kino/manage?{urlencode({"q": title})}">🔎 Роздачі</a>'
+    import kinonew
+    acts += f'<a class="k-btn" href="{kinonew.add_url(title)}">🔎 Роздачі</a>'
     tm = f"https://www.themoviedb.org/{'tv' if kind == 'series' else 'movie'}/{tid}"
     return (f'<li class="k-rec">{_poster(poster, title)}<div><b>{esc(name)}</b>'
             f'<span class="small">{"📺 серіал" if kind == "series" else "🎬 фільм"} · ★ {str(rating).replace(".", ",")} · '

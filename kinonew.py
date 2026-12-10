@@ -129,6 +129,12 @@ MORE = [("/kino/rating", "rating", "Рейтинг роздач", "що розд
         ("/kino/wish#kroll", "dice", "Рулетка", "випадковий фільм на вечір"),
         ("/kino/quality", "quality", "Якість і стиснення", "що ми робимо з файлами"),
         ("/kino/app", "app", "Програма для ТВ і телефону", "завантажити й оновити")]
+# Сайт (ПК, планшет, телефон): пошук тепер і додає, «Рулетка» й «Що подивитись» живуть у «Улюбленому» (RAIL/MORE — для ТВ, без змін)
+RAIL_WEB = [r_ for r_ in RAIL if r_[0] != "/kino/manage"]
+MORE_WEB = [("/kino/rating", "rating", "Рейтинг роздач", "що роздаємо, скільки роздали"),
+            ("/kino/fav", "fav", "Улюблене", "моє, спільне, що подивитись, рулетка"),
+            ("/kino/quality", "quality", "Довідка", "якість, роздачі, на чому дивитись"),
+            ("/kino/app", "app", "Програма для ТВ і телефону", "завантажити й оновити")]
 
 
 def _active(path: str, tv: bool = False) -> str:
@@ -137,7 +143,8 @@ def _active(path: str, tv: bool = False) -> str:
     if tv and re.match(r"/kino/[0-9]+", path):          # ТВ: сторінка фільму належить «Каталогу» (підкреслений пункт смуги)
         return "/kino/catalog"
     for pre, key in (("/kino/find", "/kino/find"), ("/kino/t/", "/kino/find"), ("/kino/catalog", "/kino/catalog"),
-                     ("/kino/seed", "/kino/seeds"), ("/kino/history", "/kino/history"), ("/kino/manage", "/kino/manage")):
+                     ("/kino/seed", "/kino/seeds"), ("/kino/history", "/kino/history"),
+                     ("/kino/manage", "/kino/manage" if tv else "/kino/find")):
         if path.startswith(pre):
             return key
     return ""
@@ -288,8 +295,8 @@ def shell(body: str, uid: int) -> str:
     light = bool(pref(uid)["light"])
     items = "".join(f'<a class="kn-i{" on" if href == act else ""}" href="{href}" aria-label="{name}"'
                     f'{" aria-current=page" if href == act else ""}{" data-kn=search" if key == "search" else ""}>'
-                    f'{ico(I[key])}<span class="kn-l">{name}</span></a>' for href, key, name in RAIL)
-    more_on = any(path.startswith(h.split("#")[0]) for h, *_ in MORE)
+                    f'{ico(I[key])}<span class="kn-l">{name}</span></a>' for href, key, name in (RAIL if tv else RAIL_WEB))
+    more_on = any(path.startswith(h.split("#")[0]) for h, *_ in (MORE if tv else MORE_WEB))
     if tv:                                            # ТВ: без описів, «Оновити програму» лише коли є що ставити, без «старого вигляду»
         v = K.app_version(K.REQ.get())
         rows = [m for m in MORE if m[1] != "app" or (v is not None and v < K.APP_LATEST)]
@@ -302,7 +309,7 @@ def shell(body: str, uid: int) -> str:
                 f'<span class="kn-ft"><b>Вийти</b><small>{esc(W.dirs.name(uid))}</small></span></a>')
     else:
         fly = "".join(f'<a class="kn-fi" role="menuitem" href="{href}"><span class="kn-fic">{ico(I[key])}</span>'
-                      f'<span class="kn-ft"><b>{name}</b><small>{sub}</small></span></a>' for href, key, name, sub in MORE)
+                      f'<span class="kn-ft"><b>{name}</b><small>{sub}</small></span></a>' for href, key, name, sub in MORE_WEB)
         req = K.REQ.get()
         if req is not None and req.scope.get("lan_client"):          # LAN-версія: назад на звичайний сайт
             fly += (f'<a class="kn-fi" href="{esc(W.WEB_URL)}/kino"><span class="kn-fic">{ico(I["home"])}</span>'
@@ -331,7 +338,7 @@ def shell(body: str, uid: int) -> str:
     return (f'<div class="kn">'
             f'<nav class="kn-rail" aria-label="Меню кінозалу"><div class="kn-rin">'
             f'{logo}{items}<hr class="kn-hr">'
-            f'<details class="kn-more"><summary class="kn-i{" on" if more_on else ""}" aria-label="Ще: рейтинг, улюблене, рулетка, програма">{ico(I["more"])}'
+            f'<details class="kn-more"><summary class="kn-i{" on" if more_on else ""}" aria-label="Ще: {"рейтинг, улюблене, рулетка, програма" if tv else "рейтинг, улюблене, довідка, програма"}">{ico(I["more"])}'
             f'<span class="kn-l">Ще</span><span class="kn-l kn-arr" aria-hidden="true">›</span></summary>'
             f'<div class="kn-fly"><div class="kn-box" role="menu">{fly}</div></div></details>'
             f'{theme}</div></nav>'
@@ -410,7 +417,7 @@ def item_card(it, grp: list, seen: dict) -> str:
         tag = f"{len(files)} сер."
     n_seen = len(set().union(*(seen.get(x["id"], set()) for x in grp)))
     sub = " · ".join(b for b in (str(it["year"] or ""), "серіал" if it["kind"] == "series" else "",
-                                 f"👁 {n_seen}" if n_seen else "") if b)
+                                 f"👁{chr(160) if not on_tv() else chr(32)}{n_seen}" if n_seen else "") if b)
     return card(f"/kino/{it['id']}", it, tag, sub)
 
 
@@ -679,13 +686,20 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
                else K.poster_html(it, "kn-bdp"))
         meta = " · ".join(b for b in (str(it["year"] or ""), "серіал" if it["kind"] == "series" else "фільм") if b)
         small = "".join(item_card(x, g, seen) for x, g in top[1:])
-        parts.append(f'<section class="kn-mosaic"><a class="kn-big" href="/kino/{it["id"]}">{img}<span class="kn-bigtx">'
-                     f'<span class="kn-kick">Новинка</span><b>{esc(it["title"])}</b><span>{esc(meta)}</span>'
-                     f'<span class="kn-btn kn-pri">▶ Дивитись разом</span></span></a><div class="kn-four">{small}</div></section>')
+        mosaic = (f'<section class="kn-mosaic"><a class="kn-big" href="/kino/{it["id"]}">{img}<span class="kn-bigtx">'
+                  f'<span class="kn-kick">Новинка</span><b>{esc(it["title"])}</b><span>{esc(meta)}</span>'
+                  f'<span class="kn-btn kn-pri">▶ Дивитись разом</span></span></a><div class="kn-four">{small}</div></section>')
+        if is_tv:
+            parts.append(mosaic)
+        else:                                          # сайт: «Нове в кінозалі» + один рядок на весь каталог (замість повної сітки)
+            row = (f'<a class="kn-catall" href="/kino/catalog"><span class="kn-cai">{ico(I["series"])}</span><span class="kn-cat">'
+                   f'<b>Увесь каталог</b><small>{plural(len(groups), "назва", "назви", "назв")} · фільтри й сортування</small></span>'
+                   '<span class="kn-cag" aria-hidden="true">›</span></a>') if len(groups) > 5 else ""
+            parts.append(f'<section class="kn-sec"><h2>Нове в кінозалі</h2>{mosaic}{row}</section>')
     if not is_tv:
         parts.append(_continue_html(uid))
     parts.append(_busy_html(gid))
-    if len(groups) > 5:
+    if is_tv and len(groups) > 5:                      # повна сітка «Усе в кінозалі» — лише на ТВ
         cards = "".join(item_card(x, g, seen) for x, g in groups[5:])
         parts.append(f'<section class="kn-sec"><h2>Усе в кінозалі</h2><div class="kn-grid">{cards}</div></section>')
     elif not groups:
@@ -745,11 +759,16 @@ def _rank_row(i: int, h: str, r: dict, adopted: dict, peak: float, per: str = ""
 # ─── Улюблене: Моє · Спільне · Інших ────────────────────────────────────────
 
 FAV_TABS = [("mine", "Моє", "/kino/fav"), ("common", "Спільне", "/kino/wish"), ("others", "Інших", "/kino/fav?t=others")]
+# Сайт: «Спільне» (= /kino/wish) і «Що подивитись» (= /kino/recs) — вкладки цієї ж сторінки; чужі списки — посилання «Списки інших ›»
+FAV_TABS_WEB = [("mine", "Мій список", "/kino/fav"), ("wish", "Спільне", "/kino/fav?t=wish"), ("recs", "Що подивитись", "/kino/fav?t=recs")]
 
 
 def fav_tabs(cur: str) -> str:
+    tabs = FAV_TABS if on_tv() else FAV_TABS_WEB
+    if tabs is FAV_TABS_WEB and cur == "others":
+        cur = "mine"
     return ('<div class="kn-bar kn-favtabs"><nav class="kn-seg" aria-label="Улюблене">' + "".join(
-        f'<a href="{h}"{" aria-current=page" if k == cur else ""}>{v}</a>' for k, v, h in FAV_TABS) + "</nav></div>")
+        f'<a href="{h}"{" aria-current=page" if k == cur else ""}>{v}</a>' for k, v, h in tabs) + "</nav></div>")
 
 
 def _fav_card(r: dict, n: int) -> str:
@@ -770,6 +789,10 @@ async def kino_fav(request: Request, t: str = "mine"):
     if deny:
         return deny
     uid, gid = user["id"], W.guild_id()
+    if t in ("wish", "recs") and not on_tv():          # сайт: вкладки «Спільне» (= /kino/wish) і «Що подивитись» (= /kino/recs)
+        inner = await (kinofun.wish_body(request, user) if t == "wish" else recs_body(request, user))
+        return K.kpage("Улюблене", fav_tabs(t) + inner, user)
+    web = not on_tv()
     if t != "others":
         rows = kinorecs.later_list(core.db, gid, uid)
         tok = K.csrf_token(request)
@@ -781,9 +804,11 @@ async def kino_fav(request: Request, t: str = "mine"):
             for i, r in enumerate(rows))
         pub = bool(pref(uid)["pub"])
         toggle = _form("pub", ("👁 Мій список бачать усі" if pub else "🔒 Бачу лише я"), "kn-btn kn-ghost", "/kino/fav")
-        body = (fav_tabs("mine") + _head("Мій список", plural(len(rows), "фільм", "фільми", "фільмів") if rows else "", toggle)
-                + '<p class="kn-hint">Що збираєшся подивитись. Додається кнопкою «🕓 Подивитись пізніше» в ⋯ на сторінці '
-                  'фільму чи в «Що подивитись». ' + ("Інші бачать цей список у вкладці «Інших»." if pub else
+        others = '<a class="kn-all" href="/kino/fav?t=others">Списки інших <span aria-hidden="true">›</span></a>' if web else ""
+        body = (fav_tabs("mine") + _head("Мій список", plural(len(rows), "фільм", "фільми", "фільмів") if rows else "", others + toggle)
+                + ('<p class="kn-hint">Фільми, які відклав на потім. Додаються кнопкою «🕓 Подивитись пізніше» в ⋯ на сторінці '
+                   'фільму чи в «Що подивитись». ' if web else '<p class="kn-hint">Що збираєшся подивитись. Додається кнопкою «🕓 Подивитись пізніше» в ⋯ на сторінці '
+                  'фільму чи в «Що подивитись». ') + (("Інші бачать його в «Списках інших»." if web else "Інші бачать цей список у вкладці «Інших».") if pub else
                   "Зараз його бачиш лише ти — перемикач угорі відкриє його для всіх.") + '</p>'
                 + (f'<div class="kn-grid">{cells}</div>' if cells else
                    '<p class="muted">Поки порожньо. Відкрий фільм → ⋯ → «🕓 Подивитись пізніше».</p>'))
@@ -797,9 +822,12 @@ async def kino_fav(request: Request, t: str = "mine"):
             secs.append(f'<section class="kn-sec"><div class="kn-sh"><h2>{esc(W.dirs.name(p))}</h2>'
                         f'<span class="kn-hs">{plural(len(rows), "фільм", "фільми", "фільмів")}</span></div>'
                         f'<div class="kn-grid">{cards}</div></section>')
-    body = (fav_tabs("others") + _head("Списки інших", "хто відкрив свій «Мій список»")
-            + ("".join(secs) or '<p class="muted">Поки ніхто не відкрив свій список. У вкладці «Моє» є перемикач '
-                                '«Бачу лише я / бачать усі» — можеш бути першим.</p>'))
+    body = (fav_tabs("others") + _head("Списки інших", "хто відкрив свій «Мій список»",
+                                       '<a class="kn-all" href="/kino/fav"><span aria-hidden="true">‹</span> Мій список</a>' if web else "")
+            + ("".join(secs) or ('<p class="muted">Поки ніхто не відкрив свій список. У «Моєму списку» є перемикач '
+                                 '«Бачу лише я / бачать усі» — можеш бути першим.</p>' if web else
+                                 '<p class="muted">Поки ніхто не відкрив свій список. У вкладці «Моє» є перемикач '
+                                 '«Бачу лише я / бачать усі» — можеш бути першим.</p>')))
     return K.kpage("Улюблене", body, user)
 
 
@@ -970,7 +998,9 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
     n_mov = len(_ready_groups(W.guild_id(), "movie"))
     n_ser = len(_ready_groups(W.guild_id(), "series"))
     sub = f'{plural(n_mov, "фільм", "фільми", "фільмів")} · {plural(n_ser, "серіал", "серіали", "серіалів")}'
-    parts = [_head("Каталог", sub, SEARCH_BOX), _continue_html(user["id"], "series" if t == "series" else None)]
+    parts = [_head("Каталог", sub, SEARCH_BOX)]
+    if on_tv():                                        # «Продовжити» — лише на ТВ; на сайті воно на Афіші
+        parts.append(_continue_html(user["id"], "series" if t == "series" else None))
     cards = "".join(item_card(x, gr, seen) for x, gr in groups)
     keep_g = f"&g={quote_plus(g)}" if g else ""
     glist = ""
@@ -1085,7 +1115,12 @@ def _norm(s: str) -> str:
     return "".join(ch for ch in (s or "").lower().replace("ё", "е") if ch.isalnum() or ch == " ")
 
 
-async def find_html(q: str, uid: int) -> str:
+def add_url(q: str) -> str:
+    """Куди вести «знайти роздачу на Толоці»: ТВ — «Додати фільм», сайт — «Пошук» (він і шукає, і додає)."""
+    return ("/kino/manage?q=" if on_tv() else "/kino/find?q=") + quote_plus(q)
+
+
+async def find_html(q: str, uid: int, page: bool = False) -> str:
     q = q.strip()[:100]
     if len(q) < 2:
         return '<p class="kn-hint">Введи хоча б дві літери.</p>'
@@ -1139,9 +1174,10 @@ async def find_html(q: str, uid: int) -> str:
         out.append(f'<div class="kn-empty kn-snone"><h2>Нічого не знайшли</h2><p>Ні в нас, ні на TMDB немає «{esc(q)}». '
                    'Перевір написання або пошукай роздачу на Толоці напряму.</p>'
                    f'<a class="kn-btn kn-pri" href="/kino/manage?q={quote_plus(q)}">Шукати на Толоці</a></div>')
-    elif not out:
-        out.append(f'<p class="kn-hint">Нічого не знайшлося. Спробуй англійську назву або '
-                   f'<a href="/kino/manage?q={quote_plus(q)}">пошукай одразу на Толоці</a>.</p>')
+    elif not out:                                      # сайт: Толока — окремий блок на цій же сторінці (page) або сторінка «Пошуку»
+        out.append('<p class="kn-hint">Нічого не знайшлося. Спробуй англійську назву — або глянь, що є на Толоці нижче.</p>' if page else
+                   f'<p class="kn-hint">Нічого не знайшлося. Спробуй англійську назву або '
+                   f'<a href="/kino/find?q={quote_plus(q)}">пошукай одразу на Толоці</a>.</p>')
     return "".join(out)
 
 
@@ -1164,11 +1200,27 @@ async def kino_find(request: Request, q: str = ""):
         fld = (f'<p><button type="button" class="kn-fld" data-kbd="search" data-q="{esc(q)}" data-start>{ico(I["search"])}'
                f'<span>{esc(q) or "Почни набирати назву"}</span></button></p>')
         return K.kpage("Пошук", _head("Пошук") + fld + f'<div class="kn-res kn-resp">{res}</div>', user)
+    # сайт: «Пошук» і шукає, і додає — у нас, на TMDB і (окремим запитом після основного) на Толоці; поле приймає й посилання на роздачу
+    raw = (request.query_params.get("q") or "").strip()[:500]
+    link = kino_engine.find_link(raw) if raw else None
     box = ('<form class="kn-sin kn-sinp" method="get" action="/kino/find" role="search">' + ico(I["search"]) +
-           f'<input name="q" value="{esc(q)}" placeholder="Назва фільму чи серіалу" aria-label="Що шукаємо" autofocus>'
+           f'<input name="q" value="{esc(raw if link else q)}" placeholder="Назва або посилання на роздачу" '
+           'aria-label="Що шукаємо: назва або посилання на роздачу" autofocus>'
            '<button type="submit" class="kn-btn kn-pri">Шукати</button></form>')
-    res = await find_html(q, user["id"]) if q else '<p class="kn-hint">У нас і на TMDB одночасно.</p>'
-    return K.kpage("Пошук", _head("Пошук") + box + f'<div class="kn-res kn-resp">{res}</div>', user)
+    if link:                                           # посилання замість назви: лише рядок «Качати»
+        res = ""
+    elif q:
+        res = await find_html(q, user["id"], page=True)
+    else:
+        res = ('<p class="kn-hint">Шукай за назвою — покажу, що вже є в кінозалі, а нижче — роздачі з Толоки. '
+               'Можна вставити посилання на роздачу (<code>toloka.to/t123456</code>, <code>magnet:…</code> чи <code>.torrent</code>).</p>')
+    tol = ""
+    if link or len(q) >= 2:
+        tol = ('<div class="kn-rg kn-tol"><h3>Одразу з Толоки</h3>'
+               + ("" if link else '<p class="kn-hint">Знаєш, яку роздачу хочеш? Обирай — і ми скачаємо. Фільм ставимо на скачку одразу, '
+                                  'для серіалу спершу обереш серії. 4K і 3D не качаємо.</p>') +
+               f'<div id="knrels" class="kn-rels" data-q="{esc(link or q)}"><p class="kn-hint">Шукаю на Толоці…</p></div></div>')
+    return K.kpage("Пошук", K.take_flash(request) + _head("Пошук", "знайти й додати") + box + f'<div class="kn-res kn-resp">{res}{tol}</div>', user)
 
 
 # ─── Додати фільм (ТВ) ──────────────────────────────────────────────────────
@@ -1315,7 +1367,7 @@ async def kino_tmdb_page(request: Request, kind: str, tid: int):
            f'{"серіал — спершу вибереш сезони й серії; " if series else ""}або «⭐ У бажане», якщо не зараз.</p>'
            f'<div id="knrels" class="kn-rels" data-q="{esc(q_find)}" data-y="{basic.get("year") or ""}">'
            f'<p class="kn-hint">Шукаю на Толоці…</p></div>'
-           f'<noscript><a class="kn-btn kn-ghost" href="/kino/manage?q={quote_plus(q_find)}">Шукати на Толоці</a></noscript></section>')
+           f'<noscript><a class="kn-btn kn-ghost" href="{add_url(q_find)}">Шукати на Толоці</a></noscript></section>')
     about = ""
     bits = []
     if info.get("tagline"):
@@ -1356,11 +1408,23 @@ async def kino_api_trels(request: Request, q: str = "", y: int | None = None):
     user, deny = await K.kgate(request)
     if deny:
         return JSONResponse({"html": ""}, status_code=403)
-    q = q.strip()[:100]
+    q = q.strip()[:500]
+    pasted = kino_engine.find_link(q) if q else None
+    if pasted:                                         # посилання на роздачу (сторінка Толоки, magnet, .torrent) — один рядок «Качати»
+        tok = K.csrf_token(request)
+        cut = pasted[:120] + ("…" if len(pasted) > 120 else "")
+        return JSONResponse({"html": f'<ul class="k-rels"><li class="k-rel"><div><b>Посилання на роздачу</b>'
+                                     f'<span class="muted small kn-lnk">{esc(cut)}</span></div><div class="k-acts">'
+                                     f'<form method="post" action="/kino/manage/add" class="k-get"><input type="hidden" name="csrf" value="{esc(tok)}">'
+                                     f'<input type="hidden" name="link" value="{esc(pasted)}"><button type="submit" aria-label="Качати за цим посиланням">⬇ Качати</button></form></div></li></ul>'},
+                            headers={"Cache-Control": "no-store"})
+    q = q[:100]
     try:
         rels = await asyncio.wait_for(K.search_releases(q), 25) if q else []
     except (kino.KinoError, httpx.HTTPError, ValueError, asyncio.TimeoutError) as e:
-        return JSONResponse({"html": f'<p class="k-err">Пошук на Толоці не вдався: {esc(str(e) or "довго")}.</p>'})
+        core.log.warning("kino trels: Толока не відповіла: %s", e or "таймаут")
+        return JSONResponse({"html": f'<p class="k-err">Пошук на Толоці не вдався: {esc(str(e) or "довго")}.</p>' if on_tv() else
+                             '<p class="k-err">Толока зараз не відповідає. Спробуй ще раз за хвилину.</p>'})
     if y:
         def ok_year(r) -> bool:
             ry = kino.parse_release(r.title).get("year")
@@ -1379,6 +1443,11 @@ async def kino_api_trels(request: Request, q: str = "", y: int | None = None):
     for k in [k for k, v in K._found.items() if now - v[0] > 3600]:
         K._found.pop(k, None)
     rows = []
+    web = not on_tv()
+    qh = f'<input type="hidden" name="q" value="{esc(q)}">' if web else ""      # сайт: запит повернеться на «Пошук» і після помилки
+
+    def lab(what: str) -> str:                         # сайт: кнопка називає, про яку роздачу йдеться (видимий текст той самий)
+        return f' aria-label="{esc(what)}: {esc(r.title)}"' if web else ""
     for i, r in enumerate(rels):
         k = K.secrets.token_urlsafe(9)
         K._found[k] = (now, user["id"], r)
@@ -1392,12 +1461,14 @@ async def kino_api_trels(request: Request, q: str = "", y: int | None = None):
                     + f'<span class="muted small">{kino.gb(r.size)} · {seed_t}</span></div><div class="k-acts">'
                     f'<form method="post" action="/kino/wish/add"><input type="hidden" name="csrf" value="{esc(tok)}">'
                     f'<input type="hidden" name="pick" value="{k}"><input type="hidden" name="q" value="{esc(q)}">'
-                    f'<button type="submit" class="k-wishb">⭐ У бажане</button></form>'
+                    f'<button type="submit" class="k-wishb"{lab("У бажане")}>⭐ У бажане</button></form>'
                     f'<form method="post" action="/kino/manage/add" class="k-get"><input type="hidden" name="csrf" value="{esc(tok)}">'
-                    f'<input type="hidden" name="pick" value="{k}"><button type="submit">⬇ Качати</button></form></div></li>')
+                    f'<input type="hidden" name="pick" value="{k}">{qh}<button type="submit"{lab("Качати")}>⬇ Качати</button></form></div></li>')
     html = (f'<ul class="k-rels">{"".join(rows)}</ul>' if rows else
-            f'<p class="kn-hint">На Толоці поки нічого підходящого. Можна <a href="/kino/manage?q={quote_plus(q)}">пошукати вручну</a> '
-            f'або вставити посилання на роздачу там же.</p>')
+            ('<p class="kn-hint">На Толоці поки нічого підходящого. Спробуй іншу назву (англійську чи оригінальну) або встав посилання '
+             'на роздачу в поле пошуку вгорі.</p>' if not on_tv() else
+             f'<p class="kn-hint">На Толоці поки нічого підходящого. Можна <a href="/kino/manage?q={quote_plus(q)}">пошукати вручну</a> '
+             f'або вставити посилання на роздачу там же.</p>'))
     return JSONResponse({"html": html}, headers={"Cache-Control": "no-store"})
 
 
@@ -1533,6 +1604,12 @@ def _rec_card(kind: str, tid: int, title: str, year, poster, rating, because: li
 
 
 async def recs(request: Request, user: dict):
+    if not on_tv():                                    # сайт: «Що подивитись» — вкладка «Улюбленого» (бот шле /kino/recs — лишається)
+        return RedirectResponse("/kino/fav?t=recs", status_code=303)
+    return K.kpage("Що подивитись", await recs_body(request, user), user)
+
+
+async def recs_body(request: Request, user: dict) -> str:
     uid, gid = user["id"], W.guild_id()
     last = kinorecs.last_refresh(core.db, gid)
     if (not last or time.time() - last > 3 * 86400) and not kinofun.RECS_BUSY["on"] and kino.TMDB_TOKEN:
@@ -1548,6 +1625,11 @@ async def recs(request: Request, user: dict):
     refresh = (f'<form method="post" action="/kino/recs/refresh" class="kn-f"><input type="hidden" name="csrf" value="{esc(tok)}">'
                f'<button type="submit" class="kn-btn kn-ghost"{" disabled" if busy else ""}>{"Оновлюю…" if busy else "↻ Оновити"}</button></form>')
     parts = [K.take_flash(request), _head("Що подивитись", "за вашими оцінками ⭐ і переглядами", refresh)]
+    if not on_tv():                                    # сайт: «Рулетка» — рядком першою (вона крутить «Спільне»)
+        full = bool(kinofun.wish_rows())
+        parts.append(f'<a class="kn-catall" href="{"/kino/fav?t=wish#kroll" if full else "/kino/fav?t=wish"}"><span class="kn-cai">' + ico(I["dice"]) + '</span><span class="kn-cat">'
+                     '<b>Рулетка</b><small>' + ("випадковий фільм зі списку «Спільне»" if full else "спершу додай фільми в «Спільне»")
+                     + '</small></span><span class="kn-cag" aria-hidden="true">›</span></a>')
     if mine:
         cards = "".join(_rec_card(p_["kind"], p_["tmdb_id"], p_["title"], p_["year"], p_["poster"], p_["rating"], p_["because"],
                                   rel_of.get((p_["kind"], p_["tmdb_id"]))) for p_ in mine)
@@ -1566,7 +1648,7 @@ async def recs(request: Request, user: dict):
                      f'<div class="kn-grid">{cards}</div></section>')
     elif busy:
         parts.append('<p class="kn-hint">Шукаю поради для клубу на Толоці — хвилинка, онови сторінку.</p>')
-    return K.kpage("Що подивитись", "".join(parts), user)
+    return "".join(parts)
 
 
 # ─── Історія: по днях, «Моя / Усіх», «Продовжити» ──────────────────────────

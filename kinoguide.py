@@ -178,8 +178,8 @@ async def kino_quality_guide(request: Request):
     parts = "".join(f'<details class="card kg-sec" id="{sid}"><summary><h2>{title}</h2></summary>'
                     f'{body.replace("@PLAYS@", plays_table()).replace("@SEEDING@", K.seed_why_body())}</details>' for sid, title, body in SECTIONS)
     body = ('<p><a class="k-btn" href="/kino">← до кінозалу</a></p>'
-            '<section class="card"><h1 class="k-h1">📖 Що означає якість</h1>'
+            f'<section class="card"><h1 class="k-h1">📖 {"Що означає якість" if K.kinonew.on_tv() else "Довідка"}</h1>'
             '<p>Простими словами про позначки з блоку «🎞 Якість»: що таке 1080p і 4K, H.265, HDR, бітрейт, DTS — '
             'і що з цього обрати. Тисни на розділ, щоб розгорнути.</p>'
             f'<ol class="kg-toc">{toc}</ol></section>{parts}')
-    return K.kpage("Що означає якість", body, user)
+    return K.kpage("Що означає якість" if K.kinonew.on_tv() else "Довідка", body, user)
