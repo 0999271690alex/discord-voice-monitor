@@ -128,23 +128,43 @@ def main() -> int:
         K.Room.state = lambda self, why="": {k: v for k, v in _st(self, why).items() if k != "cid"}
     R, ids, cookie, base, stop = D.start(1280, 720, None)
     F: list[str] = []
+    android_cleanup = None
     try:
         iid = ids["Королівство"]
         make_hls(os.path.join(K.LIB, f"k{iid}", "0"))
         D.GL["core"].db.x("UPDATE kino_items SET meta=? WHERE id=?",
                           (json.dumps({"files": [{"n": 0, "src": "Film.mkv", "duration": DUR, "height": 180, "width": 320}]}), iid))
         if "--android" in sys.argv:
-            # справжній мобільний Chrome в емуляторі Android (AVD уже запущено, Chrome відкрито; adb у PATH або в Android SDK)
+            # справжній мобільний Chrome в ЕМУЛЯТОРІ Android (AVD уже запущено, Chrome відкрито; adb — з ADB, PATH або Android SDK)
+            import shutil
             import subprocess
             import urllib.request
-            adb = os.environ.get("ADB") or os.path.join(os.environ["LOCALAPPDATA"], "Android", "Sdk", "platform-tools", "adb.exe")
+            adb = os.environ.get("ADB") or shutil.which("adb") or os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk", "platform-tools", "adb.exe")
+            devs = [l.split()[0] for l in subprocess.run([adb, "devices"], capture_output=True, text=True, check=True).stdout.splitlines()[1:]
+                    if l.strip().endswith("device") and l.startswith("emulator-")]
+            if not devs:
+                raise SystemExit("✗ --android: емулятор не знайдено (adb devices); справжні телефони тест не чіпає")
+            A = [adb, "-s", devs[0]]
             port = base.rsplit(":", 1)[1]
-            subprocess.run([adb, "reverse", f"tcp:{port}", f"tcp:{port}"], check=True)
-            subprocess.run([adb, "forward", "tcp:9333", "localabstract:chrome_devtools_remote"], check=True)
+            subprocess.run(A + ["reverse", f"tcp:{port}", f"tcp:{port}"], check=True)
+            subprocess.run(A + ["forward", "tcp:9333", "localabstract:chrome_devtools_remote"], check=True)
+
+            def android_cleanup() -> None:
+                subprocess.run(A + ["reverse", "--remove", f"tcp:{port}"], capture_output=True)
+                subprocess.run(A + ["forward", "--remove", "tcp:9333"], capture_output=True)
             tab = [t for t in json.load(urllib.request.urlopen("http://127.0.0.1:9333/json", timeout=5)) if t.get("type") == "page"][0]
             R.c = D.CDP(D.WS(tab["webSocketDebuggerUrl"]))
             R.c.call("Page.enable")
-            print("Android:", R.c.ev("navigator.userAgent"))
+            R.c.call("Page.bringToFront")
+            ua = R.c.ev("navigator.userAgent")
+            print("Android:", ua)
+            if "Android" not in ua or "Mobile" not in ua:
+                raise SystemExit("✗ --android: це не мобільний Chrome Android")
+
+            def _set_cookie(uid):               # лише наша кука, решту (входи в Chrome емулятора) не чіпаємо
+                R.c.call("Network.deleteCookies", name="vm_session", url=base + "/")
+                R.c.call("Network.setCookie", name="vm_session", value=D.COOKIE(uid), url=base + "/")
+            R.set_cookie = _set_cookie
         R.set_cookie(D.OWNER)
         ev = R.c.ev
 
@@ -346,6 +366,8 @@ def main() -> int:
             for playing in (True, False):
                 scenario(f"Разом, канал +{lag} мс, " + ("грає" if playing else "пауза"), False, playing, [("вперед +50", 50)] + fast, lag)
     finally:
+        if android_cleanup:
+            android_cleanup()
         stop()
         shutil.rmtree(tmp, ignore_errors=True)
     print("\n" + ("✓ усе гаразд" if not F else f"✗ помилок: {len(F)}"))
