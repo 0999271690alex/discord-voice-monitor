@@ -256,6 +256,45 @@ def main() -> int:
             if tv:
                 tv.s.close()
 
+        if "--resume" in sys.argv:
+            # Свіжа кімната (після рестарту сайту) + збережена позиція «продовжити» (як у друга 88 хв): де стоять плеєр і кімната?
+            import web as _W
+            _W.dirs.role_names[776] = _W.KINOLOH_ROLE
+            _W.dirs.members[D.OLYA]["roles"] = [776]
+            core = D.GL["core"]
+            RES = 150
+            core.db.x("INSERT OR REPLACE INTO kino_watch(uid, item_id, n, pos, dur, ts) VALUES(?,?,?,?,?,?)",
+                      (D.OWNER, iid, 0, RES, DUR, int(time.time())))
+            K.rooms.clear()
+            R.c.call("Page.navigate", url=base + "/kino")
+            time.sleep(0.5)
+            ev("localStorage.setItem('kino-solo', '0')")
+            R.c.call("Page.navigate", url=base + f"/kino/{iid}")
+            for _ in range(60):
+                time.sleep(0.25)
+                try:
+                    if ev("!!document.querySelector('#kp video')"):
+                        break
+                except RuntimeError:
+                    pass
+            ev("(function(){var b=document.getElementById('knplay'); if(b) b.click();})()")
+            time.sleep(1.0)
+            ev(HOOK)
+            ev("__v.muted = true; void __v.play().catch(function(){}); 0")
+            time.sleep(7)
+            pc = ev("__v.currentTime")
+            tv = Twin(base, iid, D.COOKIE(D.OLYA))
+            tv.say(t="hello", pos=0, playing=False)
+            time.sleep(1.5)
+            rp = tv.room_pos()
+            ok = pc > RES - 5 and rp is not None and rp > RES - 5
+            print(("OK  " if ok else "✗   ") + f"свіжа кімната + resume {RES} с: плеєр {pc:.1f}, кімната {rp}")
+            if LOG or not ok:
+                print("    події:", ev("JSON.stringify(__ev.slice(0,14))"), "| надіслано:", ev("JSON.stringify(__out)"))
+            if not ok:
+                F.append("resume")
+            print("\n" + ("✓ усе гаразд" if not F else f"✗ помилок: {len(F)}"))
+            return 1 if F else 0
         if "--peer" in sys.argv:
             # Другий ГЛЯДАЧ З ІНШОГО АКАУНТА (телефон) сидить у кімнаті; ПК перемотує смугою. Раніше «Разом» тестувалось наодинці
             # (peers==1), а сервер гасить play/pause з розбіжною позицією лише коли в кімнаті є інші.
