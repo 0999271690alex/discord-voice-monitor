@@ -1199,3 +1199,61 @@ html.tv .kn-how { height: 44px; padding: 0 12px; font-size: 20px; border-radius:
   .kn-wt > .kn-dots > summary { width: 44px; height: 44px; }
   .kn-wt .kn-menu { top: auto; left: 10px; right: 10px; bottom: 76px; width: auto; }
 }
+
+/* ── «Пошук» (сайт): живі підказки, історія, порожній стан. Розмітки на ТВ нема — тут html.tv не потрібен ── */
+.kn-fd [hidden] { display: none !important; }
+.kn-fw { position: relative; max-width: 860px; margin-top: 24px; }
+.kn-sinf { margin-top: 0; max-width: none; height: 64px; padding: 0 8px 0 20px; border: 1px solid var(--line-2); border-radius: 20px;
+  transition: border-color .15s, box-shadow .15s; }
+.kn-sinf:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.kn-sinf svg { flex: none; opacity: .7; }
+.kn-main .kn-sinf input[name=q], .kn-main .kn-sinf input[name=q]:focus, .kn-main .kn-sinf input[name=q]:focus-visible { font-size: 20px; min-height: 44px; background: none; border: 0; border-radius: 0; box-shadow: none; outline: 0; padding: 0; }
+.kn-main .kn-sinf input[name=q]::placeholder { color: var(--text-3); font-weight: 500; }
+.kn-sg { position: absolute; left: 0; right: 0; top: calc(100% + 8px); z-index: 40; max-height: min(60vh, 520px); overflow-y: auto;
+  background: var(--surface); color: var(--text); border: 1px solid var(--line-2); border-radius: 20px; padding: 10px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .45); display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; }
+.kn-sg .kn-r { min-height: 56px; box-sizing: border-box; }
+.kn-sg .kn-rall { min-height: 52px; border-top: 1px solid var(--line); border-radius: 0 0 14px 14px; }
+.kn-sg .kn-rall b { font-size: 15px; }
+.kn-sg .kn-r.sel { background: var(--kn-hover); box-shadow: inset 0 0 0 2px var(--accent); }
+.kn-fhr { display: flex; align-items: center; gap: 4px; }
+.kn-fhr .kn-r { flex: 1; min-width: 0; }
+.kn-fhh { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.kn-fhh h3 { margin: 0 4px; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
+.kn-fclr { min-height: 44px; padding: 0 12px; border: 0; background: none; color: var(--text-2); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; border-radius: 12px; }
+.kn-chx { flex: none; width: 44px; height: 44px; border: 0; border-radius: 50%; background: none; color: var(--text-3); font-size: 16px; cursor: pointer; }
+.kn-fclr:hover, .kn-chx:hover { background: var(--kn-hover); color: var(--text); }
+.kn-fclr:focus-visible, .kn-chx:focus-visible, .kn-chip:focus-visible, .kn-frow .kn-card:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.kn-fh { margin-top: 4px; }
+.kn-fhl { display: flex; flex-wrap: wrap; gap: 8px; }
+.kn-fhl .kn-fhr { gap: 0; border: 1px solid var(--line-2); border-radius: 999px; background: var(--surface); max-width: 100%; }
+.kn-chip { display: inline-flex; align-items: center; min-height: 44px; padding: 0 6px 0 18px; color: var(--text); text-decoration: none; font-size: 15px;
+  font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 999px; }
+.kn-chip:hover { text-decoration: underline; }
+.kn-fhint { margin: 14px 4px 0; }
+.kn-fhint code { font-size: 13px; }
+.kn-fnew { margin-top: 28px; }
+.kn-fnew h2 { font-size: 20px; margin-bottom: 12px; }
+.kn-frow { gap: 14px; padding-bottom: 10px; scroll-snap-type: x proximity; }
+.kn-frow .kn-card { flex: none; width: 132px; scroll-snap-align: start; }
+.kn-frow .kn-cn { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+@media (max-width: 560px) {
+  .kn-sinf { height: 60px; padding-left: 16px; }
+  .kn-main .kn-sinf input[name=q], .kn-main .kn-sinf input[name=q]:focus, .kn-main .kn-sinf input[name=q]:focus-visible { font-size: 17px; }
+  .kn-sinf > svg { display: none; }
+  .kn-frow .k-ttl { font-size: 13px; overflow-wrap: break-word; }
+  .kn-sinf .kn-btn { padding: 0 16px; }
+  .kn-frow .kn-card { width: 112px; }
+  .kn-sg .kn-rall .kn-go { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .kn-sinf { transition: none; } }
+.kn-sgl { display: flex; flex-direction: column; gap: 10px; }
+.kn-sgx { display: flex; justify-content: flex-end; }
+.kn-sgx:empty { display: none; }
+.kn-fd #knfl:empty { margin: 0; }
+.kn-sg .kn-chx { display: inline-flex; align-items: center; justify-content: center; }
+
+/* Пошук (сайт): рядок історії в підказках — один компактний рядок, без колонки під постер; видимий фокус з клавіатури */
+html:not(.tv) .kn-r.kn-rec { display: flex; align-items: center; gap: 12px; min-height: 48px; }
+html:not(.tv) .kn-r.kn-rec .kn-rt { flex: 1; min-width: 0; }
+html:not(.tv) .kn-sg .kn-r:focus-visible, html:not(.tv) .kn-r.sel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

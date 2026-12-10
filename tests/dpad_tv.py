@@ -1564,9 +1564,9 @@ def check_web_structure(base: str, cookie) -> list[str]:
     need(c == 200 and 'aria-current=page>Що подивитись' in h and 'href="/kino/fav?t=wish#kroll"' in h
          and h.index("Рулетка") < h.index("Для тебе"), "сайт: вкладка «Що подивитись» — «Рулетка» першим рядком, потім підбірки")
     c, _, h = get(f"/kino/find?q={q}", DESK_UA)
-    need(c == 200 and "Одразу з Толоки" in h and 'id="knrels"' in h and "У нас — одразу дивитись" in h, "сайт: «Пошук» — блок «Одразу з Толоки» (окремим запитом)")
+    need(c == 200 and "Роздачі на Толоці" in h and 'id="knrels"' in h and "У нас — одразу дивитись" in h, "сайт: «Пошук» — блок «Роздачі на Толоці» (окремим запитом)")
     c, _, h = get("/kino/find", DESK_UA)
-    need(c == 200 and "Одразу з Толоки" not in h, "сайт: порожній «Пошук» не має шукати на Толоці")
+    need(c == 200 and "Роздачі на Толоці" not in h, "сайт: порожній «Пошук» не має шукати на Толоці")
     c, _, h = get("/kino/find?q=" + urllib.parse.quote("https://toloka.to/t123456"), DESK_UA)
     need(c == 200 and 'id="knrels"' in h, "сайт: посилання на Толоку в «Пошуку» — рядок «Качати»")
     c, _, h = get("/kino/api/trels?q=" + urllib.parse.quote("https://toloka.to/t123456"), DESK_UA)
@@ -1581,6 +1581,19 @@ def check_web_structure(base: str, cookie) -> list[str]:
     need(c == 200 and "TMDB" not in h.split('class="kn-resp"', 1)[-1].split('id="knsov"', 1)[0].split("kn-tol", 1)[0].replace("На TMDB — у нас ще нема", ""), "сайт: у порожньому стані «Пошуку» не має бути «TMDB»")
     c, _, h = get("/kino/find", DESK_UA)
     need("TMDB" not in h.split('class="kn-resp"', 1)[-1].split('id="knsov"', 1)[0], "сайт: порожній «Пошук» згадує TMDB")
+    c, _, h = get("/kino/find", DESK_UA)
+    need('id="knfind"' in h and 'id="knsg"' in h and 'role="listbox"' in h and 'role="combobox"' in h and 'aria-expanded="false"' in h
+         and 'placeholder="Назва або посилання"' in h and "Шукай за назвою" not in h and "<code>toloka.to/…</code>" in h
+         and "Нове в кінозалі" in h and "style=" not in h.split('id="knfind"', 1)[-1].split('id="knsov"', 1)[0],
+         "сайт: «Пошук» — нема поля з підказками (combobox/listbox), короткої підказки чи «Нове в кінозалі», або inline style")
+    c, _, h = get("/kino/find?q=" + urllib.parse.quote("toloka.to/t123456"), DESK_UA)
+    need(c == 200 and 'id="knrels"' in h and 'value="https://toloka.to/t123456"' in h, "сайт: «toloka.to/t123456» без https:// має працювати як посилання")
+    c, _, h = get("/kino/find?q=" + urllib.parse.quote("https://toloka.to/abc"), DESK_UA)
+    need(c == 200 and "Це не схоже на посилання на роздачу" in h and 'id="knrels"' not in h and "На TMDB" not in h,
+         "сайт: невалідне посилання — зрозуміле повідомлення, без пошуку по TMDB і Толоці")
+    c, _, h = get("/kino/find", TV_UA)
+    need(c == 200 and 'id="knfind"' not in h and "kn-sinf" not in h and 'id="knsg"' not in h and 'data-kbd="search"' in h
+         and "У нас і на TMDB одночасно." in h, "ТВ: «Пошук» змінився (має лишитись поле-кнопка з клавіатурою)")
     c, _, h = get("/kino/fav", DESK_UA)
     need(">Мій список</a>" in h, "сайт: перша вкладка має називатись «Мій список»")
     c, _, h = get(f"/kino/api/trels?q={q}", DESK_UA)
@@ -1707,6 +1720,253 @@ def check_wish_web(R: Run) -> list[str]:
         c.call("Page.removeScriptToEvaluateOnNewDocument", identifier=sid)
         c.call("Network.setUserAgentOverride", userAgent=TV_UA)
         c.call("Emulation.setDeviceMetricsOverride", width=R.size[0], height=R.size[1], deviceScaleFactor=2 if R.size == (960, 540) else 1, mobile=False)
+    return P
+
+
+def check_find_live(R: Run, shots: str | None = None) -> list[str]:
+    """Сайт, «Пошук» (комп'ютерний UA): підказки під час набору без submit, ↓ + Enter, Esc, історія (дедуплікація, ✕, «Очистити»),
+    посилання (https, без схеми, magnet) одразу дають рядок «Качати» без TMDB-підказок і не потрапляють в історію, збій мережі — тихо.
+    Лише читає базу (GET); ТВ тут не чіпаємо — його HTML порівнює check_web_structure."""
+    P: list[str] = []
+    c = R.c
+    c.call("Network.setUserAgentOverride", userAgent=DESK_UA)
+    sid = c.call("Page.addScriptToEvaluateOnNewDocument", source="try{delete window.KinoTV}catch(e){} window.KinoTV=undefined;")["identifier"]
+    INP = "document.querySelector('#knfind input[name=q]')"
+
+    def key(k: str, vk: int) -> None:
+        kw = dict(key=k, code=k, windowsVirtualKeyCode=vk, nativeVirtualKeyCode=vk)
+        if k == "Enter":
+            c.call("Input.dispatchKeyEvent", type="keyDown", text="\r", **kw)
+        else:
+            c.call("Input.dispatchKeyEvent", type="keyDown", **kw)
+        c.call("Input.dispatchKeyEvent", type="keyUp", **kw)
+
+    def typ(text: str, wait: float = 0.9) -> None:
+        c.ev(f"(function(){{var i={INP}; i.focus(); i.value=''; i.dispatchEvent(new Event('input',{{bubbles:true}}));}})()")
+        c.call("Input.insertText", text=text)
+        time.sleep(wait)
+
+    def st() -> dict:
+        return c.ev("(function(){var sg=document.getElementById('knsg'),wr=document.getElementById('knsgw'),fl=document.getElementById('knfl'),i=" + INP + ";"
+                    "return {sg:!wr.hidden, st:document.getElementById('knst').textContent, opts:sg.querySelectorAll('a.kn-r[role=option]').length, exp:i.getAttribute('aria-expanded'),"
+                    "ad:i.getAttribute('aria-activedescendant'), live:!!fl.firstChild, flvis:fl.getBoundingClientRect().width>0 || fl.offsetParent!==null, livetx:fl.textContent, pghid:document.getElementById('knpg').hidden,"
+                    "dl:!!fl.querySelector('form[action=\"/kino/manage/add\"] button'), tmdb:/TMDB/.test(sg.textContent+fl.textContent),"
+                    "path:location.pathname+location.search, hist:localStorage.getItem('knrecent'), errs:window.__errs||[]}})()")
+
+    def wait_path(pred: str, maxw: float = 15.0) -> bool:
+        t0 = time.time()
+        while time.time() - t0 < maxw:
+            try:
+                if c.ev(f"document.readyState==='complete' && ({pred})"):
+                    time.sleep(0.5)
+                    return True
+            except RuntimeError:
+                pass
+            time.sleep(0.15)
+        return False
+
+    def fetched(part: str) -> bool:
+        return bool(c.ev("performance.getEntriesByType('resource').some(function(e){return e.name.indexOf(" + json.dumps(part) + ")>=0})"))
+    try:
+        for w_, h_, name in ((1440, 900, "ПК"), (390, 844, "телефон")):
+            c.call("Emulation.setDeviceMetricsOverride", width=w_, height=h_, deviceScaleFactor=1, mobile=(w_ < 500))
+            R.set_cookie(OWNER)
+            R.load("/kino/find")
+            c.ev("localStorage.clear()")
+            R.load("/kino/find")
+            tag = f"[{name}] "
+            s = st()
+            m = c.ev("(function(){var t=function(sel){return [].map.call(document.querySelectorAll(sel),function(e){var r=e.getBoundingClientRect();return Math.round(r.height)})};"
+                     "return {sw:document.documentElement.scrollWidth,iw:innerWidth,cards:document.querySelectorAll('#knpg .kn-frow .kn-card').length,"
+                     "hint:(document.querySelector('.kn-fhint')||{}).textContent||'',old:document.body.textContent.indexOf('Шукай за назвою')>=0,"
+                     "btn:t('#knfind .kn-sinf .kn-btn'),inp:t('#knfind .kn-sinf input'),ph:" + INP + ".placeholder}})()")
+            if m["sw"] > m["iw"]:
+                P.append(tag + f"порожній стан: горизонтальне переповнення {m['sw']}>{m['iw']}")
+            if m["old"] or "toloka.to" not in m["hint"] or not m["cards"]:
+                P.append(tag + f"порожній стан: нема короткої підказки або стрічки «Нове в кінозалі» ({m['hint'][:40]!r}, карток {m['cards']}, старий текст {m['old']})")
+            if min(m["btn"] + m["inp"]) < 44:
+                P.append(tag + f"тач-цілі в полі замалі: {m}")
+            if s["sg"] or s["live"]:
+                P.append(tag + "порожній стан: список підказок відкрито без набору")
+            if shots:
+                R.shot(f"find_{name}_empty")
+            # ── живі підказки без submit ──
+            typ("дю")
+            s = st()
+            if not (s["sg"] and s["opts"] >= 1 and s["exp"] == "true" and s["path"] == "/kino/find"):
+                P.append(tag + f"«дю»: підказки не з'явились без submit: {s}")
+            if shots:
+                R.shot(f"find_{name}_suggest")
+            if c.ev("document.documentElement.scrollWidth > innerWidth"):
+                P.append(tag + "підказки: горизонтальне переповнення")
+            h = c.ev("Math.min.apply(null,[].map.call(document.querySelectorAll('#knsg a.kn-r'),function(e){return e.getBoundingClientRect().height}))")
+            if h < 44:
+                P.append(tag + f"рядок підказки нижчий за 44px: {h}")
+            # Esc закриває
+            key("Escape", 27)
+            s = st()
+            if s["sg"] or s["exp"] != "false":
+                P.append(tag + f"Esc не закрив підказки: {s}")
+            # клік поза списком закриває
+            typ("дю")
+            c.ev("document.querySelector('.kn-h h1').click()")
+            if st()["sg"]:
+                P.append(tag + "клік поза списком не закрив підказки")
+            # ↓ + Enter відкриває підсвічену
+            typ("дю")
+            key("ArrowDown", 40)
+            s = st()
+            sel = c.ev("(document.querySelector('#knsg a.kn-r.sel')||{}).id")
+            if not (s["ad"] and s["ad"] == sel):
+                P.append(tag + f"↓ не підсвітив підказку / нема aria-activedescendant: {s['ad']!r} {sel!r}")
+            target = c.ev("(document.querySelector('#knsg a.kn-r.sel')||{}).getAttribute('href')")
+            key("Enter", 13)
+            if not wait_path("location.pathname !== '/kino/find'") or c.ev("location.pathname") != target:
+                P.append(tag + f"↓+Enter не відкрив підсвічену ({target!r}): {c.ev('location.pathname')}")
+            # ── історія ──
+            R.load("/kino/find")
+            c.ev("localStorage.clear()")
+            for q_ in ("Дюна", "Інтерстеллар", "дюна"):
+                typ(q_, 0.3)
+                key("Enter", 13)
+                if not wait_path("location.search.indexOf('q=') >= 0"):
+                    P.append(tag + f"Enter на «{q_}» не відкрив результати")
+                R.load("/kino/find")
+            hist = json.loads(c.ev("localStorage.getItem('knrecent')") or "[]")
+            if hist != ["дюна", "Інтерстеллар"]:
+                P.append(tag + f"історія після submit: {hist}, а має бути ['дюна', 'Інтерстеллар'] (новіше зверху, без дублів за регістром)")
+            chips = c.ev("[].map.call(document.querySelectorAll('#knhist .kn-chip'),function(e){return e.textContent})")
+            if chips != ["дюна", "Інтерстеллар"]:
+                P.append(tag + f"чіпи історії у порожньому стані: {chips}")
+            ch = c.ev("[].map.call(document.querySelectorAll('#knhist .kn-chip, #knhist .kn-chx, #knhist .kn-fclr'),function(e){return Math.round(e.getBoundingClientRect().height)})")
+            if not ch or min(ch) < 44:
+                P.append(tag + f"тач-цілі історії < 44px: {ch}")
+            if c.ev("document.documentElement.scrollWidth > innerWidth"):
+                P.append(tag + "історія: горизонтальне переповнення")
+            if shots:
+                R.shot(f"find_{name}_history")
+            c.ev("document.querySelector('#knhist .kn-chx').click()")
+            hist = json.loads(c.ev("localStorage.getItem('knrecent')") or "[]")
+            if hist != ["Інтерстеллар"] or c.ev("document.querySelectorAll('#knhist .kn-chip').length") != 1:
+                P.append(tag + f"✕ не прибрав запис: {hist}")
+            c.ev("document.querySelector('#knhist .kn-fclr').click()")
+            if json.loads(c.ev("localStorage.getItem('knrecent')") or "[]") != [] or not c.ev("document.getElementById('knhist').hidden"):
+                P.append(tag + "«Очистити історію» не очистила")
+            # клік по чіпу — повний пошук
+            c.ev("localStorage.setItem('knrecent', JSON.stringify(['дюна']))")
+            R.load("/kino/find")
+            c.ev("document.querySelector('#knhist .kn-chip').click()")
+            if not wait_path("location.search.indexOf('q=') >= 0"):
+                P.append(tag + "клік по чіпу історії не відкрив результати")
+            c.ev("localStorage.setItem('knrecent', JSON.stringify(['дюна','Інтерстеллар']))")
+            # на сторінці з результатами порожнє поле в фокусі показує історію списком, ✕ в ньому працює
+            c.ev(f"(function(){{var i={INP}; i.value=''; i.focus(); i.dispatchEvent(new Event('focus'));}})()")
+            time.sleep(0.2)
+            s = st()
+            if not (s["sg"] and c.ev("document.querySelectorAll('#knsg .kn-rec').length") == 2 and
+                    c.ev("document.querySelectorAll('#knsgx .kn-fclr').length") == 1 and c.ev("document.querySelectorAll('#knsg button').length") == 0):
+                P.append(tag + f"сторінка з результатами: історія при фокусі на порожньому полі не показалась: {s}")
+            else:
+                if shots:
+                    R.shot(f"find_{name}_history_dropdown")
+                c.ev("document.querySelector('#knsg .kn-chx').click()")
+                left = c.ev("[].map.call(document.querySelectorAll('#knsg .kn-rec b'),function(e){return e.textContent})")
+                if json.loads(c.ev("localStorage.getItem('knrecent')") or "[]") != ["Інтерстеллар"] or left != ["Інтерстеллар"]:
+                    P.append(tag + f"✕ у списку історії не прибрав запис з екрана: {left}")
+                c.ev("document.querySelector('#knsgx .kn-fclr').click()")
+                if json.loads(c.ev("localStorage.getItem('knrecent')") or "[]") != [] or st()["sg"]:
+                    P.append(tag + "«Очистити історію» у списку не очистила / не закрила список")
+            # ── посилання ──
+            for lnk, what in (("https://toloka.to/t123456", "https"), ("toloka.to/t123456", "без схеми"),
+                              ("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Test", "magnet")):
+                R.load("/kino/find")
+                c.ev("localStorage.clear()")
+                typ(lnk, 1.0)
+                s = st()
+                if not (s["live"] and s["dl"] and "Посилання на роздачу" in s["livetx"] and "Роздачі на Толоці" in s["livetx"] and s["pghid"]):
+                    P.append(tag + f"{what}: нема рядка «Посилання на роздачу» з «Качати»: {s['livetx'][:120]!r}")
+                if s["sg"] or s["tmdb"] or fetched("/api/find"):
+                    P.append(tag + f"{what}: для посилання показано TMDB-підказки / питали /api/find: {s}")
+                if shots and what == "https":
+                    R.shot(f"find_{name}_link")
+                key("Enter", 13)                              # Enter теж працює: повна сторінка з тим самим рядком
+                if not wait_path("location.search.indexOf('q=') >= 0"):
+                    P.append(tag + f"{what}: Enter не відкрив сторінку")
+                else:
+                    ok = False
+                    for _ in range(30):
+                        if c.ev("!!document.querySelector('#knrels form[action=\"/kino/manage/add\"] button')"):
+                            ok = True
+                            break
+                        time.sleep(0.2)
+                    if not ok:
+                        P.append(tag + f"{what}: після Enter нема рядка «Качати»: {c.ev('document.getElementById(\"knrels\").textContent')!r}")
+                if c.ev("localStorage.getItem('knrecent')"):
+                    P.append(tag + f"{what}: посилання потрапило в історію: {c.ev('localStorage.getItem(\"knrecent\")')}")
+            R.load("/kino/find")
+            typ("https://toloka.to/abc", 1.0)
+            s = st()
+            if not (s["live"] and "Це не схоже на посилання" in s["livetx"] and not s["dl"] and not s["sg"]):
+                P.append(tag + f"невалідне посилання: нема зрозумілого повідомлення: {s['livetx'][:120]!r}")
+            typ("магнет", 0.3)                                # назва після посилання: живий блок зникає, повертається сторінка
+            time.sleep(0.6)
+            s = st()
+            if s["live"] or s["pghid"]:
+                P.append(tag + f"після повернення до назви блок посилання лишився: {s}")
+            # ── XSS: запит із розміткою зберігається в історії як текст і ніде не виконується ──
+            evil, quoted = '"><img src=x onerror=window.__xss=1>', '"Дюна"'
+            R.load("/kino/find")
+            c.ev("localStorage.clear()")
+            for q_ in (evil, quoted):
+                typ(q_, 0.6)
+                key("Enter", 13)
+                wait_path("location.search.indexOf('q=') >= 0")
+                R.load("/kino/find")
+            chips = c.ev("[].map.call(document.querySelectorAll('#knhist .kn-chip'),function(e){return e.textContent})")
+            if chips != [quoted, evil] or c.ev("window.__xss") is not None or c.ev("document.querySelectorAll('#knhist img, #knfind img[src=x]').length"):
+                P.append(tag + f"XSS: чіпи історії {chips}, __xss={c.ev('window.__xss')!r}")
+            c.ev("document.querySelectorAll('#knhist .kn-chip')[1].click()")
+            wait_path("location.search.indexOf('q=') >= 0")
+            if c.ev("document.querySelector('#knfind input[name=q]').value") != evil or c.ev("window.__xss") is not None:
+                P.append(tag + "XSS: клік по запису підставив не точний текст або виконав код")
+            # ── збій мережі: підказки тихо ховаються ──
+            R.load("/kino/find")
+            c.ev("window.fetch=function(){return Promise.reject(new TypeError('Failed to fetch'))}")
+            typ("дю", 0.9)
+            s = st()
+            if s["sg"] or s["errs"]:
+                P.append(tag + f"збій мережі: підказки не сховались тихо: {s}")
+            errs = c.ev("window.__errs")
+            if errs:
+                P.append(tag + f"JS-помилки: {errs}")
+    finally:
+        c.call("Page.removeScriptToEvaluateOnNewDocument", identifier=sid)
+        c.call("Network.setUserAgentOverride", userAgent=TV_UA)
+        c.call("Emulation.setDeviceMetricsOverride", width=R.size[0], height=R.size[1], deviceScaleFactor=2 if R.size == (960, 540) else 1, mobile=False)
+    return P
+
+
+def check_popup_xss(R: Run) -> list[str]:
+    """ТВ (екранна клавіатура): «Нещодавні пошуки» зі сховища з розміткою не виконуються (раніше ea() екранувало один символ),
+    запис клікабельний і підставляє точний текст; нестрокові елементи сховища ігноруються."""
+    P: list[str] = []
+    c = R.c
+    R.set_cookie(OWNER)
+    R.load("/kino")
+    evil, quoted = '"><img src=x onerror=window.__xss=1>', '"Дюна" & <b>x</b> \'q\''
+    c.ev("localStorage.setItem('knrecent', JSON.stringify([" + json.dumps(evil) + "," + json.dumps(quoted) + ", 5, null, {a:1}]))")
+    c.ev("window.__xss = undefined; window.knOpenKbd('')")
+    time.sleep(0.5)
+    got = c.ev("[].map.call(document.querySelectorAll('#knres .kn-rec'),function(e){return [e.getAttribute('data-q'), e.querySelector('b').textContent]})")
+    if got != [[evil, evil], [quoted, quoted]]:
+        P.append(f"спливаючий пошук: записи історії спотворені або нестрокові не відсіяні: {got}")
+    if c.ev("window.__xss") is not None or c.ev("document.querySelectorAll('#knres img').length"):
+        P.append("спливаючий пошук: код із запису історії виконався (XSS)")
+    c.ev("document.querySelectorAll('#knres .kn-rec')[1].click()")
+    time.sleep(0.4)
+    if c.ev("document.getElementById('knq').value") != quoted:
+        P.append("спливаючий пошук: клік по запису підставив не точний текст")
+    c.ev("localStorage.clear()")
     return P
 
 
@@ -1911,6 +2171,16 @@ def main() -> int:
                 results.append({"name": "сайт: «Спільне» плитками — голос, «Качати», ⋯ з клавіатури, прибрати", "problems": check_wish_web(R), "stats": {}})
             except Exception:  # noqa: BLE001
                 results.append({"name": "сайт: «Спільне» плитками", "problems": ["тест впав:\n" + traceback.format_exc()[-600:]], "stats": {}})
+        if args.only in "сайт пошук find xss":
+            try:
+                results.append({"name": "ТВ-пошук: історія з розміткою не виконується (XSS)", "problems": check_popup_xss(R), "stats": {}})
+            except Exception:  # noqa: BLE001
+                results.append({"name": "ТВ-пошук XSS", "problems": ["тест впав:\n" + traceback.format_exc()[-800:]], "stats": {}})
+        if args.only in "сайт пошук find":
+            try:
+                results.append({"name": "сайт: «Пошук» — живі підказки, історія, посилання", "problems": check_find_live(R, args.shots), "stats": {}})
+            except Exception:  # noqa: BLE001
+                results.append({"name": "сайт: «Пошук» наживо", "problems": ["тест впав:\n" + traceback.format_exc()[-800:]], "stats": {}})
     except Exception:  # noqa: BLE001
         fails.append("падіння прогону:\n" + traceback.format_exc())
     finally:

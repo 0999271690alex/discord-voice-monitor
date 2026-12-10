@@ -20,7 +20,8 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     en: ['abcdefghi', 'jklmnopqr', "stuvwxyz'", "-._@/:,!?"],
     num: ['123456789', "0.-_@'/:+&", '!?,;()=%#']
   };
-  function ea(ch) { return ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : ch === '<' ? '&lt;' : ch; }
+  // екранування для вставки в innerHTML/атрибути: значення з localStorage і запит недовірені (одна функція на весь файл)
+  function ea(s) { return String(s).replace(/[&<>"']/g, function (ch) { return ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'; }); }
   function build(l) {
     lang = l;
     kb.setAttribute('data-lang', l);
@@ -39,28 +40,35 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
       '<button type="button" class="kn-key kn-w4" data-k="space">пробіл</button>' +
       '<button type="button" class="kn-key kn-w2" data-k="del">⌫ стерти</button>' +
       '<button type="button" class="kn-key" data-k="lang:' + o[2] + '">' + o[3] + '</button></div>';
-    if (mode === 'submit' || mode === 'post') h += '<div class="kn-kr kn-ksubr"><button type="button" class="kn-btn kn-pri kn-ksub" data-k="go">' + subLabel + '</button></div>';
+    if (mode === 'submit' || mode === 'post') h += '<div class="kn-kr kn-ksubr"><button type="button" class="kn-btn kn-pri kn-ksub" data-k="go">' + ea(subLabel) + '</button></div>';
     kb.innerHTML = h;
   }
   function keyEl(k) { return kb.querySelector('[data-k="' + k + '"]'); }
-  function recent() { try { return JSON.parse(localStorage.getItem('knrecent') || '[]'); } catch (x) { return []; } }
+  function recent() {
+    try {
+      var l = JSON.parse(localStorage.getItem('knrecent') || '[]');
+      return Array.isArray(l) ? l.filter(function (x) { return typeof x === 'string' && x; }) : [];
+    } catch (x) { return []; }
+  }
   function remember(v) {
     v = (v || '').trim();
     if (v.length < 2) return;
+    if (!kb && /magnet:|toloka\.to|\.torrent\b|^https?:\/\//i.test(v)) return;   // сайт: посилання — не назва, в історію не йде
     try {
-      var l = recent().filter(function (x) { return x !== v; });
+      var lv = v.toLowerCase();
+      var l = recent().filter(function (x) { return kb ? x !== v : String(x).toLowerCase() !== lv; });
       l.unshift(v);
-      localStorage.setItem('knrecent', JSON.stringify(l.slice(0, 4)));
+      localStorage.setItem('knrecent', JSON.stringify(l.slice(0, kb ? 4 : 8)));
     } catch (x) { /* без сховища */ }
   }
   function hintHtml() {
-    if (mode === 'post') return '<p class="kn-hint">Набери свій нік у Discord і натисни «' + subLabel + '». Регістр не важливий.</p>';
-    if (mode === 'submit') return '<p class="kn-hint">Набери назву й натисни «' + subLabel + '».</p>';
+    if (mode === 'post') return '<p class="kn-hint">Набери свій нік у Discord і натисни «' + ea(subLabel) + '». Регістр не важливий.</p>';
+    if (mode === 'submit') return '<p class="kn-hint">Набери назву й натисни «' + ea(subLabel) + '».</p>';
     var r = recent(), h = '<p class="kn-hint">Почни вводити назву — покажу, що є в нас і на TMDB.</p>';
     if (!r.length) return h;
-    h = '<h3 class="kn-slbl">Нещодавно шукали</h3>';
+    h = '<h3 class="kn-slbl">Нещодавні пошуки</h3>';
     for (var i = 0; i < r.length; i++) {
-      h += '<a class="kn-r kn-rec" href="#" data-q="' + ea(r[i]) + '"><span class="kn-rt"><b>' + ea(r[i]) + '</b></span><span class="kn-go">↵</span></a>';
+      h += '<a class="kn-r kn-rec" href="#" data-q="' + ea(r[i]) + '"><span class="kn-rt"><b>' + ea(r[i]) + '</b></span><span class="kn-go" aria-hidden="true">↵</span></a>';
     }
     return h;
   }
@@ -142,7 +150,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
       });
       res.addEventListener('click', function (e) {
         var r = e.target.closest ? e.target.closest('.kn-rec') : null;
-        if (r) {                                              // «Нещодавно шукали»: підставити
+        if (r) {                                              // «Нещодавні пошуки»: підставити
           e.preventDefault();
           q.value = r.getAttribute('data-q');
           try { sessionStorage.setItem('knsq', q.value); } catch (x) { /* без сховища */ }
@@ -153,10 +161,12 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
       });
     } else {
       q.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(run, 280); });
+      res.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('a.kn-r')) remember(q.value); });   // сайт: та сама історія, що й на «Пошуку»
     }
     sov.addEventListener('click', function (e) { if (e.target.closest('[data-close]')) closeSearch(); });
     sov.querySelector('form').addEventListener('submit', function (e) {
       var first = res.querySelector('a.kn-r:not(.kn-rec)');
+      if (!kb) remember(q.value);
       e.preventDefault();
       if (first && !kb) location.href = first.href;
     });
@@ -220,6 +230,223 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
       .then(function (j) { rels.innerHTML = j.html || ''; })
       .catch(function () { rels.innerHTML = '<p class="kn-hint">Толока не відповідає — спробуй оновити сторінку.</p>'; });
   }
+})();
+
+/* «Пошук» (лише сайт, не ТВ): підказки під час набору, історія запитів (localStorage 'knrecent' — та сама, що в спливаючому пошуку),
+   вставлене посилання на роздачу одразу дає рядок «Качати». Повна сторінка результатів (Enter / «Шукати») працює як і раніше. */
+(function () {
+  'use strict';
+  var root = document.getElementById('knfind');
+  if (!root) return;                                      // розмітка є лише в сайті; ТВ її не отримує
+  var inp = root.querySelector('input[name=q]'), form = inp && inp.form;
+  var wrap = document.getElementById('knsgw'), sg = document.getElementById('knsg'), ext = document.getElementById('knsgx');
+  var live = document.getElementById('knfl'), pg = document.getElementById('knpg'), st = document.getElementById('knst');
+  var hist = document.getElementById('knhist');
+  if (!inp || !form || !wrap || !sg || !ext || !live || !pg) return;
+  var KEY = 'knrecent', MAX = 8, onResults = root.getAttribute('data-empty') !== '1';
+  var BAD = root.getAttribute('data-bad') || '';           // текст повідомлення — з сервера, в одному місці
+  var timer = 0, seq = 0, ctl = null, idx = -1;
+  var RX_LINKISH = /magnet:|toloka\.to|\.torrent\b|^https?:\/\//i;
+  var RX_LINKS = [/magnet:\?[^\s<>"'`]+/i, /https?:\/\/(?:www\.)?toloka\.to\/(?:t\d+|viewtopic\.php\?(?:\S*?&)?t=\d+)/i,
+    /https?:\/\/[^\s<>"'`]+\.torrent(?:\?[^\s<>"'`]*)?/i];
+
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+  function norm(v) { v = v.trim(); return /^(?:www\.)?toloka\.to\//i.test(v) ? 'https://' + v : v; }
+  function linkOf(v) { for (var i = 0; i < RX_LINKS.length; i++) { var m = RX_LINKS[i].exec(v); if (m) return m[0]; } return ''; }
+  function isLinkish(v) { return RX_LINKISH.test(v); }
+  function url(v) { return '/kino/find?q=' + encodeURIComponent(v); }
+  function say(t) { if (st) st.textContent = t; }          // прихований статус для скрінрідера
+
+  // ── історія ──
+  function load() {
+    try { var l = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(l) ? l.filter(function (x) { return typeof x === 'string' && x; }) : []; }
+    catch (x) { return []; }
+  }
+  function save(l) { try { localStorage.setItem(KEY, JSON.stringify(l.slice(0, MAX))); } catch (x) { /* без сховища — працюємо без історії */ } }
+  function remember(v) {
+    v = (v || '').trim();
+    if (v.length < 2 || isLinkish(v)) return;
+    var lv = v.toLowerCase();
+    var l = load().filter(function (x) { return x.toLowerCase() !== lv; });
+    l.unshift(v);
+    save(l);
+  }
+  function forget(v) { save(load().filter(function (x) { return x !== v; })); }
+
+  function opts() { return [].slice.call(sg.querySelectorAll('a.kn-r')); }
+  function closeSg() {
+    wrap.hidden = true; sg.textContent = ''; ext.textContent = ''; idx = -1;
+    inp.setAttribute('aria-expanded', 'false'); inp.removeAttribute('aria-activedescendant');
+  }
+  function openSg() { wrap.hidden = false; inp.setAttribute('aria-expanded', 'true'); }
+  function decorate() {                                   // ролі для скрінрідера; індекс підсвіченого скидаємо
+    var o = opts();
+    for (var i = 0; i < o.length; i++) { o[i].id = 'knsg-o' + i; o[i].setAttribute('role', 'option'); o[i].tabIndex = -1; o[i].setAttribute('aria-selected', 'false'); }
+    [].forEach.call(sg.querySelectorAll('.kn-rg'), function (g) {
+      var h = g.querySelector('h3'); g.setAttribute('role', 'group');
+      if (h) { g.setAttribute('aria-label', h.textContent); h.setAttribute('aria-hidden', 'true'); }
+    });
+    idx = -1; inp.removeAttribute('aria-activedescendant');
+  }
+  function pick(i) {
+    var o = opts();
+    if (!o.length) return;
+    if (idx >= 0 && o[idx]) { o[idx].classList.remove('sel'); o[idx].setAttribute('aria-selected', 'false'); }
+    idx = i < 0 ? o.length - 1 : i >= o.length ? 0 : i;
+    o[idx].classList.add('sel'); o[idx].setAttribute('aria-selected', 'true');
+    inp.setAttribute('aria-activedescendant', o[idx].id);
+    if (o[idx].scrollIntoView) o[idx].scrollIntoView({ block: 'nearest' });
+  }
+
+  function clearBtn() {
+    var b = el('button', 'kn-fclr', 'Очистити історію');
+    b.type = 'button'; b.setAttribute('aria-label', 'Очистити історію пошуку');
+    b.addEventListener('click', function (e) { e.preventDefault(); save([]); renderHist(); inp.focus(); });
+    return b;
+  }
+  function chipRow(v) {                                    // порожній стан: чіп + окрема кнопка ✕ (поза listbox)
+    var li = el('div', 'kn-fhr'), a = el('a', 'kn-chip', v), x = el('button', 'kn-chx', '✕');
+    a.href = url(v);
+    x.type = 'button'; x.title = 'Прибрати з історії'; x.setAttribute('aria-label', 'Прибрати «' + v + '» з історії');
+    x.addEventListener('click', function (e) { e.preventDefault(); forget(v); renderInline(); inp.focus(); });
+    li.appendChild(a); li.appendChild(x);
+    return li;
+  }
+  function renderInline() {
+    var l = load();
+    hist.textContent = ''; hist.hidden = true;
+    if (!l.length) return;
+    var head = el('div', 'kn-fhh'); head.appendChild(el('h3', '', 'Нещодавні пошуки')); head.appendChild(clearBtn());
+    var ul = el('div', 'kn-fhl'); l.forEach(function (v) { ul.appendChild(chipRow(v)); });
+    hist.appendChild(head); hist.appendChild(ul); hist.hidden = false;
+  }
+  function renderDrop() {                                  // не залежить від activeElement: його викликає і ✕
+    var l = load();
+    sg.textContent = ''; ext.textContent = '';
+    if (!l.length) { closeSg(); return; }
+    var g = el('div', 'kn-rg');
+    g.appendChild(el('h3', '', 'Нещодавні пошуки'));
+    l.forEach(function (v) {
+      var a = el('a', 'kn-r kn-rec'), t = el('span', 'kn-rt'), x = el('span', 'kn-chx', '✕');
+      a.href = url(v); a.setAttribute('data-q', v);
+      t.appendChild(el('b', '', v)); a.appendChild(t);
+      x.title = 'Прибрати з історії'; x.setAttribute('aria-hidden', 'true'); x.setAttribute('data-x', v);
+      a.appendChild(x);
+      g.appendChild(a);
+    });
+    sg.appendChild(g); ext.appendChild(clearBtn());
+    decorate(); openSg();
+    say('Нещодавні пошуки: ' + l.length + '. Delete прибирає підсвічений запис.');
+  }
+  function renderHist() {
+    if (!onResults) renderInline();                        // порожній стан: чіпи під полем
+    else if (!inp.value.trim() && document.activeElement === inp) renderDrop();   // сторінка з результатами: список при фокусі на порожньому полі
+  }
+
+  // ── підказки ──
+  function showLive(node) { live.textContent = ''; live.appendChild(node); pg.hidden = true; }
+  function hideLive() { live.textContent = ''; pg.hidden = false; }   // aria-live-регіон лишається в дереві, міняється лише вміст
+  function suggest(v) {
+    var my = ++seq;
+    if (ctl) { try { ctl.abort(); } catch (x) { /* ok */ } }
+    ctl = window.AbortController ? new AbortController() : null;
+    var o = { credentials: 'same-origin' };
+    if (ctl) o.signal = ctl.signal;
+    fetch('/kino/api/find?q=' + encodeURIComponent(v), o)
+      .then(function (r) { if (!r.ok) throw new Error('http'); return r.json(); })
+      .then(function (j) {
+        if (my !== seq || inp.value.trim() !== v) return;
+        sg.textContent = ''; ext.textContent = '';
+        var box = el('div'); box.innerHTML = j.html || '';   // розмітку екранує сервер (esc); запит сюди не підставляється
+        while (box.firstChild) sg.appendChild(box.firstChild);
+        var n = sg.querySelectorAll('a.kn-r').length;
+        var all = el('a', 'kn-r kn-rall'), t = el('span', 'kn-rt'), go = el('span', 'kn-go', '↵');
+        all.href = url(v); t.appendChild(el('b', '', 'Усі результати для «' + v + '»')); t.appendChild(el('small', '', 'разом із роздачами на Толоці'));
+        go.setAttribute('aria-hidden', 'true');
+        all.appendChild(t); all.appendChild(go);
+        sg.appendChild(all);
+        decorate(); openSg();
+        say(n ? 'Знайдено підказок: ' + n : 'Підказок немає');
+      })
+      .catch(function () { if (my === seq) closeSg(); });   // мережа/сервер — тихо ховаємо
+  }
+  function trels(v, link) {
+    var my = ++seq;
+    if (ctl) { try { ctl.abort(); } catch (x) { /* ok */ } }
+    ctl = window.AbortController ? new AbortController() : null;
+    var o = { credentials: 'same-origin' };
+    if (ctl) o.signal = ctl.signal;
+    var g = el('div', 'kn-rg kn-tol'), box = el('div', 'kn-rels');
+    g.appendChild(el('h3', '', 'Роздачі на Толоці'));
+    box.appendChild(el('p', 'kn-hint', 'Перевіряю посилання…'));
+    g.appendChild(box); showLive(g);
+    fetch('/kino/api/trels?q=' + encodeURIComponent(link), o)
+      .then(function (r) { if (!r.ok) throw new Error('http'); return r.json(); })
+      .then(function (j) { if (my === seq) box.innerHTML = j.html || ''; })
+      .catch(function () { if (my === seq) { box.textContent = ''; box.appendChild(el('p', 'kn-hint', 'Не вдалося перевірити посилання. Спробуй ще раз за хвилину.')); } });
+  }
+  function onInput() {
+    clearTimeout(timer);
+    var v = norm(inp.value);
+    if (!v) { seq++; closeSg(); hideLive(); renderHist(); return; }
+    if (isLinkish(v)) {
+      closeSg();
+      timer = setTimeout(function () {
+        var l = linkOf(v);
+        if (!l) { seq++; showLive(el('p', 'kn-hint', BAD)); return; }
+        trels(v, l);
+      }, 250);
+      return;
+    }
+    if (live.firstChild) hideLive();
+    if (v.length < 2) { seq++; closeSg(); return; }
+    timer = setTimeout(function () { suggest(v); }, 250);
+  }
+
+  inp.addEventListener('input', onInput);
+  inp.addEventListener('focus', function () {
+    var v = inp.value.trim();
+    if (!v) renderHist();
+    else if (!isLinkish(v) && v.length >= 2 && wrap.hidden && sg.firstChild) openSg();
+  });
+  inp.addEventListener('keydown', function (e) {
+    var k = e.key, o = opts();
+    if (k === 'ArrowDown' || k === 'ArrowUp') {
+      if (wrap.hidden) { if (!inp.value.trim()) renderHist(); if (wrap.hidden) return; }
+      e.preventDefault(); pick(k === 'ArrowDown' ? idx + 1 : idx - 1);
+    } else if (k === 'Enter') {
+      if (!wrap.hidden && idx >= 0 && o[idx]) {
+        e.preventDefault();
+        var a = o[idx];
+        remember(a.classList.contains('kn-rec') ? a.getAttribute('data-q') : inp.value);
+        location.href = a.getAttribute('href');
+      }
+    } else if (k === 'Delete' && !wrap.hidden && idx >= 0 && o[idx] && o[idx].classList.contains('kn-rec')) {
+      e.preventDefault();
+      forget(o[idx].getAttribute('data-q')); renderDrop();
+    } else if ((k === 'Escape' || k === 'Esc') && !wrap.hidden) {
+      e.preventDefault(); closeSg();
+    }
+  });
+  form.addEventListener('submit', function () { remember(inp.value); });
+  sg.addEventListener('click', function (e) {
+    var a = e.target.closest ? e.target.closest('a.kn-r') : null;
+    if (!a) return;
+    if (a.classList.contains('kn-rec')) {
+      if (e.target.closest('.kn-chx')) { e.preventDefault(); e.stopPropagation(); forget(a.getAttribute('data-q')); renderDrop(); inp.focus(); return; }   // ✕ в списку: прибрати й перемалювати
+      remember(a.getAttribute('data-q'));
+    } else remember(inp.value);
+  });
+  pg.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('a.kn-r')) remember(inp.value); });
+  document.addEventListener('click', function (e) { if (!wrap.hidden && !root.querySelector('.kn-fw').contains(e.target)) closeSg(); });
+  live.addEventListener('submit', function (e) {          // не двічі «Качати»
+    var f = e.target;
+    setTimeout(function () { [].forEach.call(f.querySelectorAll('button'), function (b) { b.disabled = true; }); }, 0);
+  });
+  window.addEventListener('pageshow', function (e) {      // Назад із bfcache: кнопки «Качати» знову активні
+    if (e.persisted) [].forEach.call(root.querySelectorAll('form button:disabled'), function (b) { b.disabled = false; });
+  });
+  if (!onResults) renderInline();
 })();
 
 /* Сторінка фільму: ▶ відкриває плеєр на місці банера; вкладки; меню «⋯». */

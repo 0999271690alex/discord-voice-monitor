@@ -1181,12 +1181,35 @@ async def find_html(q: str, uid: int, page: bool = False) -> str:
     return "".join(out)
 
 
+_FIND_CACHE: dict = {}            # (ТВ?, запит) → (до якого часу, html): підказки під час набору не б'ють TMDB на кожну літеру
+_FIND_TTL, _FIND_MAX = 5.0, 200
+
+
 @app.get("/kino/api/find")
 async def kino_api_find(request: Request, q: str = ""):
     user, deny = await K.kgate(request)
     if deny:
         return JSONResponse({"html": ""}, status_code=403)
-    return JSONResponse({"html": await find_html(q, user["id"])}, headers={"Cache-Control": "no-store"})
+    key = (on_tv(), q.strip()[:100])
+    now = time.monotonic()
+    hit = _FIND_CACHE.get(key)
+    if hit and hit[0] > now:
+        html_ = hit[1]
+    else:
+        html_ = await find_html(q, user["id"])
+        if len(_FIND_CACHE) >= _FIND_MAX:
+            for k_ in [k_ for k_, v_ in _FIND_CACHE.items() if v_[0] <= now]:
+                _FIND_CACHE.pop(k_, None)
+            while len(_FIND_CACHE) >= _FIND_MAX:
+                _FIND_CACHE.pop(next(iter(_FIND_CACHE)))
+        _FIND_CACHE[key] = (now + _FIND_TTL, html_)
+    return JSONResponse({"html": html_}, headers={"Cache-Control": "no-store"})
+
+
+_RE_BARE_TOLOKA = re.compile(r"(?:www\.)?toloka\.to/", re.I)
+_RE_LINKISH = re.compile(r"magnet:|toloka\.to|\.torrent\b|^https?://", re.I)
+BAD_LINK = ("Це не схоже на посилання на роздачу. Встав адресу сторінки роздачі на Толоці (toloka.to/t123456), "
+            "magnet-посилання або адресу .torrent-файлу.")
 
 
 @app.get("/kino/find", response_class=HTMLResponse)
@@ -1202,25 +1225,46 @@ async def kino_find(request: Request, q: str = ""):
         return K.kpage("Пошук", _head("Пошук") + fld + f'<div class="kn-res kn-resp">{res}</div>', user)
     # сайт: «Пошук» і шукає, і додає — у нас, на TMDB і (окремим запитом після основного) на Толоці; поле приймає й посилання на роздачу
     raw = (request.query_params.get("q") or "").strip()[:500]
+    if _RE_BARE_TOLOKA.match(raw):                     # «toloka.to/t123456» без https:// — теж посилання
+        raw = "https://" + raw
     link = kino_engine.find_link(raw) if raw else None
-    box = ('<form class="kn-sin kn-sinp" method="get" action="/kino/find" role="search">' + ico(I["search"]) +
-           f'<input name="q" value="{esc(raw if link else q)}" placeholder="Назва або посилання на роздачу" '
-           'aria-label="Що шукаємо: назва або посилання на роздачу" autofocus>'
-           '<button type="submit" class="kn-btn kn-pri">Шукати</button></form>')
+    bad_link = bool(raw) and not link and bool(_RE_LINKISH.search(raw))     # схоже на посилання, але не наше
+    box = ('<div class="kn-fw"><form class="kn-sin kn-sinp kn-sinf" method="get" action="/kino/find" role="search">' + ico(I["search"]) +
+           f'<input name="q" value="{esc(raw if (link or bad_link) else q)}" placeholder="Назва або посилання" '
+           'aria-label="Що шукаємо: назва або посилання на роздачу" autofocus autocomplete="off" maxlength="500" enterkeyhint="search" '
+           'role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="knsg">'
+           '<button type="submit" class="kn-btn kn-pri">Шукати</button></form>'
+           '<div id="knsgw" class="kn-sg" hidden><div id="knsg" class="kn-sgl" role="listbox" aria-label="Підказки пошуку"></div>'
+           '<div id="knsgx" class="kn-sgx"></div></div></div>'
+           '<div id="knst" class="kn-sr" role="status" aria-live="polite"></div>'
+           '<div id="knfl" class="kn-res kn-resp" aria-live="polite"></div>')
+    empty = not (link or bad_link or q)
     if link:                                           # посилання замість назви: лише рядок «Качати»
         res = ""
+    elif bad_link:
+        res = f'<p class="kn-hint">{esc(BAD_LINK)}</p>'
     elif q:
         res = await find_html(q, user["id"], page=True)
     else:
-        res = ('<p class="kn-hint">Шукай за назвою — покажу, що вже є в кінозалі, а нижче — роздачі з Толоки. '
-               'Можна вставити посилання на роздачу (<code>toloka.to/t123456</code>, <code>magnet:…</code> чи <code>.torrent</code>).</p>')
+        new = _ready_groups(W.guild_id())[:12]
+        strip = ""
+        if new:
+            strip = ('<section class="kn-sec kn-fnew"><h2>Нове в кінозалі</h2><div class="kn-row kn-frow">'
+                     + "".join(card(f"/kino/{it['id']}", it, "", " · ".join(b for b in (str(it["year"] or ""),
+                                                                                       "серіал" if it["kind"] == "series" else "") if b))
+                               for it, _grp in new) + '</div></section>')
+        res = ('<div id="knhist" class="kn-fh" hidden></div>'
+               '<p class="kn-hint kn-fhint">Пиши назву — покажу, що вже є в кінозалі, а нижче знайду роздачі на Толоці. '
+               'Або встав посилання на роздачу: <code>toloka.to/…</code>, <code>magnet</code> чи <code>.torrent</code>.</p>' + strip)
     tol = ""
-    if link or len(q) >= 2:
-        tol = ('<div class="kn-rg kn-tol"><h3>Одразу з Толоки</h3>'
+    if link or (not bad_link and len(q) >= 2):
+        tol = ('<div class="kn-rg kn-tol"><h3>Роздачі на Толоці</h3>'
                + ("" if link else '<p class="kn-hint">Знаєш, яку роздачу хочеш? Обирай — і ми скачаємо. Фільм ставимо на скачку одразу, '
                                   'для серіалу спершу обереш серії. 4K і 3D не качаємо.</p>') +
                f'<div id="knrels" class="kn-rels" data-q="{esc(link or q)}"><p class="kn-hint">Шукаю на Толоці…</p></div></div>')
-    return K.kpage("Пошук", K.take_flash(request) + _head("Пошук", "знайти й додати") + box + f'<div class="kn-res kn-resp">{res}{tol}</div>', user)
+    return K.kpage("Пошук", K.take_flash(request) + _head("Пошук", "знайти й додати")
+                   + f'<div id="knfind" class="kn-fd" data-empty="{1 if empty else 0}" data-bad="{esc(BAD_LINK)}">{box}'
+                   f'<div id="knpg" class="kn-res kn-resp">{res}{tol}</div></div>', user)
 
 
 # ─── Додати фільм (ТВ) ──────────────────────────────────────────────────────
