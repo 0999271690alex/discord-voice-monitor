@@ -646,14 +646,25 @@
     v.play();
   });
 
-  v.addEventListener('play', function () { if (room && st && !st.playing) local('play'); over.hidden = true; blocked = false; });
+  // Це перемотка людини, а не відставання (буфер, плавне доганяння до 4 с, медіа-клавіша): перемотка завжди дає
+  // подію seeking, і вона саме зараз або щойно була. Відставання seek слати не повинно — його сервер приймає завжди
+  // і відкотив би всю кімнату.
+  var seekingAt = -1e9;
+  v.addEventListener('seeking', function () { seekingAt = performance.now(); });
+  function movedByUser() {
+    return !jumping && (v.seeking || performance.now() - seekingAt < 800) && Math.abs(v.currentTime - expected()) > 1.5;
+  }
+  v.addEventListener('play', function () {
+    if (room && st && !st.playing) { if (movedByUser()) local('seek'); local('play'); }
+    over.hidden = true; blocked = false;
+  });
   v.addEventListener('pause', function () {
     save(true);
     if (room && st && st.playing && !v.ended) {
       // Смуга Chrome ставить паузу й перемотує майже разом: подія pause приходить, коли currentTime вже НОВИЙ. Без цього
       // кімната отримувала «пауза на новому місці» без перемотки, сервер вважав її застарілою (розбіжність >2 с, коли в кімнаті
       // є ще хтось) і лишав старе місце — перемотка на ПК «не бралась» або йшла лише в себе.
-      if (!jumping && Math.abs(v.currentTime - expected()) > 1.5) local('seek');
+      if (movedByUser()) local('seek');
       local('pause');
     }
   });

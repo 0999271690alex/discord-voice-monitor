@@ -33,6 +33,9 @@ HOOK = r"""
 (function () {
   var v = document.querySelector('#kp video'); window.__v = v; window.__ev = [];
   var t0 = performance.now();
+  window.__out = [];                                   // що плеєр шле в кімнату
+  var _send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (d) { try { window.__out.push(JSON.parse(d).t); } catch (e) {} return _send.call(this, d); };
   ['seeking', 'seeked', 'play', 'pause', 'waiting', 'playing'].forEach(function (e) {
     v.addEventListener(e, function () { window.__ev.push([Math.round(performance.now() - t0), e, +v.currentTime.toFixed(1)]); });
   });
@@ -170,6 +173,22 @@ def main() -> int:
                 time.sleep(0.6)
             for label, delta in moves:
                 before = ev("__v.currentTime")
+                if isinstance(delta, dict) and delta.get("slow"):   # плеєр відстає 2–4 с (не перемотка), людина тисне паузу
+                    p0 = ev("__v.currentTime")
+                    ev("(function(){Object.defineProperty(__v,'playbackRate',{configurable:true,get:function(){return 0.5;},set:function(){}});"
+                       "var d=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'playbackRate');d.set.call(__v,0.5);})()")
+                    time.sleep(5.5)
+                    lagv = tv.room_pos() is not None and ev("__v.currentTime") < p0 + 4.5
+                    ev("__out.length = 0; __v.pause()")
+                    time.sleep(1.5)
+                    sent = ev("JSON.stringify(__out)")
+                    rp = tv.room_pos()
+                    ok = '"seek"' not in sent and rp is not None and rp >= p0 + 4.5
+                    print(("OK  " if ok else "✗   ") + f"{name}: {label}: надіслано {sent}, кімната {rp} (була {p0:.1f})")
+                    if not ok:
+                        F.append(f"{name}: {label}")
+                    ev("__ev.length = 0")
+                    break
                 if isinstance(delta, dict):                   # ПК крутить смугу, а ТВ того ж акаунта в цей час шле пауза/плей
                     target = max(1.0, min(DUR - 20, before + delta["d"]))
                     gap = delta.get("tv_ms", 0)               # на скільки мс ТВ раніше (−) чи пізніше (+) за ПК
@@ -244,6 +263,8 @@ def main() -> int:
             import web as _W
             _W.dirs.role_names[776] = _W.KINOLOH_ROLE
             _W.dirs.members[D.OLYA]["roles"] = [776]
+            mv0 = [("пауза при відставанні плеєра (не перемотка)", {"slow": True})]
+            scenario("Два акаунти, ПК відстає й тисне паузу", False, True, mv0, 0, twin=D.OLYA)
             mv = [(f"ПК смуга {d:+d}, порядок {o}", {"d": d, "tv": None, "order": o}) for o in ("pause→seek", "same") for d in (-100, 70)]
             for lag in (0, 400):
                 for playing in (True, False):
