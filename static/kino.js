@@ -647,7 +647,16 @@
   });
 
   v.addEventListener('play', function () { if (room && st && !st.playing) local('play'); over.hidden = true; blocked = false; });
-  v.addEventListener('pause', function () { save(true); if (room && st && st.playing && !v.ended) local('pause'); });
+  v.addEventListener('pause', function () {
+    save(true);
+    if (room && st && st.playing && !v.ended) {
+      // Смуга Chrome ставить паузу й перемотує майже разом: подія pause приходить, коли currentTime вже НОВИЙ. Без цього
+      // кімната отримувала «пауза на новому місці» без перемотки, сервер вважав її застарілою (розбіжність >2 с, коли в кімнаті
+      // є ще хтось) і лишав старе місце — перемотка на ПК «не бралась» або йшла лише в себе.
+      if (!jumping && Math.abs(v.currentTime - expected()) > 1.5) local('seek');
+      local('pause');
+    }
+  });
   v.addEventListener('seeked', function () {
     if (jumping) {                                      // це плеєр сам наздоганяв — не людина; але лише якщо місце збігається
       jumping = false;                                  // й стрибок свіжий: інакше це справжня перемотка людини

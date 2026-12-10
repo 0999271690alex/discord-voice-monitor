@@ -135,7 +135,7 @@ def main() -> int:
 
         R.c.call("Page.addScriptToEvaluateOnNewDocument", source=LAG)
 
-        def scenario(name: str, solo: bool, playing: bool, moves: list, lag: int = 0, twin: bool = False) -> None:
+        def scenario(name: str, solo: bool, playing: bool, moves: list, lag: int = 0, twin=False) -> None:
             print("→", name, flush=True)
             R.c.call("Page.navigate", url=base + "/kino")
             time.sleep(0.5)
@@ -164,7 +164,7 @@ def main() -> int:
                 F.append(name + ": не завантажилось")
                 return
             time.sleep(1.2)
-            tv = Twin(base, iid, D.COOKIE(D.OWNER)) if twin else None
+            tv = Twin(base, iid, D.COOKIE(twin if isinstance(twin, int) and twin is not True else D.OWNER)) if twin else None
             if tv:
                 tv.say(t="hello", pos=ev("__v.currentTime"), playing=playing)
                 time.sleep(0.6)
@@ -179,7 +179,12 @@ def main() -> int:
                     js = (f"(function(){{var p=!__v.paused; if(p) __v.pause(); "
                           f"setTimeout(function(){{ __v.currentTime={target}; }}, 150);"
                           f"setTimeout(function(){{ if(p) __v.play().catch(function(){{}}); }}, 300);}})()")
-                    if gap < 0:
+                    if delta.get("order") == "same":         # пауза й перемотка в одному тіку (pause-подія вже бачить НОВУ позицію)
+                        js = (f"(function(){{var p=!__v.paused; if(p) __v.pause(); __v.currentTime={target}; "
+                              f"setTimeout(function(){{ if(p) __v.play().catch(function(){{}}); }}, 300);}})()")
+                    if delta["tv"] is None:                  # глядач з іншого акаунта просто сидить у кімнаті
+                        ev(js)
+                    elif gap < 0:
                         tv.say(t=delta["tv"], pos=tv_pos); time.sleep(-gap / 1000); ev(js)
                     else:
                         ev(js); time.sleep(gap / 1000); tv.say(t=delta["tv"], pos=tv_pos)
@@ -188,8 +193,8 @@ def main() -> int:
                     rp = tv.room_pos()
                     # відскок: плеєр сам (kino.js) на мить кидався на ЧУЖУ застарілу позицію ТВ — навіть якщо потім виправився
                     bounced = ev(f"__ev.some(function(e){{return e[1]==='SET' && /kino\\.js/.test(e[3]||'') && Math.abs(e[2]-{tv_pos})<4;}})")
-                    ok = abs(after - target) < (9 if playing else 2) and not bounced
-                    if bounced:
+                    ok = abs(after - target) < (9 if playing else 2) and not (bounced and delta["tv"] is not None)   # без «ТВ» позиція ПК-а до перемотки — не чужа
+                    if bounced and delta["tv"] is not None:
                         label += " [ВІДСКОК на позицію ТВ]"
                     if tv_play_in_paused:
                         ok = abs(after - target) < 9 and not bounced
@@ -232,6 +237,19 @@ def main() -> int:
             if tv:
                 tv.s.close()
 
+        if "--peer" in sys.argv:
+            # Другий ГЛЯДАЧ З ІНШОГО АКАУНТА (телефон) сидить у кімнаті; ПК перемотує смугою. Раніше «Разом» тестувалось наодинці
+            # (peers==1), а сервер гасить play/pause з розбіжною позицією лише коли в кімнаті є інші.
+            import kinoweb as _K
+            import web as _W
+            _W.dirs.role_names[776] = _W.KINOLOH_ROLE
+            _W.dirs.members[D.OLYA]["roles"] = [776]
+            mv = [(f"ПК смуга {d:+d}, порядок {o}", {"d": d, "tv": None, "order": o}) for o in ("pause→seek", "same") for d in (-100, 70)]
+            for lag in (0, 400):
+                for playing in (True, False):
+                    scenario(f"Два акаунти, ПК+телефон(глядач), канал +{lag} мс, " + ("грає" if playing else "пауза"), False, playing, mv, lag, twin=D.OLYA)
+            print("\n" + ("✓ усе гаразд" if not F else f"✗ помилок: {len(F)}"))
+            return 1 if F else 0
         if "--twin" in sys.argv:
             twin_moves = [(f"ТВ того ж акаунта шле {k} за {g:+d} мс від смуги ПК {'+100' if i % 2 == 0 else '−60'}",
                            {"d": 100 if i % 2 == 0 else -60, "tv": k, "tv_ms": g})
