@@ -5045,7 +5045,7 @@ async def free_poll():
     if fresh:
         for guild in bot.guilds:
             s = db.settings(guild.id)
-            channel = bot.get_channel((s["summary_channel"] or s["log_channel"] or 0) if s else 0)
+            channel = bot.get_channel((s["free_channel"] or s["summary_channel"] or s["log_channel"] or 0) if s else 0)
             if not channel:
                 continue
             try:
@@ -5482,7 +5482,7 @@ CREATE TABLE IF NOT EXISTS kino_watch(
     PRIMARY KEY(uid, item_id, n));
 """
 db.c.executescript(KINO_SCHEMA)
-for _col in ("kino_channel INTEGER", "kino_role INTEGER"):
+for _col in ("kino_channel INTEGER", "kino_role INTEGER", "free_channel INTEGER"):
     try:
         db.c.execute(f"ALTER TABLE settings ADD COLUMN {_col}")
     except sqlite3.OperationalError:
@@ -6093,6 +6093,38 @@ async def setup_kino(inter: discord.Interaction, channel: discord.TextChannel | 
     await inter.followup.send(
         f"✅ Кінозал: {channel.mention}, доступ — {role.mention}.\n"
         f"Видай роль тим, хто дивитиметься. Додавати: `/кіно знайти назва`.", ephemeral=True)
+
+
+FREE_CHANNEL_NAME = "🎁безкоштовні-ігри"
+
+
+@setup_group.command(name="free-games", description="Канал безкоштовних ігор: створю #🎁безкоштовні-ігри, де пише лише бот")
+@app_commands.describe(channel="Готовий канал (інакше створю #🎁безкоштовні-ігри)")
+@app_commands.check(_need_manage)
+async def setup_free_games(inter: discord.Interaction, channel: discord.TextChannel | None = None):
+    g = inter.guild
+    await inter.response.defer(ephemeral=True)
+    try:
+        if channel is None:
+            s = db.settings(g.id)
+            channel = bot.get_channel(s["free_channel"]) if s and s["free_channel"] else None
+        if channel is None:
+            channel = await g.create_text_channel(
+                FREE_CHANNEL_NAME,
+                topic="Безкоштовні ігри з Epic Games і Steam. Пише лише бот; питання й обговорення — в інших каналах",
+                reason=f"/setup free-games від {inter.user}")
+        # читати можуть усі, писати — лише бот (і ті, кому адмін сам дасть право)
+        await channel.set_permissions(g.default_role, send_messages=False, send_messages_in_threads=False,
+                                      create_public_threads=False, create_private_threads=False,
+                                      reason=f"/setup free-games від {inter.user}")
+        await channel.set_permissions(g.me, view_channel=True, send_messages=True, embed_links=True,
+                                      reason=f"/setup free-games від {inter.user}")
+    except discord.HTTPException as e:
+        return await inter.followup.send(f"❌ Не вийшло: {getattr(e, 'text', '') or e}. "
+                                         "Мені потрібні права «Керувати каналами» й «Керувати дозволами».", ephemeral=True)
+    db.set_setting(g.id, "free_channel", channel.id)
+    await inter.followup.send(f"✅ Безкоштовні ігри тепер у {channel.mention}: писати там може лише бот. "
+                              "Нові роздачі бот постить сам, актуальний список — `/freegames`.", ephemeral=True)
 
 
 @bot.listen("on_interaction")
