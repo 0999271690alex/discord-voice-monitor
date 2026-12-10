@@ -85,7 +85,7 @@ def main() -> None:
     if iid:
         pages += [f"/kino/{iid}", f"/kino/api/play/{iid}"]
     for p in pages:
-        text = get(p, want=(200, 303) if p == "/kino/later" else (200,))   # новий вигляд: «Мій список» → /kino/fav
+        text = get(p, want=(200, 303) if p in ("/kino/later", "/kino/recs", "/kino/wish") else (200,))   # новий вигляд: «Мій список», «Спільне», «Що подивитись» → /kino/fav
         if p in ("/", "/kino") and "/logout" not in text:
             fails.append(f"GET {p}: сторінка не для залогіненого (нема «Вийти»)")
 
@@ -186,8 +186,12 @@ def main() -> None:
                         follow_redirects=True)
             if ("бачать усі" in r.text) == was:
                 fails.append("«Мій список бачать усі» не перемикається")
-        if "kn-favtabs" not in get("/kino/wish"):
-            fails.append("/kino/wish: нема вкладок Улюбленого в новому вигляді")
+        for old_url, tab in (("/kino/wish", "wish"), ("/kino/recs", "recs")):       # старі адреси (їх шле бот) → вкладки «Улюбленого»
+            rr = cl.get(old_url + "?won=1", follow_redirects=False)
+            if rr.status_code != 303 or f"/kino/fav?t={tab}" not in rr.headers.get("location", ""):
+                fails.append(f"{old_url}: очікувався 303 на /kino/fav?t={tab}, а не {rr.status_code} {rr.headers.get('location', '')}")
+            if "kn-favtabs" not in get(f"/kino/fav?t={tab}"):
+                fails.append(f"/kino/fav?t={tab}: нема вкладок Улюбленого в новому вигляді")
         m2 = re.search(r'name="csrf" value="([^"]+)"', get("/kino"))
         if m2:
             r = cl.post("/kino/ui", data={"csrf": m2.group(1), "v": "theme", "next": "/kino"}, headers={"origin": HOST},
