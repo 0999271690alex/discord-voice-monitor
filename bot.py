@@ -5045,7 +5045,8 @@ async def free_poll():
     if fresh:
         for guild in bot.guilds:
             s = db.settings(guild.id)
-            channel = bot.get_channel((s["free_channel"] or s["summary_channel"] or s["log_channel"] or 0) if s else 0)
+            channel = next((ch for ch in (bot.get_channel(i) for i in ((s["free_channel"], s["summary_channel"], s["log_channel"]) if s else ()) if i)
+                            if ch), None)       # канал видалили → падаємо на підсумки/журнал, а не губимо роздачу
             if not channel:
                 continue
             try:
@@ -6108,17 +6109,24 @@ async def setup_free_games(inter: discord.Interaction, channel: discord.TextChan
         if channel is None:
             s = db.settings(g.id)
             channel = bot.get_channel(s["free_channel"]) if s and s["free_channel"] else None
-        if channel is None:
+        # читати можуть усі, писати — лише бот (і ті, кому адмін сам дасть право)
+        if channel is None:       # права одразу при створенні: без «відкритого» каналу, якщо щось піде не так
             channel = await g.create_text_channel(
                 FREE_CHANNEL_NAME,
+                overwrites={
+                    g.default_role: discord.PermissionOverwrite(send_messages=False, send_messages_in_threads=False,
+                                                                create_public_threads=False, create_private_threads=False),
+                    g.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True),
+                },
                 topic="Безкоштовні ігри з Epic Games і Steam. Пише лише бот; питання й обговорення — в інших каналах",
                 reason=f"/setup free-games від {inter.user}")
-        # читати можуть усі, писати — лише бот (і ті, кому адмін сам дасть право)
-        await channel.set_permissions(g.default_role, send_messages=False, send_messages_in_threads=False,
-                                      create_public_threads=False, create_private_threads=False,
-                                      reason=f"/setup free-games від {inter.user}")
-        await channel.set_permissions(g.me, view_channel=True, send_messages=True, embed_links=True,
-                                      reason=f"/setup free-games від {inter.user}")
+            db.set_setting(g.id, "free_channel", channel.id)
+        else:
+            await channel.set_permissions(g.default_role, send_messages=False, send_messages_in_threads=False,
+                                          create_public_threads=False, create_private_threads=False,
+                                          reason=f"/setup free-games від {inter.user}")
+            await channel.set_permissions(g.me, view_channel=True, send_messages=True, embed_links=True,
+                                          reason=f"/setup free-games від {inter.user}")
     except discord.HTTPException as e:
         return await inter.followup.send(f"❌ Не вийшло: {getattr(e, 'text', '') or e}. "
                                          "Мені потрібні права «Керувати каналами» й «Керувати дозволами».", ephemeral=True)
