@@ -133,6 +133,18 @@ def main() -> int:
         make_hls(os.path.join(K.LIB, f"k{iid}", "0"))
         D.GL["core"].db.x("UPDATE kino_items SET meta=? WHERE id=?",
                           (json.dumps({"files": [{"n": 0, "src": "Film.mkv", "duration": DUR, "height": 180, "width": 320}]}), iid))
+        if "--android" in sys.argv:
+            # справжній мобільний Chrome в емуляторі Android (AVD уже запущено, Chrome відкрито; adb у PATH або в Android SDK)
+            import subprocess
+            import urllib.request
+            adb = os.environ.get("ADB") or os.path.join(os.environ["LOCALAPPDATA"], "Android", "Sdk", "platform-tools", "adb.exe")
+            port = base.rsplit(":", 1)[1]
+            subprocess.run([adb, "reverse", f"tcp:{port}", f"tcp:{port}"], check=True)
+            subprocess.run([adb, "forward", "tcp:9333", "localabstract:chrome_devtools_remote"], check=True)
+            tab = [t for t in json.load(urllib.request.urlopen("http://127.0.0.1:9333/json", timeout=5)) if t.get("type") == "page"][0]
+            R.c = D.CDP(D.WS(tab["webSocketDebuggerUrl"]))
+            R.c.call("Page.enable")
+            print("Android:", R.c.ev("navigator.userAgent"))
         R.set_cookie(D.OWNER)
         ev = R.c.ev
 
@@ -295,7 +307,7 @@ def main() -> int:
                 F.append("resume")
             print("\n" + ("✓ усе гаразд" if not F else f"✗ помилок: {len(F)}"))
             return 1 if F else 0
-        if "--peer" in sys.argv:
+        if "--peer" in sys.argv or "--android" in sys.argv:
             # Другий ГЛЯДАЧ З ІНШОГО АКАУНТА (телефон) сидить у кімнаті; ПК перемотує смугою. Раніше «Разом» тестувалось наодинці
             # (peers==1), а сервер гасить play/pause з розбіжною позицією лише коли в кімнаті є інші.
             import kinoweb as _K
