@@ -294,7 +294,7 @@ def shell(body: str, uid: int) -> str:
     act = _active(path, tv)
     light = bool(pref(uid)["light"])
     items = "".join(f'<a class="kn-i{" on" if href == act else ""}" href="{href}" aria-label="{name}"'
-                    f'{" aria-current=page" if href == act else ""}{" data-kn=search" if key == "search" else ""}>'
+                    f'{" aria-current=page" if href == act else ""}{" data-kn=search" if key == "search" and tv else ""}>'
                     f'{ico(I[key])}<span class="kn-l">{name}</span></a>' for href, key, name in (RAIL if tv else RAIL_WEB))
     more_on = any(path.startswith(h.split("#")[0]) for h, *_ in (MORE if tv else MORE_WEB))
     if tv:                                            # ТВ: без описів, «Оновити програму» лише коли є що ставити, без «старого вигляду»

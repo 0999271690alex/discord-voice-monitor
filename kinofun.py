@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS kino_wish(id INTEGER PRIMARY KEY AUTOINCREMENT, guild
     state TEXT DEFAULT 'open', item_id INTEGER, votes TEXT DEFAULT '[]');
 DELETE FROM kino_live;
 """)
+try:                             # постер бажаного (TMDB): NULL — ще не шукали
+    core.db.c.execute("ALTER TABLE kino_wish ADD COLUMN poster TEXT")
+except Exception as _e:  # noqa: BLE001
+    if "duplicate column" not in str(_e).lower():   # колонка вже є — це нормально; інше (замок БД тощо) не ховаємо
+        raise
 
 
 # ─── Реакції ────────────────────────────────────────────────────────────────
@@ -214,10 +219,13 @@ async def wish_add(request: Request):
         K.flash(request, "⭐ Ця роздача вже є в списку бажаного.")
         return RedirectResponse(back, status_code=303)
     title, year = kino_engine.guess_title(r.title)
-    core.db.x("INSERT INTO kino_wish(guild_id, uid, title, year, release, link, details, size, seeders, tags, ts, votes)"
-              " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-              (W.guild_id(), user["id"], title, year, r.title, r.link, r.details, r.size, r.seeders,
-               " · ".join(kino.tags_for(r)), int(time.time()), json.dumps([user["id"]])))
+    wid = core.db.x("INSERT INTO kino_wish(guild_id, uid, title, year, release, link, details, size, seeders, tags, ts, votes)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (W.guild_id(), user["id"], title, year, r.title, r.link, r.details, r.size, r.seeders,
+                     " · ".join(kino.tags_for(r)), int(time.time()), json.dumps([user["id"]])))
+    if kino.TMDB_TOKEN:
+        _WP_COOL[wid] = time.monotonic() + 600
+        K.spawn(wish_poster_fill([wid]))                 # постер — у фоні, без затримки відповіді
     K.flash(request, f"⭐ «{title}» у списку бажаного. Звідти можна качати одразу або покрутити рулетку." if kinonew.on_tv()
             else f"⭐ «{title}» додано в «Спільне». Звідти можна качати одразу або покрутити рулетку.")
     return RedirectResponse(back, status_code=303)
@@ -304,6 +312,110 @@ async def wish_page(request: Request):
     return K.kpage("Список бажаного", await wish_body(request, user), user)
 
 
+def wish_list(rows, uid: int, tok: str) -> str:
+    """ТВ: список бажаного рядками (розмітка не змінюється)."""
+    items = []
+    for w in rows:
+        v = votes_of(w)
+        mine = uid in v
+        meta = " · ".join(x for x in [w["tags"], kino.gb(w["size"] or 0), f"{w['seeders'] or 0} сідів",
+                                      f"додав(-ла) {W.dirs.name(w['uid'])}"] if x)
+        tl = (f'<a class="k-tl" href="{esc(w["details"])}" target="_blank" rel="noopener noreferrer">🔗 На Толоці</a>'
+              if (w["details"] or "").startswith("https://toloka.to/") else "")
+        can_del = uid == w["uid"] or is_admin(uid)
+        items.append(
+            f'<li class="k-rel"><div><b>{esc(w["title"])}{yr(w)}</b>'
+            f'<span class="muted small">{esc(w["release"])}</span><span class="muted small">{esc(meta)}</span></div>'
+            f'<div class="k-acts">'
+            f'<form method="post" action="/kino/wish/{w["id"]}/vote"><input type="hidden" name="csrf" value="{esc(tok)}">'
+            f'<button type="submit" class="k-vote{" on" if mine else ""}" aria-pressed="{"true" if mine else "false"}">'
+            f'👍 {len(v)}</button></form>{tl}'
+            f'<form method="post" action="/kino/wish/{w["id"]}/get" class="k-get"><input type="hidden" name="csrf" value="{esc(tok)}">'
+            f'<button type="submit">⬇️ Качати</button></form>'
+            + (f'<form method="post" action="/kino/wish/{w["id"]}/del" class="k-del"><input type="hidden" name="csrf" value="{esc(tok)}">'
+               f'<button type="submit" class="k-x" aria-label="Прибрати {esc(w["title"])}">🗑️</button></form>' if can_del else "")
+            + "</div></li>")
+    return ('<section class="card"><h2>Хочемо подивитись</h2>'
+            + (f'<ul class="k-rels">{"".join(items)}</ul>' if items else
+               W.empty("Поки порожньо. Знайди фільм у пошуку на Толоці й натисни «⭐ У бажане».", "⭐"))
+            + "</section>")
+
+
+# ─── Спільне (сайт): плитки ────────────────────────────────────────────────
+
+_WP_COOL: dict[int, float] = {}         # id бажаного → до якого моменту (monotonic) не питати TMDB про постер
+WP_PER_VIEW = 4                         # скільки постерів добирати за один показ сторінки
+
+
+async def wish_poster_fill(ids: list[int]) -> None:
+    """Постер із TMDB за назвою й роком → у колонку. Збій чи нема постера — плитка лишається градієнтною."""
+    if not kino.TMDB_TOKEN:
+        return
+    async with httpx.AsyncClient() as c:
+        for wid in ids:
+            try:
+                w = wish(wid)
+                if not w or w["poster"] is not None:
+                    continue
+                found = [x for x in await kino.tmdb_search(w["title"], c)
+                         if (x.get("poster") or "").startswith("https://image.tmdb.org/")]
+                pick = next((x for x in found if w["year"] and x["year"] == w["year"]), None) \
+                    or next((x for x in found if w["year"] and x["year"] and abs(x["year"] - w["year"]) <= 1), None) \
+                    or (found[0] if found and not w["year"] else None)
+                if pick:
+                    core.db.x("UPDATE kino_wish SET poster=? WHERE id=? AND poster IS NULL", (pick["poster"], wid))
+                else:
+                    _WP_COOL[wid] = time.monotonic() + 6 * 3600     # TMDB не знає — не довбати щоразу
+            except Exception:  # noqa: BLE001 — мережа/TMDB: спробуємо пізніше
+                _WP_COOL[wid] = time.monotonic() + 600
+
+
+def wish_tiles(rows, uid: int, tok: str) -> str:
+    """Сайт: «Хочемо подивитись» плитками — постер, 👍, «Качати», голос, ⋯ (роздача, інші роздачі, прибрати)."""
+    head = '<section class="card"><h2>Хочемо подивитись</h2>'
+    if not rows:
+        return (head + '<div class="empty kn-wempty"><span class="big" aria-hidden="true">⭐</span>'
+                '<span>Поки порожньо. Знайди фільм у «Пошуку» і натисни «⭐ У бажане» біля потрібної роздачі.</span>'
+                '<a class="kn-btn kn-pri" href="/kino/find">Знайти фільм</a>'
+                '<a class="kn-all" href="/kino/fav?t=recs">або глянь «Що подивитись» <span aria-hidden="true">›</span></a></div></section>')
+    hid = f'<input type="hidden" name="csrf" value="{esc(tok)}">'
+    cells = []
+    for w in rows:
+        v = votes_of(w)
+        mine = uid in v
+        title = w["title"]
+        t = esc(title)
+        find = "/kino/find?" + urlencode({"q": title})
+        q = (w["tags"] or "").split(" · ")[0]
+        wm = " ".join(x for x in (str(w["year"]) if w["year"] else "", f'<span class="k-q hd">{esc(q)}</span>' if q else "",
+                                  esc(kino.gb(w["size"])) if w["size"] else "") if x)
+        menu = (f'<div class="kn-mh"><b>{esc(w["release"])}</b>{w["seeders"] or 0} сідів</div>'
+                + (f'<a class="kn-mi" role="menuitem" href="{esc(w["details"])}" target="_blank" rel="noopener noreferrer">'
+                   f'🔗 Роздача на Толоці</a>' if (w["details"] or "").startswith("https://toloka.to/") else "")
+                + f'<a class="kn-mi" role="menuitem" href="{esc(find)}">🔎 Інші роздачі</a>'
+                + (f'<form method="post" action="/kino/wish/{w["id"]}/del" class="k-del" '
+                   f'data-confirm="{esc(f"Прибрати «{title}» зі «Спільного»? Голоси за нього теж зникнуть. Додати знову можна через пошук.")}">{hid}'
+                   f'<button type="submit" class="kn-mi kn-danger" role="menuitem">🗑️ Прибрати зі «Спільного»</button></form>'
+                   if uid == w["uid"] or is_admin(uid) else ""))
+        lab = f"Голос за «{title}»"          # стан передає лише aria-pressed
+        cells.append(
+            f'<div class="kn-favc kn-wt"><a class="kn-card" href="{esc(find)}" aria-label="{esc(f"Інші роздачі: «{title}»")}"><span class="kn-pw">'
+            + K.poster_html({"id": w["id"], "title": title, "poster": w["poster"]})
+            + f'<span class="kn-tag">👍 {len(v)}</span></span><span class="kn-cn">{t}</span>'
+            f'<span class="kn-cs kn-wm">{wm}</span>'
+            f'<span class="kn-cs">додав(-ла) {esc(W.dirs.name(w["uid"]))}</span></a>'
+            f'<details class="kn-dots"><summary class="kn-btn kn-ghost kn-round" aria-label="Ще дії: {t}">⋯</summary>'
+            f'<div class="kn-menu" role="menu">{menu}</div></details>'
+            f'<div class="kn-wact"><form method="post" action="/kino/wish/{w["id"]}/get" class="k-get">{hid}'
+            f'<button type="submit" class="kn-btn kn-pri" aria-label="{esc(f"Качати «{title}»")}">Качати</button></form>'
+            f'<form method="post" action="/kino/wish/{w["id"]}/vote">{hid}'
+            f'<button type="submit" class="kn-btn kn-ghost kn-round{" kn-on" if mine else ""}" '
+            f'aria-pressed="{"true" if mine else "false"}" aria-label="{esc(lab)}">👍</button></form></div></div>')
+    return (head + '<p class="kn-hint kn-wsort">Вгорі — ті, де більше 👍. Твій голос піднімає фільм і додає йому шансів у рулетці.</p>'
+            f'<div class="kn-grid kn-wgrid">{"".join(cells)}</div></section>')
+
+
+
 async def wish_body(request: Request, user: dict) -> str:
     import kinonew
     uid = user["id"]
@@ -334,33 +446,15 @@ async def wish_body(request: Request, user: dict) -> str:
                      f'<p class="muted small">Що випаде — одразу поставиться качатись. Більше 👍 — більший шанс.</p></section>')
     elif won:
         parts.append(f'<div class="k-reel" id="kreel" data-names="{esc(names)}" hidden></div>')
-    items = []
-    for w in rows:
-        v = votes_of(w)
-        mine = uid in v
-        meta = " · ".join(x for x in [w["tags"], kino.gb(w["size"] or 0), f"{w['seeders'] or 0} сідів",
-                                      f"додав(-ла) {W.dirs.name(w['uid'])}"] if x)
-        tl = (f'<a class="k-tl" href="{esc(w["details"])}" target="_blank" rel="noopener noreferrer">🔗 На Толоці</a>'
-              if (w["details"] or "").startswith("https://toloka.to/") else "")
-        can_del = uid == w["uid"] or is_admin(uid)
-        items.append(
-            f'<li class="k-rel"><div><b>{esc(w["title"])}{yr(w)}</b>'
-            f'<span class="muted small">{esc(w["release"])}</span><span class="muted small">{esc(meta)}</span></div>'
-            f'<div class="k-acts">'
-            f'<form method="post" action="/kino/wish/{w["id"]}/vote"><input type="hidden" name="csrf" value="{esc(tok)}">'
-            f'<button type="submit" class="k-vote{" on" if mine else ""}" aria-pressed="{"true" if mine else "false"}">'
-            f'👍 {len(v)}</button></form>{tl}'
-            f'<form method="post" action="/kino/wish/{w["id"]}/get" class="k-get"><input type="hidden" name="csrf" value="{esc(tok)}">'
-            f'<button type="submit">⬇️ Качати</button></form>'
-            + (f'<form method="post" action="/kino/wish/{w["id"]}/del" class="k-del"><input type="hidden" name="csrf" value="{esc(tok)}">'
-               f'<button type="submit" class="k-x" aria-label="Прибрати {esc(w["title"])}">🗑️</button></form>' if can_del else "")
-            + "</div></li>")
-    parts.append('<section class="card"><h2>Хочемо подивитись</h2>'
-                 + (f'<ul class="k-rels">{"".join(items)}</ul>' if items else
-                    W.empty("Поки порожньо. Знайди фільм у «Пошуку» і натисни «⭐ У бажане» біля потрібної роздачі.", "⭐")
-                    if not kinonew.on_tv() else
-                    W.empty("Поки порожньо. Знайди фільм у пошуку на Толоці й натисни «⭐ У бажане».", "⭐"))
-                 + "</section>")
+    if kinonew.on_tv():
+        parts.append(wish_list(rows, uid, tok))
+    else:
+        need = [w["id"] for w in rows if w["poster"] is None and _WP_COOL.get(w["id"], 0) < time.monotonic()][:WP_PER_VIEW]
+        if need and kino.TMDB_TOKEN:                      # постери старих записів — у фоні, не більше WP_PER_VIEW за показ
+            for i in need:
+                _WP_COOL[i] = time.monotonic() + 600
+            K.spawn(wish_poster_fill(need))
+        parts.append(wish_tiles(rows, uid, tok))
     taken = core.db.q("SELECT * FROM kino_wish WHERE guild_id=? AND state='taken' ORDER BY ts DESC LIMIT 15", (W.guild_id(),))
     if taken:
         lis = "".join(f'<li>{esc(w["title"])} <a href="/kino/manage/{w["item_id"]}" class="muted small">→ у кінозалі</a></li>'
@@ -584,9 +678,10 @@ async def recs_wish(request: Request, kind: str, tid: int):
     if core.db.q("SELECT 1 FROM kino_wish WHERE guild_id=? AND release=? AND state='open'", (W.guild_id(), rel["title"])):
         K.flash(request, "⭐ Це вже є в списку бажаного.")
     else:
-        core.db.x("INSERT INTO kino_wish(guild_id, uid, title, year, release, link, details, size, seeders, tags, ts, votes)"
-                  " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        core.db.x("INSERT INTO kino_wish(guild_id, uid, title, year, release, link, details, size, seeders, tags, ts, votes, poster)"
+                  " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (W.guild_id(), user["id"], r["title"], r["year"], rel["title"], rel["link"], rel["details"],
-                   rel["size"], rel["seeders"], rel["tags"], int(time.time()), json.dumps([user["id"]])))
+                   rel["size"], rel["seeders"], rel["tags"], int(time.time()), json.dumps([user["id"]]),
+                   r["poster"] if (r["poster"] or "").startswith("https://image.tmdb.org/") else None))
         K.flash(request, f"⭐ «{r['title']}» у списку бажаного — звідти качати або в рулетку.")
     return RedirectResponse("/kino/recs", status_code=303)

@@ -167,10 +167,10 @@
       if (!b) return;
       setTimeout(function () {                      // після відправки — щоб форма встигла піти
         b.disabled = true;
-        b.textContent = f.classList.contains('k-find') ? '⏳ Шукаю…' : '⏳ Беру торент…';
+        b.textContent = f.classList.contains('k-find') ? '⏳ Шукаю…' : f.closest('.kn-wt') ? '⏳ Беру…' : '⏳ Беру торент…';
         if (!f.classList.contains('k-find')) {
           document.querySelectorAll('form.k-get button').forEach(function (x) { x.disabled = true; });
-          var li = f.closest('li');
+          var li = f.closest('li, .kn-wt');
           if (li) li.classList.add('k-picked');
         }
       }, 0);

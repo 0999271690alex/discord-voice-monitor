@@ -1165,3 +1165,37 @@ html.tv .kn-how { height: 44px; padding: 0 12px; font-size: 20px; border-radius:
   html:not(.tv) .kn-favtabs + .kn-h .kn-all, html:not(.tv) .kn-sec > h2 > .kn-all { display: inline-flex; align-items: center; min-height: 44px; }
   html:not(.tv) .kn-four .k-ttl { overflow-wrap: break-word; font-size: 12px; }
 }
+
+/* ── Спільне (сайт): плитки ── */
+.kn-wsort { margin: -4px 0 18px; color: var(--text-3); font-size: 14px; }
+.kn-wgrid { grid-template-columns: repeat(auto-fill, minmax(184px, 1fr)); gap: 30px 16px; }
+.kn-wt { position: relative; }
+.kn-wt .kn-card { gap: 4px; }
+.kn-wt .kn-cn { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 4px; }
+.kn-wt .k-ttl { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.kn-wm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.kn-main .kn-wm .k-q { padding: 0 8px; }
+.kn-wact { display: flex; gap: 8px; margin-top: auto; padding-top: 6px; }
+.kn-wact form { margin: 0; }
+.kn-wact .k-get { flex: 1; min-width: 0; }
+.kn-wact .kn-btn { height: 40px; padding: 0 16px; font-size: 15px; }
+.kn-wact .k-get .kn-btn { width: 100%; justify-content: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kn-wact .kn-round { width: 40px; padding: 0; font-size: 18px; }
+.kn-wt > .kn-dots { position: absolute; top: 8px; right: 8px; z-index: 2; }
+.kn-wt > .kn-dots > summary { width: 36px; height: 36px; font-size: 20px; background: rgba(0, 0, 0, .62); color: #fff; }
+.kn-wt > .kn-dots > summary:hover { background: rgba(0, 0, 0, .8); }
+.kn-wt > .kn-dots[open] > summary { background: var(--kn-on); color: var(--kn-onfg); }
+.kn-wt .kn-menu { top: 44px; right: 0; left: auto; bottom: auto; width: 232px; }
+.kn-mh { padding: 8px 12px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--text-3); overflow-wrap: anywhere; }
+.kn-mh b { display: block; color: var(--kn-on); font-size: 14px; margin-bottom: 2px; }
+.kn-wempty { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.kn-wempty .kn-btn { margin-top: 4px; }
+.kn-wempty .kn-all { margin: 0; min-height: 44px; display: inline-flex; align-items: center; }
+@media (max-width: 760px) {
+  .kn-wgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 12px; }
+  .kn-wact .kn-btn { height: 44px; }
+  .kn-wact .kn-round { width: 44px; }
+  .kn-wt > .kn-dots { top: 6px; right: 6px; }
+  .kn-wt > .kn-dots > summary { width: 44px; height: 44px; }
+  .kn-wt .kn-menu { top: auto; left: 10px; right: 10px; bottom: 76px; width: auto; }
+}

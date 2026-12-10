@@ -317,6 +317,12 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   if (dots.length) document.addEventListener('click', function (e) {
     dots.forEach(function (d) { if (d.open && !d.contains(e.target)) d.open = false; });
   });
+  // сайт (не ТВ): Esc закриває відкрите меню «⋯» / «Ще» і повертає фокус на кнопку (на ТВ це робить knBack)
+  document.addEventListener('keydown', function (e) {
+    if ((e.key !== 'Escape' && e.key !== 'Esc') || document.documentElement.classList.contains('tv')) return;
+    var d = document.querySelector('details.kn-more[open], details.kn-dots[open]');
+    if (d) { d.open = false; var s = d.querySelector('summary'); if (s) s.focus(); }
+  });
 })();
 
 /* Кінець серії: кнопка «Дивитись наступну серію ➜» з'являється на титрах (коли — вирішує kino.js) і лишається
