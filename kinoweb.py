@@ -11,6 +11,7 @@ import contextvars
 import datetime as dt
 import hashlib
 import hmac
+import itertools
 import ipaddress
 import json
 import os
@@ -1823,6 +1824,7 @@ class Room:
         self.pos = 0.0
         self.at = time.monotonic()
         self.by = 0
+        self.by_cid = 0                      # id З'ЄДНАННЯ автора останньої дії (один uid може бути на ПК, ТВ і в другій вкладці)
         self.seek_at = -1e9                  # monotonic останньої перемотки (для SEEK_HOLD)
         self.peers: dict[WebSocket, int] = {}
         self.hist: list[dict] = []        # хто ставив паузу/старт/перемотку — лише цей сеанс, зникає з кімнатою
@@ -1835,7 +1837,7 @@ class Room:
         """Скільки секунд позиція ще стоїть на місці (усі довантажують нове місце), 0 — їде."""
         return round(max(0.0, self.at - time.monotonic()), 3) if self.playing else 0.0
 
-    def act(self, t: str, pos: float, uid: int, seed: bool) -> float:
+    def act(self, t: str, pos: float, uid: int, seed: bool, cid: int = 0) -> float:
         """Дія глядача play/pause/seek → нова позиція кімнати (її й повертаємо).
         play/pause несуть позицію відправника, а вона буває застаріла (його плеєр ще вантажився або не встиг
         сказати про свою перемотку) — коли в кімнаті є інші, така пауза/старт тягнула б усіх назад. Тож для
@@ -1850,7 +1852,7 @@ class Room:
             self.playing = True
         elif t == "pause":
             self.playing = False
-        self.pos, self.at, self.by = pos, now, uid
+        self.pos, self.at, self.by, self.by_cid = pos, now, uid, cid
         # роздача: після перемотки всі вантажать нове місце (2–18 с) — позиція стоїть SEEK_HOLD с від перемотки,
         # щоб кімната не «поїхала» без них. Старт після паузи — лише залишок цього вікна (звичайне «далі» не чекає:
         # усі й так стоять на тому самому кадрі). Сам у кімнаті — не чекаємо (нема на кого).
@@ -1863,7 +1865,7 @@ class Room:
     def state(self, why: str = "") -> dict:
         uids = list(dict.fromkeys(self.peers.values()))
         return {"t": "state", "playing": self.playing, "pos": round(self.now_pos(), 3), "hold": self.hold(),
-                "by": str(self.by),
+                "by": str(self.by), "cid": self.by_cid,
                 "byName": W.dirs.name(self.by) if self.by else "", "why": why,
                 "who": [{"id": str(u), "name": W.dirs.name(u), "ava": W.dirs.avatar(u, 32)} for u in uids],
                 "hist": self.hist[-40:]}
@@ -1984,11 +1986,15 @@ def roomlog(iid: int, n: int, uid: int, t: str, pos: float) -> None:
         core.db.x("DELETE FROM kino_roomlog WHERE ts < ?", (now - 90 * 86400,))
 
 
+_cids = itertools.count(1)
+
+
 async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
     """Один глядач у кімнаті: стан грає/пауза/позиція — спільний. live — кінозал (бот, реакції), не роздача."""
     iid, n = key
     room = rooms.setdefault(key, Room())
     first = not room.peers
+    cid = next(_cids)                                    # id цього з'єднання: клієнт упізнає по ньому СВОЄ відлуння
     stamps: list[float] = []
     last_diag = 0.0
     restarting = False
@@ -2003,6 +2009,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 room.playing, room.pos, room.at, room.by = (hello.get("playing") is True, clamp(hello.get("pos")),
                                                             time.monotonic(), 0)
         room.peers[ws] = uid
+        await ws.send_json({"t": "welcome", "cid": cid})
         await room.broadcast("join")
         rooms_save(force=True)
         if live:
@@ -2039,10 +2046,10 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
             stamps = [s for s in stamps if now - s < 5] + [now]
             if len(stamps) > 20:                       # хтось клацає як скажений — ігноруємо
                 if t in ("play", "pause", "seek"):     # але кажемо плеєру, що дію відкинуто: він чекає її відлуння
-                    await ws.send_json({"t": "drop", "a": t})
+                    await ws.send_json({"t": "drop", "a": t, "cid": cid})
                 continue
             if t in ("play", "pause", "seek"):
-                pos = room.act(t, clamp(d.get("pos")), uid, seed=not live)
+                pos = room.act(t, clamp(d.get("pos")), uid, seed=not live, cid=cid)
                 room.hist = (room.hist + [{"t": t, "name": W.dirs.name(uid), "pos": round(pos), "at": int(time.time())}])[-40:]
                 if live:
                     roomlog(iid, n, uid, t, pos)

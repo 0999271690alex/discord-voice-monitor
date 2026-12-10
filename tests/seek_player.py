@@ -56,10 +56,73 @@ LAG = r"""
 """
 
 
+class Twin(D.WS):
+    """Другий клієнт ТОГО Ж акаунта (імітація ТВ чи другої вкладки): свій WebSocket у кімнату, шле pause/play/seek."""
+
+    def __init__(self, base: str, iid: int, cookie: str) -> None:
+        import base64
+        import socket
+        host = base.split("//", 1)[1]
+        h, p = host.split(":")
+        self.s = socket.create_connection((h, int(p)), timeout=30)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall((f"GET /kino/ws/{iid}/0 HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        f"Origin: {base}\r\nCookie: vm_session={cookie}\r\n"
+                        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            buf += self.s.recv(4096)
+        if b" 101 " not in buf.split(b"\r\n")[0]:
+            raise RuntimeError("Twin WebSocket: " + buf[:80].decode(errors="replace"))
+        self.extra = buf.split(b"\r\n\r\n", 1)[1]
+        self.got: list[dict] = []
+        import threading
+
+        def pump():
+            try:
+                while True:
+                    self.got.append(json.loads(self.recv()))
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Thread(target=pump, daemon=True).start()
+
+    def recv(self) -> str:                            # як WS.recv, але відповідає на ping сервера (інакше він закриє через ~20 с)
+        import struct
+        msg = b""
+        while True:
+            b1, b2 = self._read(2)
+            ln = b2 & 0x7F
+            if ln == 126:
+                ln = struct.unpack(">H", self._read(2))[0]
+            elif ln == 127:
+                ln = struct.unpack(">Q", self._read(8))[0]
+            payload = self._read(ln)
+            op = b1 & 0x0F
+            if op == 8:
+                raise ConnectionError("close")
+            if op == 9:
+                mask = os.urandom(4)
+                self.s.sendall(bytes([0x8A, 0x80 | len(payload)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+            if op in (1, 0, 2):
+                msg += payload
+                if b1 & 0x80:
+                    return msg.decode()
+
+    def say(self, **o) -> None:
+        self.send(json.dumps(o))
+
+    def room_pos(self) -> float | None:
+        st = [m for m in self.got if m.get("t") == "state"]
+        return st[-1]["pos"] if st else None
+
+
 def main() -> int:
     tmp = tempfile.mkdtemp(prefix="vm-seek-")
     import kinoweb as K
     K.LIB = os.path.join(tmp, "lib")
+    if "--legacy" in sys.argv:                          # як було ДО виправлення: сервер не шле cid → клієнт упізнає відлуння за автором
+        _st = K.Room.state
+        K.Room.state = lambda self, why="": {k: v for k, v in _st(self, why).items() if k != "cid"}
     R, ids, cookie, base, stop = D.start(1280, 720, None)
     F: list[str] = []
     try:
@@ -72,7 +135,7 @@ def main() -> int:
 
         R.c.call("Page.addScriptToEvaluateOnNewDocument", source=LAG)
 
-        def scenario(name: str, solo: bool, playing: bool, moves: list, lag: int = 0) -> None:
+        def scenario(name: str, solo: bool, playing: bool, moves: list, lag: int = 0, twin: bool = False) -> None:
             print("→", name, flush=True)
             R.c.call("Page.navigate", url=base + "/kino")
             time.sleep(0.5)
@@ -101,8 +164,40 @@ def main() -> int:
                 F.append(name + ": не завантажилось")
                 return
             time.sleep(1.2)
+            tv = Twin(base, iid, D.COOKIE(D.OWNER)) if twin else None
+            if tv:
+                tv.say(t="hello", pos=ev("__v.currentTime"), playing=playing)
+                time.sleep(0.6)
             for label, delta in moves:
                 before = ev("__v.currentTime")
+                if isinstance(delta, dict):                   # ПК крутить смугу, а ТВ того ж акаунта в цей час шле пауза/плей
+                    target = max(1.0, min(DUR - 20, before + delta["d"]))
+                    gap = delta.get("tv_ms", 0)               # на скільки мс ТВ раніше (−) чи пізніше (+) за ПК
+                    tv_play_in_paused = delta["tv"] == "play" and not playing      # ТВ запустила паузу — усі поїхали, це не відскок
+                    tv_pos = ev("__v.currentTime")            # ТВ «застарів»: шле позицію, на якій ПК був ДО перемотки
+                    # як у справжній смузі Chrome: pointerdown → пауза на СТАРОМУ місці, за мить перемотка, відпустив → ▶
+                    js = (f"(function(){{var p=!__v.paused; if(p) __v.pause(); "
+                          f"setTimeout(function(){{ __v.currentTime={target}; }}, 150);"
+                          f"setTimeout(function(){{ if(p) __v.play().catch(function(){{}}); }}, 300);}})()")
+                    if gap < 0:
+                        tv.say(t=delta["tv"], pos=tv_pos); time.sleep(-gap / 1000); ev(js)
+                    else:
+                        ev(js); time.sleep(gap / 1000); tv.say(t=delta["tv"], pos=tv_pos)
+                    time.sleep(5.5)
+                    after = ev("__v.currentTime")
+                    rp = tv.room_pos()
+                    # відскок: плеєр сам (kino.js) на мить кидався на ЧУЖУ застарілу позицію ТВ — навіть якщо потім виправився
+                    bounced = ev(f"__ev.some(function(e){{return e[1]==='SET' && /kino\\.js/.test(e[3]||'') && Math.abs(e[2]-{tv_pos})<4;}})")
+                    ok = abs(after - target) < (9 if playing else 2) and not bounced
+                    if bounced:
+                        label += " [ВІДСКОК на позицію ТВ]"
+                    if tv_play_in_paused:
+                        ok = abs(after - target) < 9 and not bounced
+                    print(("OK  " if ok else "✗   ") + f"{name}: {label} {before:.0f}→{target:.0f}, через 5 с {after:.1f} (кімната {rp})")
+                    if not ok:
+                        F.append(f"{name}: {label}")
+                        print("    події:", ev("JSON.stringify(__ev.slice(-18))"))
+                    continue
                 if isinstance(delta, tuple):               # серія швидких перемоток із паузою між ними (мс)
                     gap, steps = delta
                     target = max(1.0, min(DUR - 20, before + steps[-1]))
@@ -134,7 +229,18 @@ def main() -> int:
                 elif LOG:
                     print("    події:", ev("JSON.stringify(__ev.slice(-8))"))
             ev("__ev.length = 0")
+            if tv:
+                tv.s.close()
 
+        if "--twin" in sys.argv:
+            twin_moves = [(f"ТВ того ж акаунта шле {k} за {g:+d} мс від смуги ПК {'+100' if i % 2 == 0 else '−60'}",
+                           {"d": 100 if i % 2 == 0 else -60, "tv": k, "tv_ms": g})
+                          for i, (k, g) in enumerate((k, g) for k in ("pause", "play") for g in (-300, -60, 0, 60, 300))]
+            for lag in (400,):
+                for playing in (True, False):
+                    scenario(f"Один акаунт, ПК+ТВ, канал +{lag} мс, " + ("грає" if playing else "пауза"), False, playing, twin_moves, lag, twin=True)
+            print("\n" + ("✓ усе гаразд" if not F else f"✗ помилок: {len(F)}"))
+            return 1 if F else 0
         moves = [("вперед +60", 60), ("назад −40", -40), ("вперед +80", 80), ("назад −120", -120)]
         for solo in (() if "--fast" in sys.argv or "--scrub" in sys.argv else (True, False)):
             for playing in (True, False):

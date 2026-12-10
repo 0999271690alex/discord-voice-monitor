@@ -604,11 +604,14 @@
   // Свої дії ще летять до сервера: стани, які він розіслав ДО них (і відлуння попередніх своїх), уже застарілі —
   // інакше перемотка «відскакувала» на старе місце (смуга Chrome ставить паузу на мить, і її відлуння тягло назад).
   // Сервер шле стани по черзі, тож усе, що прийшло до відлуння останньої своєї дії, вона й так перекриває.
-  var mineN = 0, mineT = 0;
+  var mineN = 0, mineT = 0, myCid = 0;
   function stale(d) {
     if (mineN && performance.now() - mineT > 4000) mineN = 0;       // відлуння загубилось — не чекаємо вічно
     if (!mineN) return false;
-    var echo = d.by === me && (d.why === 'play' || d.why === 'pause' || d.why === 'seek');
+    // своє відлуння — за id з'єднання (cid): той самий акаунт може сидіти й на ПК, і на ТВ, і в другій вкладці,
+    // а їхні дії не наші. Старий сервер cid не шле — тоді, як і раніше, за автором.
+    var mine = myCid && d.cid != null ? d.cid === myCid : d.by === me;
+    var echo = mine && (d.why === 'play' || d.why === 'pause' || d.why === 'seek');
     if (echo) mineN--;
     return !echo || mineN > 0;
   }
@@ -711,6 +714,7 @@
     var d;
     try { d = JSON.parse(e.data); } catch (x) { return; }
     if (d.t === 'pong') { rtt = performance.now() - d.c; return; }
+    if (d.t === 'welcome') { myCid = d.cid; return; }
     if (d.t === 'drop') { if (mineN) mineN--; return; }          // сервер відкинув дію (забагато за 5 с) — відлуння не чекаємо
     if (d.t === 'react') { fly(d.e, d.by === me ? '' : d.name); bump(d.pos); return; }
     if (d.t === 'end') { document.dispatchEvent(new CustomEvent('kn-end', { detail: d })); return; }
@@ -742,6 +746,7 @@
     if (ws) { ws.onclose = ws.onmessage = ws.onopen = null; try { ws.close(); } catch (x) {} }
     ws = null;
     mineN = 0;                          // відлуння зі старого з'єднання вже не прийдуть
+    myCid = 0;                          // нове з'єднання — новий id
   }
   function again(ms) {
     clearTimeout(retryTimer);
