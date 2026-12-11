@@ -1,0 +1,13 @@
+[Unit]
+Description=Перевірка CI й автовикладка ОЗУ «Соснівка»
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/voicemon/auto-release.sh
+StateDirectory=voicemon-auto-release
+StateDirectoryMode=0700
+UMask=0022
+TimeoutStartSec=infinity
+TimeoutStopSec=2min

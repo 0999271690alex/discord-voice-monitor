@@ -1,0 +1,10 @@
+[Unit]
+Description=Періодична перевірка оновлень ОЗУ «Соснівка»
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=3min
+Unit=voicemon-auto-release.service
+
+[Install]
+WantedBy=timers.target

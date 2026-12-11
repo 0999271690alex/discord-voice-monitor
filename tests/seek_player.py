@@ -136,8 +136,6 @@ def main() -> int:
                           (json.dumps({"files": [{"n": 0, "src": "Film.mkv", "duration": DUR, "height": 180, "width": 320}]}), iid))
         if "--android" in sys.argv:
             # справжній мобільний Chrome в ЕМУЛЯТОРІ Android (AVD уже запущено, Chrome відкрито; adb — з ADB, PATH або Android SDK)
-            import shutil
-            import subprocess
             import urllib.request
             adb = os.environ.get("ADB") or shutil.which("adb") or os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk", "platform-tools", "adb.exe")
             devs = [l.split()[0] for l in subprocess.run([adb, "devices"], capture_output=True, text=True, check=True).stdout.splitlines()[1:]
