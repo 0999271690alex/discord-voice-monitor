@@ -950,9 +950,9 @@ async def kino_rating(request: Request, p: str = "week"):
                      f'{W.bar(u, peak)}</div><span class="kn-rst">{state}</span></li>')
     table = ((f'<div class="kn-rows">{"".join(items)}</div>' if on_tv() else f'<ul class="kn-hl kn-rl">{"".join(items)}</ul>') if items else
              '<p class="muted">Поки порожньо — роздач ще не було.</p>')
-    body = (_head("Рейтинг роздач", "що роздаємо й скільки віддали", '<a class="kn-btn kn-ghost" href="/kino/torrents">'
-                  'Детально (qBittorrent)</a>')
-            + f'<div class="kn-sh">{_pills("/kino/rating", p, [(k, v) for k, v, _ in PERIODS], "p")}</div>'
+    body = (_head("Рейтинг роздач", "що роздаємо й скільки віддали")
+            + f'<div class="kn-sh">{_pills("/kino/rating", p, [(k, v) for k, v, _ in PERIODS], "p")}'
+            '<a class="kn-btn kn-ghost" href="/kino/torrents">Детально (qBittorrent)</a></div>'
             + kv + note + table + _why())
     return K.kpage("Рейтинг роздач", body, user)
 
