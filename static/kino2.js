@@ -1095,10 +1095,25 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   }, 15000);
 })();
 
-// ── «Зараз дивляться друзі» на сайті (браузер): оновлення раз на 15 с; на ТВ це робить блок вище ──
+// ── «Зараз дивляться друзі» поза режимом ТВ: оновлення раз на 15 с ──
 (function () {
   var live = document.getElementById('knlive');
   if (!live || document.documentElement.classList.contains('tv')) return;
+  var K = window.KinoTV;
+  if (K) {
+    live.parentElement.addEventListener('click', function (e) {
+      var card = e.target.closest ? e.target.closest('.kn-live, .kn-cont') : null;
+      if (!card) return;
+      var iid = card.getAttribute('data-iid'), hash = card.getAttribute('data-h');
+      if (iid && K.play) {
+        e.preventDefault();
+        K.play(+iid, +card.getAttribute('data-n'));
+      } else if (hash && K.playSeed) {
+        e.preventDefault();
+        K.playSeed(hash, +card.getAttribute('data-i'));
+      }
+    });
+  }
   var busy = false, stopped = false;
   setInterval(function () {
     if (stopped || busy || (document.visibilityState && document.visibilityState !== 'visible')) return;

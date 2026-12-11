@@ -837,6 +837,8 @@
   var peersEl = document.getElementById('kswpeers'), qEl = document.getElementById('kswq'), toastEl = document.getElementById('kswtoast');
   var h = box.dataset.h, eps = JSON.parse(box.dataset.eps || '[]');
   var info = null, cur = eps.length ? eps[0].i : 0, off = 0, aIdx = null, me = '';
+  var requested = location.search.match(/[?&]i=(\d+)(?:&|$)/);
+  if (requested && eps.some(function (e) { return e.i === +requested[1]; })) cur = +requested[1];
   var ws = null, wsGen = 0, st = null, rtt = 0, first = true, who = {}, retry = 0, pend = '', holdWait = false;
   var loading = false, lastJump = 0, ignoreUntil = 0, dragging = false, waitFrom = 0, lastDiag = 0, skipTo = 0;
   var target = 0, announce = false, loadStart = 0, loadDur = 3;   // перемотка: куди, чи моя, скільки готувалось (с, середнє)
@@ -1103,6 +1105,7 @@
   aud.addEventListener('change', function () { aIdx = +aud.value; load(pos(), st ? st.playing : !v.paused); });
   if (epSel) {
     eps.forEach(function (e) { var o = document.createElement('option'); o.value = e.i; o.textContent = e.l; epSel.appendChild(o); });
+    epSel.value = cur;
     epSel.addEventListener('change', function () { cur = +epSel.value; start(); });
   }
 

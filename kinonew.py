@@ -488,7 +488,7 @@ def _busy_html(gid: int) -> str:
     return f'<section class="kn-sec"><h2>Зараз готується</h2><div class="kn-dls">{"".join(rows)}</div></section>'
 
 
-def _continue_html(uid: int, kind: str | None = None) -> str:
+def _continue_html(uid: int, kind: str | None = None, *, show_next: bool = False) -> str:
     mine = core.db.q("SELECT w.*, k.title FROM kino_watch w JOIN kino_items k ON k.id=w.item_id "
                      "WHERE w.uid=? AND k.state='ready' AND w.pos>60 AND w.pos<w.dur*0.93 ORDER BY w.ts DESC LIMIT 12",
                      (uid,))
@@ -505,7 +505,7 @@ def _continue_html(uid: int, kind: str | None = None) -> str:
         cards.append((w["ts"], f'<a class="kn-cont" href="/kino/{it["id"]}?n={w["n"]}" data-iid="{it["id"]}" data-n="{w["n"]}">{K.poster_html(it, "mini")}'
                      f'<span class="kn-ct"><b>{esc(it["title"])}</b><span class="kn-cs">{esc(ep)}продовжити з {K.fmt_time(w["pos"])}</span>'
                      f'<span class="bar k-thin"><i class="w{pct}"></i></span></span></a>'))
-    if on_tv():                                        # «Далі: SxxEyy» і сортування за часом — лише на ТВ; сайт і телефон — як було
+    if show_next or on_tv():
         cards += _next_up(uid, shown, 6 - len(cards))
         cards.sort(key=lambda c: -c[0])
     if not cards:
@@ -578,7 +578,7 @@ def _next_up(uid: int, shown: set, room: int) -> list[tuple[int, str]]:
     return out
 
 
-# ─── «Зараз дивляться друзі» (Афіша в програмі на ТВ) ──────────────────────
+# ─── «Зараз дивляться друзі» на Афіші ──────────────────────────────────────
 
 def app_ua(request: Request) -> tuple[bool, bool]:
     """(програма KinoTV, телевізор): UA програми — «… KinoTV/1 v15 TV» (див. MainActivity)."""
@@ -619,7 +619,7 @@ def live_rooms(uid: int) -> list[dict]:
             v = next((v for v in vids if v["i"] == n), None)
             ep = K.seed_ep(v["name"]) if v else ""
             durs = [w.get("dur") or 0 for w in K.seed_watch(h).values() if w.get("n") == n]
-            d.update(it=it, h=h, href=f"/kino/seed/{h}", dur=max(durs or [0]),
+            d.update(it=it, h=h, href=f"/kino/seed/{h}?i={n}#play", dur=max(durs or [0]),
                      ep=(ep, "Роздача") if ep else ("", " · ".join(b for b in ("Роздача", str(it["year"] or "")) if b)))
         else:
             continue
@@ -672,12 +672,9 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
     parts = [K.take_flash(request), _head("Афіша", "", SEARCH_BOX)]
     if not K.via_tailnet(request):
         parts.append(K.tailnet_note())
-    in_app, is_tv = app_ua(request)
-    if is_tv:                                          # ТВ: перше — хто зараз дивиться, далі «Продовжити»
-        parts.append(live_html(uid))
-        parts.append(_continue_html(uid))
-    elif not in_app:                                   # сайт у браузері: «Зараз дивляться друзі» (порожнє ховаємо; оновлює kino2.js)
-        parts.append(live_html(uid, tv=False))
+    _, is_tv = app_ua(request)
+    parts.append(live_html(uid, tv=is_tv))
+    parts.append(_continue_html(uid, show_next=True))
     if groups:                                         # мозаїка: найновіше велике + чотири поруч
         top = groups[:5]
         it, grp = top[0]
@@ -696,8 +693,6 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
                    f'<b>Увесь каталог</b><small>{plural(len(groups), "назва", "назви", "назв")} · фільтри й сортування</small></span>'
                    '<span class="kn-cag" aria-hidden="true">›</span></a>') if len(groups) > 5 else ""
             parts.append(f'<section class="kn-sec"><h2>Нове в кінозалі</h2>{mosaic}{row}</section>')
-    if not is_tv:
-        parts.append(_continue_html(uid))
     parts.append(_busy_html(gid))
     if is_tv and len(groups) > 5:                      # повна сітка «Усе в кінозалі» — лише на ТВ
         cards = "".join(item_card(x, g, seen) for x, g in groups[5:])
@@ -955,7 +950,7 @@ async def kino_rating(request: Request, p: str = "week"):
                      f'{W.bar(u, peak)}</div><span class="kn-rst">{state}</span></li>')
     table = ((f'<div class="kn-rows">{"".join(items)}</div>' if on_tv() else f'<ul class="kn-hl kn-rl">{"".join(items)}</ul>') if items else
              '<p class="muted">Поки порожньо — роздач ще не було.</p>')
-    body = (_head("Рейтинг роздач", "що роздаємо й скільки віддали", "" if on_tv() else '<a class="kn-btn kn-ghost" href="/kino/torrents">'
+    body = (_head("Рейтинг роздач", "що роздаємо й скільки віддали", '<a class="kn-btn kn-ghost" href="/kino/torrents">'
                   'Детально (qBittorrent)</a>')
             + f'<div class="kn-sh">{_pills("/kino/rating", p, [(k, v) for k, v, _ in PERIODS], "p")}</div>'
             + kv + note + table + _why())
