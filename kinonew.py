@@ -1260,7 +1260,7 @@ async def kino_find(request: Request, q: str = ""):
     if link or (not bad_link and len(q) >= 2):
         tol = ('<div class="kn-rg kn-tol"><h3>Роздачі на Толоці</h3>'
                + ("" if link else '<p class="kn-hint">Знаєш, яку роздачу хочеш? Обирай — і ми скачаємо. Фільм ставимо на скачку одразу, '
-                                  'для серіалу спершу обереш серії. 4K і 3D не качаємо.</p>') +
+                                  'для серіалу спершу обереш серії. 3D не качаємо; 4K можна, але з попередженням.</p>') +
                f'<div id="knrels" class="kn-rels" data-q="{esc(link or q)}"><p class="kn-hint">Шукаю на Толоці…</p></div></div>')
     return K.kpage("Пошук", K.take_flash(request) + _head("Пошук", "знайти й додати")
                    + f'<div id="knfind" class="kn-fd" data-empty="{1 if empty else 0}" data-bad="{esc(BAD_LINK)}">{box}'
@@ -1315,7 +1315,7 @@ async def manage_tv(request: Request, user: dict, q: str) -> HTMLResponse:
         parts.append(f'<p class="kn-hint">{esc(msg)}</p>')
     else:
         parts.append('<p class="kn-hint">Назва (українською чи англійською) — шукаю на Толоці. Фільм качається одразу; серіал — спершу '
-                     'вибираєш серії. 4K і 3D не беремо.</p>')
+                     'вибираєш серії. 3D не беремо; 4K можна, але з попередженням.</p>')
     parts.append(_busy_html(W.guild_id()))
     return K.kpage("Додати фільм", "".join(parts), user)
 

@@ -548,7 +548,7 @@ def seed_until(x: dict) -> str:
     """До коли роздача в нас: «до 18.12» або, якщо добре роздається, — «поки роздається»."""
     if kino_engine.seed_good(core.db, x["hash"]):
         return "поки роздається"
-    return f'до {dt.datetime.fromtimestamp(x["added"] + kino_engine.SEED_DAYS * 86400):%d.%m}'
+    return f'до {dt.datetime.fromtimestamp(kino_engine.seed_deadline(core.db, x["hash"], x["added"])):%d.%m}'
 
 
 def seed_key(x: dict) -> str:
@@ -645,7 +645,7 @@ async def kino_seed_page(request: Request, h: str):
     sub = " · ".join([v for v in q if v] + [kino.gb(x["size"])])
     pct = int(100 * x["progress"])
     good = kino_engine.seed_good(core.db, h)
-    gone = dt.datetime.fromtimestamp(x["added"] + kino_engine.SEED_DAYS * 86400).strftime("%d.%m")
+    gone = dt.datetime.fromtimestamp(kino_engine.seed_deadline(core.db, h, x["added"])).strftime("%d.%m")
     until = seed_until(x)
     # Сторінка — як у фільму з кінозалу; відмінність — підпис «роздача, у нас до …»
     sub = f"{sub} · 🌱 роздача, у нас {until}"
@@ -655,7 +655,7 @@ async def kino_seed_page(request: Request, h: str):
     voices = list(dict.fromkeys(v.strip() for v in (x.get("meta") or {}).get("voices") or [] if (v or "").strip(" ?")))  # «???» — Толока не вказала
     tok = csrf_token(request)
     warn4k = ('<p class="k-note">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати або не піти зовсім. '
-              'Найкраще — VLC на компі або телевізор з 4K.</p>') if p["too_big_res"] else ""
+              'Найкраще дивитись у VLC на компі або на 4K-телевізорі.</p>') if p["too_big_res"] else ""
     up = f' · зараз віддаємо {speed(x["upspeed"])}' if x["upspeed"] else ""
     ver = app_version(request)
     vids = await seed_videos(h) if pct >= 100 else []
@@ -1087,7 +1087,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
                     'перестиснути, а українська доріжка й так у порядку.</p>') if sk else ""
     if kino_engine.allow_4k(core.db, iid):
         skipped_note = ('<p class="k-note k-4k">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати або не '
-                        'піти зовсім. Якщо так — кнопка «VLC» вище.</p>') + skipped_note
+                        'піти зовсім. Якщо відео гальмує — натисни «VLC» вище.</p>') + skipped_note
     nx = next_episode(it, n)
     next_n = f"{nx[1]}" if nx and nx[0] == iid else ""
     next_href = f"/kino/{nx[0]}?n={nx[1]}" if nx else ""
@@ -2387,7 +2387,7 @@ async def kino_manage(request: Request, q: str = ""):
 <p><b>Посилання</b> — якщо знайшов(-ла) роздачу сам(-а): сторінка на Толоці (<code>toloka.to/t123456</code>),
 <code>magnet:?…</code> або посилання на <code>.torrent</code>.</p>
 <p>Фільм качається одразу. Серіал — спершу вибираєш сезони й серії (за раз до {limit_gb(user['id']):g} ГБ).
-4K і 3D не беремо: браузер і телевізор їх не потягнуть. Як качається й роздається — на сторінці
+3D не беремо. 4K можна, але з попередженням: він довго качається і в браузері чи на слабкому телевізорі може гальмувати. Як качається й роздається — на сторінці
 <a href="/kino/torrents">📊 Торенти</a>.</p>
 {('<p>⭐ у списку — найкраще для перегляду: 1080p, з українською, багато сідів. 🔗 «На Толоці» — опис роздачі, '
    'скріншоти й коментарі (відкриється, якщо ти залогінений(-а) на toloka.to).</p>' if q else "")}
@@ -2676,7 +2676,7 @@ async def search_releases(q: str) -> list:
             for qq in kino.variants(q)[1:3]:
                 for r in await kino.search(qq, c):
                     found.setdefault(r.title, r)
-    rels = [r for r in found.values() if not r.too_big_res and not r.is3d
+    rels = [r for r in found.values() if not r.is3d
             and (r.size <= kino_engine.MAX_GB * 2**30 or r.series)]      # великі серіали — вибір серій потім
     rels.sort(key=lambda r: -r.score)
     return rels

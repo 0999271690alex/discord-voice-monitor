@@ -47,7 +47,7 @@ class NoSpace(KinoError):
 
 # ─── Розбір назви роздачі ───────────────────────────────────────────────────
 
-RE_4K = re.compile(r"(?<![\d])(2160p|4k|uhd)(?![a-z0-9])", re.I)      # 4K не беремо: важко і тягнути, і зберігати
+RE_4K = re.compile(r"(?<![\d])(2160p|4k|uhd)(?![a-z0-9])", re.I)      # 4K беремо лише з попередженням: важко і тягнути, і зберігати, і грати
 RE_2K = re.compile(r"(?<![\d])(1440p|2k)(?![a-z0-9])", re.I)          # 2K можна, але краще в H.265 (удвічі легше)
 RE_RES = re.compile(r"(?<!\d)(2160|1440|1080|720|576|480)[pi](?![a-z0-9])", re.I)
 RE_HEVC = re.compile(r"\b(h\.?265|hevc|x265)\b", re.I)
@@ -110,6 +110,8 @@ def score(r: Release, want_year: int | None = None) -> float:
     """Чим більше — тим краща роздача для нас (браузер, диск, швидкість)."""
     s = 0.0
     s += {1080: 30, 720: 18, 576: 5, 480: 2}.get(r.res, 10)
+    if r.too_big_res:
+        s -= 25                               # 4K не ховаємо, але в списку він після 1080p / 2K
     if r.is2k:                                # 2K: у H.265 — гарно; у H.264 — удвічі важче, гальмуватиме на кількох
         s += 22 if r.hevc else -10
     # H.265 більше не штрафуємо: його грають програма кінозалу і Chrome/Edge на ПК з відеокартою ≥ GTX 950 / Intel 7-го пок.
@@ -138,6 +140,9 @@ def score(r: Release, want_year: int | None = None) -> float:
 def warn_2k(release: str) -> str:
     """Попередження для 2K не в H.265 (або порожньо)."""
     p = parse_release(release or "")
+    if p["too_big_res"]:
+        return ("⚠️ Це 4K: тягнеться довго, займає багато місця і в браузері чи на слабкому телевізорі може гальмувати "
+                "або не піти зовсім. Найкраще дивитись у VLC на компі або на 4K-телевізорі.")
     if p["is2k"] and not p["hevc"]:
         return ("⚠️ Це 2K не в H.265 — потік удвічі важчий, на 3–4 глядачів може гальмувати. "
                 "Наступного разу шукай 2K з позначкою H.265 / HEVC / x265.")
@@ -145,9 +150,11 @@ def warn_2k(release: str) -> str:
 
 
 def tags_for(r: Release) -> list[str]:
-    out = ["2K" if r.is2k else f"{r.res}p" if r.res else "?p"]
+    out = ["4K" if r.too_big_res else "2K" if r.is2k else f"{r.res}p" if r.res else "?p"]
     out.append("H.265" if r.hevc else "H.264")
-    if r.is2k and not r.hevc:
+    if r.too_big_res:
+        out.append("⚠️ може гальмувати")
+    elif r.is2k and not r.hevc:
         out.append("⚠️ 2K краще в H.265")
     if r.ukr:
         out.append(f"{r.ukr}×UA" if r.ukr > 1 else "UA")

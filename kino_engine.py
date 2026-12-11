@@ -315,8 +315,6 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
     lim = _max_gb(uid)
     if size > lim * 2**30 and not pack:
         raise kino.KinoError(f"роздача {kino.gb(size)} — забагато (максимум {lim:g} ГБ)")
-    if p["too_big_res"]:
-        raise kino.KinoError("це 4K — беремо до 2K (краще H.265) або 1080p")
     if p["is3d"]:
         raise kino.KinoError("це 3D-версія — шукай звичайну")
     if dups:
@@ -356,6 +354,8 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
                (gid, title, year, kind, (tmdb or {}).get("id"), (tmdb or {}).get("poster"), (tmdb or {}).get("overview"),
                 release, size, uid, now(), "meta", info["hash"] or None, src.get("src"),
                 json.dumps(src["voices"], ensure_ascii=False) if src.get("voices") else None, src.get("grp")))
+    if p["too_big_res"]:                             # 4K — свідомо, з попередженням на сторінці (без цього воркер його не візьме)
+        db.set_meta(f"allow4k:{iid}", "1")
     try:
         await qbit().add(torrent=src.get("torrent"), url=src.get("magnet"), tag=f"k{iid}", paused=True, savepath=reuse_path)
     except (kino.KinoError, httpx.HTTPError) as e:
@@ -381,8 +381,8 @@ async def finish(db, iid: int, announce: bool = True) -> dict:
         lay = kino.layout(files)
         if not lay["videos"]:
             raise kino.KinoError("у роздачі немає відео")
-        if any(kino.RE_4K.search(v["name"]) for v in lay["videos"]) and not allow_4k(db, iid):
-            raise kino.KinoError("файли всередині — 4K")
+        if any(kino.RE_4K.search(v["name"]) for v in lay["videos"]):
+            db.set_meta(f"allow4k:{iid}", "1")       # у назві роздачі не було, а файли — 4K: теж дозволяємо, з попередженням
     except (kino.KinoError, httpx.HTTPError) as e:
         await remove(db, iid)
         _err(db, iid, str(e))
@@ -474,6 +474,46 @@ SEED_KEEP_FREE_GB = 40                                       # кінозалу 
 SEED_DAYS = 10                                               # звичайний строк
 SEED_MAX_DAYS = int(os.getenv("AUTOSEED_MAX_DAYS", "0"))     # добре роздається — тримаємо до стільки (0 — поки віддає)
 SEED_GOOD_GB_DAY = float(os.getenv("AUTOSEED_GOOD_GB", "2")) # «добре» = за останню добу віддали стільки ГБ
+SEED_WARN_H = 12                                             # за скільки годин до прибирання бот питає, що робити
+
+
+def seed_deadline(db, h: str, added: int) -> int:
+    """Коли роздачу приберуть за строком: звичайні SEED_DAYS від додавання або, якщо людина продовжила кнопкою, — пізніше."""
+    try:
+        keep = int(db.meta(f"seedkeep:{h}") or 0)
+    except ValueError:
+        keep = 0
+    return max(int(added) + SEED_DAYS * DAY, keep)
+
+
+def seed_keep(db, h: str, days: int) -> int:
+    """Лишити роздачу ще на `days` днів від зараз (бот питає за 12 год до прибирання). → новий строк."""
+    until = int(time.time()) + days * DAY
+    db.set_meta(f"seedkeep:{h}", str(until))
+    return until
+
+
+async def seed_warnings(db) -> list[dict]:
+    """Роздачі, які за ≤ SEED_WARN_H годин приберуться за строком (і не «добре роздаються», бо ті лишаються самі).
+    Про кожен строк питаємо один раз: після продовження строк новий — спитаємо знову."""
+    out = []
+    now_ = time.time()
+    for t in await qbit().all():
+        if SEED_TAG not in (t.get("tags") or "").split(", ") or (t.get("progress") or 0) < 1:
+            continue
+        h, added = t["hash"], int(t.get("added_on") or 0)
+        if not added or SEED_MAX_DAYS and added + SEED_MAX_DAYS * DAY < now_:
+            continue
+        dl = seed_deadline(db, h, added)
+        held = now_ < int(db.meta(f"seedkeep:{h}") or 0)
+        if not held and now_ - (t.get("completion_on") or now_) > 2 * DAY and (t.get("num_incomplete") or 0) < 2:
+            continue                                     # «тиха» — autoseed прибере її одразу, не за строком: питати нема коли
+        if not dl - SEED_WARN_H * 3600 <= now_ < dl or db.meta(f"seedwarn:{h}") == str(dl) or seed_good(db, h):
+            continue
+        tid = seed_tid(t)
+        out.append({"hash": h, "title": (db.meta(f"autoseed:{tid}") if tid else None) or t.get("name") or "?",
+                    "deadline": dl, "uploaded": t.get("uploaded") or 0, "kept": bool(adopted_iid(db, h))})
+    return out
 
 
 def seed_rate(db, t: dict) -> float:
@@ -590,9 +630,10 @@ async def autoseed(db, gid: int) -> list[str]:
         stuck = not done and age > 2 * DAY
         rate = seed_rate(db, t)
         # 10 днів минуло, але досі добре віддає (рейтинг!) — тримаємо далі, до SEED_MAX_DAYS
-        expired = ((SEED_MAX_DAYS and age > SEED_MAX_DAYS * DAY)
-                   or (age > SEED_DAYS * DAY and rate < SEED_GOOD_GB_DAY))
-        if expired or quiet or stuck:
+        held = now_ < int(db.meta(f"seedkeep:{t['hash']}") or 0)      # людина продовжила кнопкою — до строку не чіпаємо
+        expired = not held and ((SEED_MAX_DAYS and age > SEED_MAX_DAYS * DAY)
+                                or (age > SEED_DAYS * DAY and rate < SEED_GOOD_GB_DAY))
+        if expired or (quiet and not held) or stuck:
             kept = await _unseed(db, t)
             db.x("DELETE FROM meta WHERE key=?", (f"seedup:{t['hash']}",))
             why = (f"{int(age // DAY)} днів минуло" if expired else "більше ніхто не качає" if quiet else "не докачалось")
@@ -645,6 +686,8 @@ async def _unseed(db, t: dict) -> bool:
     h = t["hash"]
     tid = seed_tid(t)
     db.x("DELETE FROM meta WHERE key=?", (f"seedhold:{h}",))
+    for k in ("seedkeep", "seedwarn"):
+        db.x("DELETE FROM meta WHERE key=?", (f"{k}:{h}",))
     kept = bool(adopted_iid(db, h))
     if kept:
         await q.call("POST", "/torrents/removeTags", data={"hashes": h, "tags": SEED_TAG + (f",tl{tid}" if tid else "")})
@@ -667,7 +710,7 @@ async def drop_seed(db, h: str) -> bool:
 
 
 def allow_4k(db, iid: int) -> bool:
-    """4K у кінозалі — лише свідомо (забрали з автороздачі, побачивши попередження)."""
+    """4K у кінозалі дозволено з попередженням: так позначаємо записи, де є 4K (роздача, файли чи автороздача)."""
     return db.meta(f"allow4k:{iid}") == "1"
 
 

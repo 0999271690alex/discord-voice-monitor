@@ -417,6 +417,7 @@ class MonitorBot(commands.Bot):
         db.x("UPDATE sessions SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
         db.x("UPDATE presence SET end = MAX(start, ?) WHERE end IS NULL", (self.boot_last,))
         # Ігри не закриваємо: якщо після рестарту людина грає в те саме, steam_poll продовжить старий запис.
+        self.add_dynamic_items(SeedBtn)               # кнопки «лишити / прибрати» під попередженням про роздачу
         self.tree.add_command(setup_group)
         self.tree.add_command(steam_group)
         self.tree.add_command(wot_group)
@@ -5655,9 +5656,6 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
     if size and size > KINO_MAX_GB * 2**30:
         return await inter.followup.send(f"✋ Роздача {kino.gb(size)} — забагато (максимум {KINO_MAX_GB:g} ГБ). "
                                          "Пошукай легшу версію.", ephemeral=True)
-    if kino.RE_4K.search(release):
-        return await inter.followup.send("✋ Це 4K. Беремо до 2K — так і місця менше, і не гальмуватиме.",
-                                         ephemeral=True)
     try:
         await kino_make_room(g, size)
     except kino.NoSpace as e:
@@ -5674,6 +5672,8 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
                (g.id, title, year, kind, (tmdb or {}).get("id"), (tmdb or {}).get("poster"),
                 (tmdb or {}).get("overview"), release, size, inter.user.id, now_ts(), "meta", src,
                 json.dumps(voices, ensure_ascii=False) if voices else None))
+    if kino.parse_release(release)["too_big_res"]:
+        db.set_meta(f"allow4k:{iid}", "1")        # 4K свідомо, з попередженням (без цього воркер його не візьме)
     tag = f"k{iid}"
     try:
         await qbit().add(torrent=torrent, url=magnet, tag=tag, paused=True)
@@ -5699,9 +5699,9 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
         kino_set(iid, state="error", error="у роздачі немає відео")
         return await inter.followup.send("❌ У цій роздачі немає відеофайлів.", ephemeral=True)
     if any(kino.RE_4K.search(v["name"]) for v in lay["videos"]):
-        await kino_remove(iid, announce=False)
-        kino_set(iid, state="error", error="4K у назвах файлів")
-        return await inter.followup.send("✋ Файли всередині — 4K. Шукай версію 2K (H.265) або 1080p.", ephemeral=True)
+        db.set_meta(f"allow4k:{iid}", "1")        # у назві роздачі не було, а файли — 4K
+        if not kino.parse_release(release)["too_big_res"]:
+            await inter.followup.send(kino.warn_2k("2160p"), ephemeral=True)
     if kino.warn_2k(release):
         await inter.followup.send(kino.warn_2k(release), ephemeral=True)
     if lay["series"]:
@@ -5929,7 +5929,7 @@ async def kino_releases(inter: discord.Interaction, query: str, tmdb: dict | Non
                     found.setdefault(r.title, r)
             except (kino.KinoError, httpx.HTTPError, ET.ParseError) as e:
                 return await inter.followup.send(f"❌ Пошук на Толоці не вдався: {e}", ephemeral=True)
-    rels = [r for r in found.values() if not r.too_big_res and not r.is3d and r.size <= KINO_MAX_GB * 2**30]
+    rels = [r for r in found.values() if not r.is3d and r.size <= KINO_MAX_GB * 2**30]
     if tmdb and tmdb.get("kind") == "movie":
         rels = [r for r in rels if not r.series]
     if want_year:
@@ -5941,8 +5941,10 @@ async def kino_releases(inter: discord.Interaction, query: str, tmdb: dict | Non
     if not rels:
         return await inter.followup.send(
             f"😕 На Толоці не знайшов підходящих роздач для **{query}**"
-            + (f" (відкинув {skipped}: 4K, завеликі або інший рік)" if skipped else "") + ".", ephemeral=True)
-    note = f"\n-# Сховав {skipped}: 4K, 3D, понад {KINO_MAX_GB:g} ГБ або інший рік." if skipped else ""
+            + (f" (сховав {skipped}: 3D, завеликі або інший рік)" if skipped else "") + ".", ephemeral=True)
+    note = f"\n-# Сховав {skipped}: 3D, понад {KINO_MAX_GB:g} ГБ або інший рік." if skipped else ""
+    if any(r.too_big_res for r in rels[:25]):
+        note += "\n-# ⚠️ 4K довго качається і в браузері чи на слабкому ТВ може гальмувати — тоді дивись у VLC."
     if any(r.is2k for r in rels[:25]):
         note += "\n-# 2K бери з позначкою H.265 — він удвічі легший і не гальмуватиме на кількох."
     if any(r.voices for r in rels):
@@ -6547,12 +6549,78 @@ async def kino_auto_run() -> None:
         KINO_AUTO["busy"] = False
 
 
+SEED_BTNS = {"keep3": ("Лишити на 3 дні", discord.ButtonStyle.primary),
+             "keep7": ("Лишити на 7 днів", discord.ButtonStyle.primary),
+             "drop": ("Прибрати зараз", discord.ButtonStyle.danger)}
+
+
+class SeedBtn(discord.ui.DynamicItem[discord.ui.Button], template=r"seedk:(?P<act>keep3|keep7|drop):(?P<h>[0-9a-fA-F]{40,64})"):
+    """Кнопка під попередженням «роздачу приберемо за 12 год». Працює і після перезапуску бота."""
+
+    def __init__(self, act: str, h: str):
+        label, style = SEED_BTNS[act]
+        super().__init__(discord.ui.Button(label=label, style=style, custom_id=f"seedk:{act}:{h}"))
+        self.act, self.h = act, h
+
+    @classmethod
+    async def from_custom_id(cls, inter: discord.Interaction, item: discord.ui.Button, match: re.Match):
+        return cls(match["act"], match["h"])
+
+    async def callback(self, inter: discord.Interaction):
+        if not (isinstance(inter.user, discord.Member) and kino_allowed(inter.user)):
+            return await inter.response.send_message("🔒 Це можуть лише учасники кіноклубу.", ephemeral=True)
+        base = (inter.message.content or "").split("\n\n")[0]
+        await inter.response.defer()                      # qBittorrent може відповідати довше за 3 с
+        try:
+            if self.act == "drop":
+                kept = await kino_engine.drop_seed(db, self.h)
+                tail = "🗑 Роздачу прибрано" + (", у кінозалі фільм лишається." if kept else ", файли видалено.")
+            else:
+                days = 3 if self.act == "keep3" else 7
+                if not any(t.get("hash") == self.h and kino_engine.SEED_TAG in (t.get("tags") or "").split(", ")
+                           for t in await kino_engine.qbit().all()):
+                    raise kino.KinoError("цієї роздачі вже немає")
+                until = kino_engine.seed_keep(db, self.h, days)
+                tail = f"✅ Лишаю до <t:{until}:d>. За 12 годин до цього знову спитаю."
+        except kino.KinoError as e:
+            tail = f"ℹ️ {e}"
+        except httpx.HTTPError:
+            return await inter.followup.send("⚠️ Не вдалося зв'язатися з торент-клієнтом. Спробуй ще раз за хвилину.",
+                                             ephemeral=True)
+        await inter.edit_original_response(
+            content=f"{base}\n\n{tail}\n-# {discord.utils.escape_markdown(inter.user.display_name)}", view=None)
+
+
+async def seed_warn_send(gid: int) -> None:
+    """За 12 год до прибирання роздачі за строком — повідомлення в кіноканал із кнопками."""
+    g = bot.get_guild(gid)
+    s = db.settings(gid)
+    ch = g.get_channel(s["kino_channel"]) if g and s and s["kino_channel"] else None
+    if not ch:
+        log.info("seed warn: кіноканал не налаштований — попереджень про роздачі не буде")
+        return
+    for w in await kino_engine.seed_warnings(db):
+        title = discord.utils.escape_markdown(w["title"])[:100]
+        after = "У кінозалі фільм лишається." if w["kept"] else "Фільму в кінозалі немає, тож файли теж зникнуть."
+        v = discord.ui.View(timeout=None)
+        for act in SEED_BTNS:
+            v.add_item(SeedBtn(act, w["hash"]))
+        await ch.send(f"🌱 **{title}** — приберу з роздачі <t:{w['deadline']}:R> (<t:{w['deadline']}:f>), якщо нічого не натиснеш. "
+                      f"Віддали {kino.gb(w['uploaded'])}. {after}\n\nЩо робимо?", view=v,
+                      allowed_mentions=discord.AllowedMentions.none())
+        db.set_meta(f"seedwarn:{w['hash']}", str(w["deadline"]))
+
+
 @tasks.loop(hours=3)
 async def autoseed_loop():
     """Автороздача популярного з Толоки (до 20 ГБ) — для рейтингу акаунта кіноклубу."""
     gid = next((g.id for g in bot.guilds), None)
     if not gid:
         return
+    try:
+        await seed_warn_send(gid)
+    except Exception:                                  # попередження ніколи не мусить гальмувати саму автороздачу
+        log.exception("seed warn")
     try:
         for line in await kino_engine.autoseed(db, gid):
             log.info("%s", line)
@@ -6611,7 +6679,7 @@ async def kino_loop():
                     elif t["progress"] >= 1 or t["state"] in ("uploading", "stalledUP", "queuedUP", "pausedUP",
                                                                  "stoppedUP", "forcedUP"):
                         await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t),
-                                                                              "big": kino_engine.allow_4k(db, it["id"])})
+                                                                              "big": True})   # 4K дозволено: воркер не відмовляє за розміром кадру
                         kino_set(it["id"], state="processing", pct=0, seeding=1)
                     else:
                         # картку в Discord оновлюємо, коли з минулого показу набіг 1% або минула хвилина
@@ -6645,7 +6713,7 @@ async def kino_loop():
                             await qbit().delete(it["hash"], files=True)
                     elif st.get("state") == "unknown":            # воркер перезапускався — повторити
                         await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t),
-                                                                              "big": kino_engine.allow_4k(db, it["id"])})
+                                                                              "big": True})   # 4K дозволено: воркер не відмовляє за розміром кадру
                         continue
                     else:
                         new = (st.get("pct") or 0) / 100
