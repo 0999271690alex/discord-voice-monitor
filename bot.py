@@ -6125,11 +6125,15 @@ async def setup_free_games(inter: discord.Interaction, channel: discord.TextChan
                 reason=f"/setup free-games від {inter.user}")
             db.set_setting(g.id, "free_channel", channel.id)
         else:
-            await channel.set_permissions(g.default_role, send_messages=False, send_messages_in_threads=False,
-                                          create_public_threads=False, create_private_threads=False,
-                                          reason=f"/setup free-games від {inter.user}")
-            await channel.set_permissions(g.me, view_channel=True, send_messages=True, embed_links=True,
-                                          reason=f"/setup free-games від {inter.user}")
+            # set_permissions(**поля) ЗАМІНЮЄ весь overwrite цілі: приватний канал (view_channel=False для @everyone)
+            # став би видимим усім. Тому беремо наявний overwrite й міняємо в ньому лише потрібні поля.
+            ow_all = channel.overwrites_for(g.default_role)
+            ow_all.update(send_messages=False, send_messages_in_threads=False,
+                          create_public_threads=False, create_private_threads=False)
+            await channel.set_permissions(g.default_role, overwrite=ow_all, reason=f"/setup free-games від {inter.user}")
+            ow_me = channel.overwrites_for(g.me)
+            ow_me.update(view_channel=True, send_messages=True, embed_links=True)
+            await channel.set_permissions(g.me, overwrite=ow_me, reason=f"/setup free-games від {inter.user}")
     except discord.HTTPException as e:
         return await inter.followup.send(f"❌ Не вийшло: {getattr(e, 'text', '') or e}. "
                                          "Мені потрібні права «Керувати каналами» й «Керувати дозволами».", ephemeral=True)

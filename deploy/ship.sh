@@ -23,6 +23,7 @@ scp -q -i "$KEY" "$B" "$BOT_HOST:/tmp/vm.bundle" && scp -q -i "$KEY" deploy/rele
 rm -f "$B"
 $S "$BOT_HOST" "FORCE=${FORCE:-} bash /tmp/vm-release.sh /tmp/vm.bundle"
 RC=$?
+[ "$RC" -eq 0 ] || { echo "✗ сайт/бот не викладено (код $RC) — воркер кінозалу не чіпаю"; exit "$RC"; }
 
 # Воркер кінозалу (CT102)
 here=$(sha256sum kino_worker.py | cut -c1-64)

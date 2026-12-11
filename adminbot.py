@@ -330,6 +330,11 @@ async def restart_cmd(inter: discord.Interaction, service: app_commands.Choice[s
             "music": "\n-# Музика зупиниться, чергу треба буде запустити знову.",
             "admin": "\n-# Я сам перезапущусь і повернусь за кілька секунд."}.get(service.value, "")
     force = False
+    if service.value == "web":
+        _, jl = await run("journalctl", "-u", "voicemon-web", "--since", "-3 min", "--no-pager")
+        if re.search(r"api/pos|m3u8|/ws/|/sw/|m4s", jl or ""):
+            warn = "\n⚠️ **Хтось зараз дивиться кіно** — перезапуск обірве перегляд."
+            force = True
     if service.value == "worker":
         async with httpx.AsyncClient() as c:
             r = await worker(c, "GET", "/health")
