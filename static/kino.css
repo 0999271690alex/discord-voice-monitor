@@ -57,6 +57,9 @@ section + section, .card + section, section + .card { margin-top: 18px; }
 .k-toast { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: rgba(0, 0, 0, .78); color: #fff;
   border-radius: 999px; padding: 6px 14px; font-size: 14px; pointer-events: none; max-width: 90%; text-align: center; }
 .k-ctl { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.k-seek-steps { display: inline-flex; align-items: center; flex: none; }
+.k-seek-steps .k-btn + .k-btn { margin-left: 6px; }
+.k-seek-steps .k-btn, .kn-main .k-ctl .k-seek-steps .k-btn { min-width: 44px; min-height: 44px; justify-content: center; }
 .k-sp { flex: 1; }
 .k-room { background: var(--k-s2); color: var(--k-t2); border: 1px solid var(--k-line2); padding: 8px 14px; }
 .k-room[aria-pressed="true"] { background: var(--k-soft); color: var(--k-accent); border-color: rgba(198, 239, 95, .45); }

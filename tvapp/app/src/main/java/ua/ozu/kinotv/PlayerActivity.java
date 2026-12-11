@@ -58,6 +58,7 @@ import okhttp3.WebSocketListener;
 @OptIn(markerClass = UnstableApi.class)
 public class PlayerActivity extends Activity {
     static final String EXTRA_IID = "iid", EXTRA_N = "n", EXTRA_SEED = "seed";
+    private static final long SEEK_STEP_MS = 20_000;
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private ExoPlayer player;
@@ -167,8 +168,8 @@ public class PlayerActivity extends Activity {
                 // вбудований розкодовувач не запустився (слабкий ТВ, HEVC/HDR) — пробувати наступний, а не падати
                 .setEnableDecoderFallback(true);
         player = new ExoPlayer.Builder(this, rf)
-                .setSeekBackIncrementMs(10_000)
-                .setSeekForwardIncrementMs(10_000)
+                .setSeekBackIncrementMs(SEEK_STEP_MS)
+                .setSeekForwardIncrementMs(SEEK_STEP_MS)
                 .build();
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                 .setPreferredAudioLanguages("uk", "en")

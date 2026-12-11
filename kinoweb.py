@@ -40,6 +40,16 @@ LAN_URL = os.getenv("KINO_LAN_URL", "").rstrip("/")
 MEDIA_TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".m4s": "video/iso.segment", ".mp4": "video/mp4",
                ".vtt": "text/vtt; charset=utf-8"}
 RE_FILE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+SEEK_STEP = 20
+
+
+def seek_buttons(group_id: str) -> str:
+    return (f'<span class="k-seek-steps" id="{group_id}" data-seconds="{SEEK_STEP}">'
+            f'<button type="button" class="k-btn" data-seek-dir="-1" aria-label="Назад на {SEEK_STEP} секунд">−{SEEK_STEP} с</button>'
+            f'<button type="button" class="k-btn" data-seek-dir="1" aria-label="Уперед на {SEEK_STEP} секунд">+{SEEK_STEP} с</button>'
+            '</span>')
+
+
 LOGIN_EMOJI = "🍿🎬🎞️📺🍕🌭🥤🎟️🦖🐙🚀🎸🍩🦊🐸🌵"
 
 core.db.c.executescript("""
@@ -683,7 +693,8 @@ async def kino_seed_page(request: Request, h: str):
                   # кнопки — поверх низу відео (як у звичайних плеєрах): під час перегляду ховаються через 3 с
                   '<div class="k-ctl k-swctl" id="kswctl" hidden>'
                   '<button type="button" class="k-btn" id="kswplay" aria-label="Пауза або далі">▶</button>'
-                  '<span class="k-swt" id="kswtime">0:00</span>'
+                  + seek_buttons("kswsteps")
+                  + '<span class="k-swt" id="kswtime">0:00</span>'
                   '<input type="range" id="kswbar" min="0" max="1000" value="0" aria-label="Перемотка" class="k-swbar">'
                   '<span class="k-swt" id="kswdur">0:00</span>'
                   + ('<label class="k-sel">📺 <select id="kswep" aria-label="Серія"></select></label>' if len(eps) > 1 else "")
@@ -1105,6 +1116,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 <div class="k-ctl">
  <button type="button" class="k-room" id="kroom" aria-pressed="true" title="Пауза, перемотка й старт — у всіх однаково">👥 Разом</button>
  <span class="k-peers" id="kpeers"></span>
+ {seek_buttons("ksteps")}
  <span class="k-sp"></span>
  <label class="k-sel">🔊 <select id="kaudio" aria-label="Озвучка">{audio_opts}</select></label>
  <label class="k-sel">💬 <select id="ksubs" aria-label="Субтитри">{sub_opts}</select></label>

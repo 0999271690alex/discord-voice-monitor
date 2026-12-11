@@ -1,4 +1,17 @@
 /* Кінозал: пошук у каталозі, очікування входу через ЛС, плеєр і спільний перегляд. */
+function kinoSeekSteps(group, seekBy) {
+  var step = +group.dataset.seconds;
+  function move(dir) { seekBy(dir * step); }
+  group.querySelectorAll('[data-seek-dir]').forEach(function (button) {
+    button.addEventListener('click', function () { move(+button.dataset.seekDir); });
+  });
+  if ('mediaSession' in navigator) {
+    try { navigator.mediaSession.setActionHandler('seekbackward', function () { move(-1); }); } catch (e) {}
+    try { navigator.mediaSession.setActionHandler('seekforward', function () { move(1); }); } catch (e) {}
+  }
+  return move;
+}
+
 (function () {
   // смуга фільму: колір постера (CSP не дає inline-стилів — ставимо змінну з JS)
   var hero = document.getElementById('khero');
@@ -536,12 +549,21 @@
       }
     });
   }
-  if ('mediaSession' in navigator) {                    // віконце, шторка й екран блокування: назва і ±10 с
+  var seekStep = kinoSeekSteps(document.getElementById('ksteps'), function (delta) {
+    var end = isFinite(v.duration) && v.duration > 0 ? v.duration : dur0;
+    if (v.readyState && end > 0) v.currentTime = Math.max(0, Math.min(v.currentTime + delta, end));
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.target !== v || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    e.stopPropagation();                              // обробити до нативних кнопок Chrome
+    seekStep(e.key === 'ArrowLeft' ? -1 : 1);
+  }, true);
+  if ('mediaSession' in navigator) {                    // назва у віконці, шторці й на екрані блокування
     try {
       var ttl = (document.querySelector('.k-hero h1, .k-h1') || {}).textContent || document.title;
       if (window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: ttl.trim(), artist: 'Кінозал' });
-      navigator.mediaSession.setActionHandler('seekbackward', function () { v.currentTime = Math.max(0, v.currentTime - 10); });
-      navigator.mediaSession.setActionHandler('seekforward', function () { v.currentTime = v.currentTime + 10; });
     } catch (e) {}
   }
 
@@ -1012,6 +1034,10 @@
     load(t, play, true);
   }
 
+  var seekStep = kinoSeekSteps(document.getElementById('kswsteps'), function (delta) {
+    wake();
+    seekTo(pos() + delta);
+  });
   bPlay.addEventListener('click', toggle);
   bar.addEventListener('input', function () { dragging = true; tEl.textContent = fmt(bar.value / 1000 * info.dur); });
   bar.addEventListener('change', function () { dragging = false; wake(); seekTo(bar.value / 1000 * info.dur); });
@@ -1095,8 +1121,8 @@
   document.addEventListener('keydown', function (e) {
     if (!info || /INPUT|SELECT|TEXTAREA/.test((e.target || {}).tagName || '')) return;
     if (e.key === ' ' || e.key === 'k') { e.preventDefault(); toggle(); }
-    else if (e.key === 'ArrowRight') { e.preventDefault(); seekTo(pos() + 10); }
-    else if (e.key === 'ArrowLeft') { e.preventDefault(); seekTo(Math.max(0, pos() - 10)); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); seekStep(1); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); seekStep(-1); }
     else if (e.key === 'f') full.click();
     else if (e.key === 'm' && mute) mute.click();
     else if (e.key === 'ArrowUp' && vol) { e.preventDefault(); volSet((v.muted ? 0 : v.volume) + 0.1); }
