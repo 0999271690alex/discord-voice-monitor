@@ -262,7 +262,7 @@ public class PlayerActivity extends Activity {
         showSkip(0);
         savePos(true);
         closeWs();
-        iid = nextIid;
+        loadIid = nextIid;                                       // iid міняємо лише в start(), коли нове відео вже встановлене
         load(nextN);
     }
 
@@ -332,10 +332,12 @@ public class PlayerActivity extends Activity {
 
     // ── Завантаження серії ──────────────────────────────────────────────────
 
+    private int loadIid;                   // iid наступної серії, поки її ще вантажимо (0 — немає)
+
     private String apiPath(Integer which) {
         return seed != null
                 ? "/kino/api/seedplay/" + seed + (which != null ? "?i=" + which : "")
-                : "/kino/api/play/" + iid + (which != null ? "?n=" + which : "");
+                : "/kino/api/play/" + (loadIid != 0 ? loadIid : iid) + (which != null ? "?n=" + which : "");
     }
 
     private void load(Integer which) {
@@ -354,6 +356,7 @@ public class PlayerActivity extends Activity {
         if (closed) return;
         try {
             n = j.getInt("n");
+            if (loadIid != 0) { iid = loadIid; loadIid = 0; }
             me = j.optString("me", "");
             nextN = j.isNull("next") ? null : j.getInt("next");
             nextIid = j.isNull("next_iid") ? iid : j.getInt("next_iid");
@@ -363,7 +366,7 @@ public class PlayerActivity extends Activity {
             intro = ia != null && ia.length() == 2 && ia.getDouble(1) > ia.getDouble(0)
                     ? new double[]{ia.getDouble(0), ia.getDouble(1)} : null;
             outro = j.isNull("outro") ? 0 : j.optDouble("outro", 0);
-            introDismissed = nextDismissed = switching = false;
+            introDismissed = nextDismissed = false;              // switching знімаємо нижче, коли нове відео вже в плеєрі
             showSkip(0);
             errTries = 0;
             reloading = false;
@@ -393,6 +396,7 @@ public class PlayerActivity extends Activity {
                     .build();
             ignore(1500);
             player.setMediaItem(item, (long) ((keepAt != null ? keepAt : resume) * 1000));
+            switching = false;
             keepAt = null;
             player.setPlayWhenReady(false);
             player.prepare();
@@ -525,7 +529,7 @@ public class PlayerActivity extends Activity {
     private static final double FAR = 4.0;
 
     private void apply(String why) {
-        apply(why, "");
+        apply(why, false);
     }
 
     /**
@@ -533,12 +537,12 @@ public class PlayerActivity extends Activity {
      * Стрибаємо лише на дію людини; решту (load, join, leave…) доганяє tick — плавно або стрибком із запасом.
      * Свій же перемот, що повернувся від сервера, — не стрибаємо вдруге, лише ▶/⏸.
      */
-    private void apply(String why, String by) {
+    private void apply(String why, boolean own) {
         if (st == null || player.getPlaybackState() == Player.STATE_IDLE || problem || bg) return;
         ignore(600);
         double exp = expected();
         boolean act = "play".equals(why) || "pause".equals(why) || "seek".equals(why) || "resume".equals(why);
-        boolean mine = "seek".equals(why) && !me.isEmpty() && me.equals(by);
+        boolean mine = "seek".equals(why) && own;
         if (act && !mine && Math.abs(pos() - exp) > 1.0) {
             diag("jump", pos() - exp, why);
             jump(exp + (st.playing ? 1 : 0), false);   // +1 с на довантаження
@@ -580,6 +584,7 @@ public class PlayerActivity extends Activity {
     };
 
     private void savePos(boolean force) {
+        if (switching) return;                             // перехід на іншу серію: плеєр ще зі старою позицією
         long d = player.getDuration();
         double dur = d != C.TIME_UNSET && d > 0 ? d / 1000.0 : dur0;
         double p = pos();
@@ -649,6 +654,7 @@ public class PlayerActivity extends Activity {
         ws = null;
         open = false;
         st = null;
+        myCid = 0;
         player.setPlaybackSpeed(1f);
         if (code == 4403) {
             // сервер так само (403, не 401) відповідає, коли вхід закінчився: перевіряємо, чи сесія ще жива
@@ -678,6 +684,7 @@ public class PlayerActivity extends Activity {
         ws = null;
         open = false;
         st = null;
+        myCid = 0;
     }
 
     private static JSONObject obj(Object... kv) {
@@ -705,6 +712,7 @@ public class PlayerActivity extends Activity {
             rttMs = SystemClock.elapsedRealtime() - d.optLong("c");
             return;
         }
+        if ("welcome".equals(t)) { myCid = d.optInt("cid", 0); return; }
         if (!"state".equals(t)) return;
         boolean playing = d.optBoolean("playing");
         // hold (нові сервери): годинник кімнати стоїть на pos ще hold с від відправки; до нас лист ішов ~rtt/2.
@@ -734,7 +742,7 @@ public class PlayerActivity extends Activity {
                 toast("🚪 " + (nm == null || nm.isEmpty() ? "Хтось" : nm) + " вийшов(-ла)");
                 break;
             }
-        } else if (!by.isEmpty() && !"0".equals(by) && !by.equals(me)) {
+        } else if (!by.isEmpty() && !"0".equals(by) && !isMine(d, by)) {
             String name = d.optString("byName");
             if ("pause".equals(why)) toast("⏸ " + name + " — пауза");
             else if ("play".equals(why)) toast("▶ " + name + " — далі");
@@ -754,7 +762,16 @@ public class PlayerActivity extends Activity {
                 toast("👥 З тобою дивляться: " + (now.size() - 1));
             }
         }
-        apply(why, by);
+        apply(why, isMine(d, by));
+    }
+
+    private int myCid;                     // id нашого з'єднання з кімнатою (з «welcome»); 0 — ще не знаємо
+
+    /** Дія наша? За id з'єднання (той самий акаунт може бути й на ПК); старий сервер cid не шле — тоді за автором. */
+    private boolean isMine(JSONObject d, String by) {
+        int cid = d.optInt("cid", -1);
+        if (myCid != 0 && cid != -1) return cid == myCid;
+        return !me.isEmpty() && me.equals(by);
     }
 
     // ── Діагностика: коли чекали завантаження або стрибали — у журнал сайту ───
