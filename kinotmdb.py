@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import os
+import re
 import time
 
 import httpx
@@ -24,6 +26,12 @@ API = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p/"
 TTL_INFO = 2 * 86400          # дата наступної серії змінюється — оновлюємо раз на дві доби
 TTL_SEASON = 7 * 86400
+TTL_IMDB = 7 * 86400
+OMDB_DAILY_LIMIT = 800
+_omdb_lock = asyncio.Lock()
+_omdb_connections = asyncio.Semaphore(16)
+_omdb_retry: dict[str, float] = {}
+_omdb_tasks: dict[str, asyncio.Task] = {}
 MONTHS = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня",
           "листопада", "грудня"]
 _locks: dict[str, asyncio.Lock] = {}
@@ -149,7 +157,82 @@ async def info(it) -> dict | None:
         return None
     kind = it["kind"] or "movie"
     # «:3» — новий формат: серії акторів, «схоже» без старого (старий кеш не підхоплюємо)
-    return await _cached(f"{kind}:{it['tmdb_id']}:3", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
+    result = await _cached(f"{kind}:{it['tmdb_id']}:3", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
+    return await with_imdb_rating(result)
+
+
+async def with_imdb_rating(info: dict | None) -> dict | None:
+    """Не затримувати сторінку, якщо зовнішній сервіс повільний."""
+    imdb = (info or {}).get("imdb")
+    if not os.getenv("OMDB_API_KEY", "").strip() or not isinstance(imdb, str) or not re.fullmatch(r"tt[0-9]{1,12}", imdb):
+        return info
+    task = _omdb_tasks.get(imdb)
+    if task is None:
+        if len(_omdb_tasks) >= 64:
+            return info
+        task = asyncio.create_task(_load_imdb_rating(info))
+        _omdb_tasks[imdb] = task
+        def finished(done):
+            _omdb_tasks.pop(imdb, None)
+            if not done.cancelled():
+                done.exception()  # помилку фонового запиту не виводимо разом з URL ключа
+        task.add_done_callback(finished)
+    try:
+        data = await asyncio.wait_for(asyncio.shield(task), 0.35)
+        return {**info, "imdb_rating": data.get("imdb_rating")}
+    except asyncio.TimeoutError:
+        return {**info, "imdb_pending": True}
+
+
+async def _load_imdb_rating(info: dict | None) -> dict | None:
+    """Додає оцінку IMDb за наявності OMDB_API_KEY; окремий кеш не змінює кеш TMDB."""
+    key = os.getenv("OMDB_API_KEY", "").strip()
+    imdb = (info or {}).get("imdb")
+    if not key or not isinstance(imdb, str) or not re.fullmatch(r"tt[0-9]{1,12}", imdb):
+        return info
+    cache_key = "omdb:" + imdb
+    now = time.time()
+    async with _omdb_lock:
+        rows = core.db.q("SELECT data, ts FROM kino_tmdb WHERE key=?", (cache_key,))
+        if rows and now - rows[0]["ts"] < TTL_IMDB:
+            return {**info, "imdb_rating": json.loads(rows[0]["data"]).get("rating")}
+        rating = json.loads(rows[0]["data"]).get("rating") if rows else None
+        if now < _omdb_retry.get(cache_key, 0):
+            return {**info, "imdb_rating": rating}
+        # Запас для інших клієнтів того самого безкоштовного ключа.
+        budget_key = f"omdb-budget:{int(now // 86400)}"
+        budget = core.db.q("SELECT data FROM kino_tmdb WHERE key=?", (budget_key,))
+        used = json.loads(budget[0]["data"]).get("n", 0) if budget else 0
+        if used >= OMDB_DAILY_LIMIT:
+            return {**info, "imdb_rating": rating}
+        core.db.x("INSERT OR REPLACE INTO kino_tmdb(key, data, ts) VALUES(?,?,?)",
+                  (budget_key, json.dumps({"n": used + 1}), int(now)))
+    try:
+        # Прямий транспорт не пише URL з ключем у стандартний журнал httpx.
+        request = httpx.Request("GET", "https://www.omdbapi.com/", params={"apikey": key, "i": imdb})
+        async with _omdb_connections:
+            async with httpx.AsyncHTTPTransport(retries=0) as transport:
+                response = await asyncio.wait_for(transport.handle_async_request(request), 8)
+                try:
+                    body = await asyncio.wait_for(response.aread(), 8)
+                finally:
+                    await response.aclose()
+        if response.status_code != 200:
+            raise ValueError("OMDb unavailable")
+        payload = json.loads(body)
+        if payload.get("Response") != "True":
+            raise ValueError("OMDb rejected request")
+        value = payload.get("imdbRating")
+        value = float(value) if value and value != "N/A" else None
+        if value is not None and not 0 <= value <= 10:
+            value = None
+        rating = value
+        core.db.x("INSERT OR REPLACE INTO kino_tmdb(key, data, ts) VALUES(?,?,?)",
+                  (cache_key, json.dumps({"rating": rating}), int(time.time())))
+        _omdb_retry.pop(cache_key, None)
+    except (httpx.HTTPError, asyncio.TimeoutError, ValueError, TypeError, KeyError, AttributeError):
+        _omdb_retry[cache_key] = time.time() + 3600
+    return {**info, "imdb_rating": rating}
 
 
 def _generic(name: str, n: int) -> bool:
@@ -334,6 +417,9 @@ def facts(tm: dict | None) -> str:
     if tm.get("rating") and tm.get("votes", 0) >= 20:
         r = f'{tm["rating"]:.1f}'.replace(".", ",")
         bits.append(f'<span class="k-rate" title="Оцінка на TMDB, {tm["votes"]} голосів">★ {r}</span>')
+    if tm.get("imdb_rating") is not None:
+        r = f'{tm["imdb_rating"]:.1f}'.replace(".", ",")
+        bits.append(f'<span class="k-rate" title="Оцінка на IMDb">★ {r} IMDb</span>')
     if tm.get("cert"):
         bits.append(f'<span class="k-cert" title="Вікове обмеження">{esc(tm["cert"])}</span>')
     if tm.get("genres"):
@@ -347,8 +433,16 @@ def facts(tm: dict | None) -> str:
     links.append(f'<a href="https://www.themoviedb.org/{"tv" if tm["kind"] == "series" else "movie"}/{tm["id"]}" '
                  'target="_blank" rel="noopener noreferrer">TMDB ↗</a>')
     tag = f'<p class="k-tagline">«{esc(tm["tagline"])}»</p>' if tm.get("tagline") else ""
-    return (f'{tag}<p class="k-facts">{" · ".join(bits)}</p>'
+    pending = imdb_placeholder(tm)
+    return (f'{tag}<p class="k-facts">{" · ".join(bits)}{pending}</p>'
             f'<p class="k-ext small">{" · ".join(links)}</p>')
+
+
+def imdb_placeholder(tm: dict | None) -> str:
+    """Позначка для оновлення оцінки, коли фоновий запит завершиться."""
+    if not tm or not tm.get("imdb_pending") or not re.fullmatch(r"tt[0-9]{1,12}", tm.get("imdb") or ""):
+        return ""
+    return f'<span data-imdb-rating="{tm["imdb"]}" hidden></span>'
 
 
 def next_air(tm: dict | None) -> str:

@@ -1346,7 +1346,23 @@ async def tmdb_page_data(kind: str, tid: int) -> tuple[dict | None, dict | None]
     basic, info = await asyncio.gather(
         kinotmdb._cached(f"basic:{kind}:{tid}", kinotmdb.TTL_INFO, lambda c: _fetch_basic(c, kind, tid)),
         kinotmdb._cached(f"{kind}:{tid}:3", kinotmdb.TTL_INFO, lambda c: kinotmdb._fetch_info(c, kind, tid)))
-    return basic, info
+    return basic, await kinotmdb.with_imdb_rating(info)
+
+
+@app.get("/kino/api/imdb-rating/{imdb}")
+async def imdb_rating_api(request: Request, imdb: str):
+    user, deny = await K.kgate(request)
+    if deny:
+        return JSONResponse({"pending": False}, status_code=403)
+    if not re.fullmatch(r"tt[0-9]{1,12}", imdb):
+        return JSONResponse({"pending": False}, status_code=400)
+    rows = core.db.q("SELECT data FROM kino_tmdb WHERE key=?", ("omdb:" + imdb,))
+    try:
+        rating = json.loads(rows[0]["data"]).get("rating") if rows else None
+    except (ValueError, AttributeError, TypeError):
+        rating = None
+    return JSONResponse({"rating": rating, "pending": imdb in kinotmdb._omdb_tasks},
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/kino/t/{kind}/{tid:int}", response_class=HTMLResponse)
@@ -1378,6 +1394,8 @@ async def kino_tmdb_page(request: Request, kind: str, tid: int):
              (f"{basic['seasons']} сез. · {basic['episodes']} сер." if series and basic.get("seasons") else
               K.fmt_hours(runtime * 60) if runtime else ""),
              f"★ {str(info['rating']).replace('.', ',')} TMDB" if info.get("rating") else "", info.get("cert") or ""]
+    if info.get("imdb_rating") is not None:
+        facts.append(f"★ {str(info['imdb_rating']).replace('.', ',')} IMDb")
     facts_s = " · ".join(f for f in facts if f)
     bd = info.get("backdrop")
     img = (f'<img class="kn-bd" src="{esc(bd)}" alt="" decoding="async">' if bd else
@@ -1396,7 +1414,7 @@ async def kino_tmdb_page(request: Request, kind: str, tid: int):
             '<span class="kn-q" tabindex="0" aria-label="Звідки ця сторінка">?<span role="tooltip">Сторінку зібрано щойно з TMDB: '
             'опис, актори, трейлер. Самого фільму на сервері ще нема — натисни «Скачати нам», вибери варіант із Толоки, '
             'і бот почне качати.</span></span></span>'
-            f'<h1>{esc(basic["title"])}</h1><div class="kn-facts">{esc(facts_s)}</div>'
+            f'<h1>{esc(basic["title"])}</h1><div class="kn-facts">{esc(facts_s)}{kinotmdb.imdb_placeholder(info)}</div>'
             + (f'<p class="kn-ov">{esc(basic["overview"])}</p>' if basic.get("overview") else "")
             + f'<div class="kn-acts"><a class="kn-btn kn-pri" href="#get">⬇ Скачати нам</a>{tr_btn}{later}</div></div>'
             '<div class="kn-trbox" id="kntrbox" hidden><button type="button" class="kn-btn kn-ghost kn-trx" id="kntrx">✕ Закрити трейлер</button></div>'

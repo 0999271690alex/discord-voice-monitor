@@ -6,6 +6,26 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
 (function () {
   'use strict';
 
+  // Оцінка може прийти після показу сторінки, якщо OMDb відповідає повільно.
+  var imdbNode = document.querySelector('[data-imdb-rating]');
+  if (imdbNode && window.fetch) {
+    var imdbId = imdbNode.getAttribute('data-imdb-rating'), imdbTries = 0;
+    function checkImdb() {
+      if (++imdbTries > 65) return;
+      fetch('/kino/api/imdb-rating/' + encodeURIComponent(imdbId), { credentials: 'same-origin' })
+        .then(function (r) { if (!r.ok) throw new Error('unavailable'); return r.json(); })
+        .then(function (data) {
+          if (typeof data.rating === 'number' && isFinite(data.rating)) {
+            imdbNode.textContent = ' · ★ ' + data.rating.toFixed(1).replace('.', ',') + ' IMDb';
+            imdbNode.hidden = false;
+          } else if (data.pending) {
+            window.setTimeout(checkImdb, 1500);
+          }
+        }).catch(function () {});
+    }
+    window.setTimeout(checkImdb, 500);
+  }
+
   // ── пошук ──
   var sov = document.getElementById('knsov');
   var q = document.getElementById('knq');
