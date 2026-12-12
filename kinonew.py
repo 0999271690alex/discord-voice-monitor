@@ -2134,9 +2134,47 @@ async def kino_report(request: Request):
 
 # ─── Сторінка роздачі ───────────────────────────────────────────────────────
 
+def seed_collection(parts: list[dict], lst: list[dict]) -> str:
+    """Окремий ряд фільмів колекції; посилання зберігають перевірку доступу."""
+    if not parts:
+        return ""
+    ours = {}
+    for row in core.db.q(
+        "SELECT id, tmdb_id, state FROM kino_items WHERE guild_id=? AND kind='movie' "
+        "AND state IN ('ready','processing','downloading') AND tmdb_id IS NOT NULL "
+        "ORDER BY state='ready' DESC, id", (W.guild_id(),)
+    ):
+        ours.setdefault(row["tmdb_id"], row)
+    available = {}
+    for seed in lst:
+        it, _ = K.seed_item(seed)
+        if it["kind"] == "movie" and it["tmdb_id"]:
+            available.setdefault(it["tmdb_id"], seed)
+    items = []
+    for part in parts:
+        tid = part["id"]
+        row = ours.get(tid)
+        seed = available.get(tid)
+        if row:
+            ready = row["state"] == "ready"
+            href = f'/kino/{row["id"]}' if ready else f'/kino/manage/{row["id"]}'
+            status = "У кінозалі" if ready else ("Завантажується" if row["state"] == "downloading" else "Готується")
+        elif seed:
+            href = f'/kino/seed/{seed["hash"]}'
+            status = "Роздаємо" if seed.get("progress", 0) >= 1 else "Завантажується"
+        else:
+            href = f"/kino/t/movie/{tid}"
+            status = "Шукати роздачу"
+        item = {"id": tid, "title": part["title"], "year": part.get("year"), "poster": part.get("poster")}
+        items.append(card(href, item, sub=" · ".join(str(x) for x in (part.get("year"), status) if x)))
+    return ('<section class="kn-sec" aria-label="Фільми франшизи"><h2>Інші фільми франшизи</h2>'
+            f'<div class="kn-grid">{"".join(items)}</div></section>')
+
+
 def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: dict | None, sub: str, until: str, good: bool,
               gone: str, pct: int, player: str, qual: str, extra: str, voices: list, warn4k: str, up: str, vids: list,
-              color: str, tok: str, vlc: str, can_drop: bool) -> str:
+              color: str, tok: str, vlc: str, can_drop: bool, collection: list[dict] | None = None,
+              collection_pending: bool = False) -> str:
     """Як сторінка фільму: банер з «▶ Дивитись разом» і «Забрати назавжди», «тимчасово» — підказкою «?»,
     плеєр роздачі (той самий, з kino.js) на місці банера, решта — вкладки."""
     h = x["hash"]
@@ -2225,5 +2263,9 @@ def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: 
     pane_html = "".join(f'<section class="kn-pane" role="tabpanel" id="knpane-{k}" data-pane="{k}" aria-labelledby="kntab-{k}">'
                         f'{panes[k]}</section>' for k, _ in tabs)
     pane_html = calm(pane_html)
+    franchise = seed_collection(collection or [], lst)
+    if collection_pending:
+        franchise = f'<div data-seed-collection="{esc(h)}">{franchise}</div>'
     return (f'{K.take_flash(request)}{stage}' + (f'<div class="kn-vars">{variants}</div>' if variants else "")
+            + franchise
             + f'{tab_html}<div class="kn-panes">{pane_html}</div>{report_dialog(name + " · роздача")}')

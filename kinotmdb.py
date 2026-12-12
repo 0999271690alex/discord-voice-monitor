@@ -32,6 +32,7 @@ _omdb_lock = asyncio.Lock()
 _omdb_connections = asyncio.Semaphore(16)
 _omdb_retry: dict[str, float] = {}
 _omdb_tasks: dict[str, asyncio.Task] = {}
+_collection_tasks: dict[int, asyncio.Task] = {}
 MONTHS = ["січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня",
           "листопада", "грудня"]
 _locks: dict[str, asyncio.Lock] = {}
@@ -159,6 +160,59 @@ async def info(it) -> dict | None:
     # «:3» — новий формат: серії акторів, «схоже» без старого (старий кеш не підхоплюємо)
     result = await _cached(f"{kind}:{it['tmdb_id']}:3", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
     return await with_imdb_rating(result)
+
+
+async def collection(tid: int) -> tuple[list[dict], bool]:
+    """Інші фільми з колекції TMDB; повільний сервіс не затримує сторінку."""
+    if not kino.TMDB_TOKEN or not isinstance(tid, int) or tid <= 0:
+        return [], False
+
+    async def load():
+        async def movie_data(c):
+            data = await _get(c, f"/movie/{tid}", language="uk-UA")
+            if data is None:
+                return None
+            return {"collection": (data.get("belongs_to_collection") or {}).get("id")}
+        movie = await _cached(f"collection-movie:{tid}", TTL_SEASON, movie_data)
+        cid = (movie or {}).get("collection")
+        if not isinstance(cid, int) or cid <= 0:
+            return []
+
+        async def collection_data(c):
+            data = await _get(c, f"/collection/{cid}", language="uk-UA")
+            if data is None:
+                return None
+            parts = []
+            for r in data.get("parts") or []:
+                if not isinstance(r, dict) or not isinstance(r.get("id"), int) or r["id"] <= 0:
+                    continue
+                title = r.get("title") or r.get("original_title")
+                if not isinstance(title, str) or not title.strip():
+                    continue
+                poster = r.get("poster_path")
+                parts.append({"id": r["id"], "title": title.strip(), "year": _year(r.get("release_date")),
+                              "date": r.get("release_date") or "",
+                              "poster": IMG + "w342" + poster if isinstance(poster, str) and poster.startswith("/") else None})
+            parts.sort(key=lambda part: (part["date"] or "9999", part["id"]))
+            return {"parts": parts}
+        data = await _cached(f"collection:{cid}", TTL_SEASON, collection_data)
+        return [part for part in (data or {}).get("parts", []) if part.get("id") != tid]
+
+    task = _collection_tasks.get(tid)
+    if task is None:
+        task = asyncio.create_task(load())
+        _collection_tasks[tid] = task
+        def done(finished):
+            _collection_tasks.pop(tid, None)
+            if not finished.cancelled():
+                finished.exception()
+        task.add_done_callback(done)
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), 2.0), False
+    except asyncio.TimeoutError:
+        return [], True
+    except (httpx.HTTPError, ValueError, TypeError, KeyError):
+        return [], False
 
 
 async def with_imdb_rating(info: dict | None) -> dict | None:

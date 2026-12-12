@@ -710,11 +710,36 @@ async def kino_seed_page(request: Request, h: str):
     if not extra:
         extra = '<section class="card"><p class="muted">Про цей реліз TMDB нічого не знає — глянь опис на Толоці.</p></section>'
     qual = await seed_quality(x)
+    collection, collection_pending = (await kinotmdb.collection(int(it["tmdb_id"]))
+                                      if it["kind"] == "movie" and it["tmdb_id"] else ([], False))
     body = kinonew.seed_page(request, x, it, lst, name=name, tm=tm, sub=sub, until=until, good=good, gone=gone,
                              pct=pct, player=player, qual=qual, extra=extra, voices=voices, warn4k=warn4k, up=up,
                              vids=vids, color=color, tok=tok, vlc=seed_vlc_url(user["id"], h) if pct >= 100 else "",
-                             can_drop=not kino_limited(user["id"]))
+                             can_drop=not kino_limited(user["id"]), collection=collection,
+                             collection_pending=collection_pending)
     return kpage(name, body, user)
+
+
+@app.get("/kino/api/seed-collection/{h}")
+async def seed_collection_api(request: Request, h: str):
+    user, deny = await kgate(request)
+    if deny or not re.fullmatch(r"[0-9a-f]{40}", h):
+        return JSONResponse({"pending": False}, status_code=403)
+    try:
+        lst = await asyncio.wait_for(kino_engine.seed_list(core.db), 15)
+    except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError, ValueError):
+        return JSONResponse({"pending": False}, status_code=503)
+    x = next((row for row in lst if row["hash"] == h), None)
+    if not x:
+        return JSONResponse({"pending": False}, status_code=404)
+    it, _ = seed_item(x)
+    tid = it.get("tmdb_id")
+    if it["kind"] != "movie" or not tid:
+        return JSONResponse({"pending": False})
+    parts, pending = await kinotmdb.collection(int(tid))
+    return JSONResponse({"html": kinonew.seed_collection(parts, lst),
+                         "pending": pending},
+                        headers={"Cache-Control": "no-store"})
 
 
 async def seed_quality(x: dict) -> str:

@@ -6,6 +6,21 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
 (function () {
   'use strict';
 
+  var collectionNode = document.querySelector('[data-seed-collection]');
+  if (collectionNode && window.fetch) {
+    var collectionHash = collectionNode.getAttribute('data-seed-collection'), collectionTries = 0;
+    function checkCollection() {
+      if (++collectionTries > 20) return;
+      fetch('/kino/api/seed-collection/' + encodeURIComponent(collectionHash), { credentials: 'same-origin' })
+        .then(function (r) { if (!r.ok) throw new Error('unavailable'); return r.json(); })
+        .then(function (data) {
+          if (data.html) collectionNode.innerHTML = data.html;
+          if (data.pending) window.setTimeout(checkCollection, 1500);
+        }).catch(function () {});
+    }
+    window.setTimeout(checkCollection, 500);
+  }
+
   // Оцінка може прийти після показу сторінки, якщо OMDb відповідає повільно.
   var imdbNode = document.querySelector('[data-imdb-rating]');
   if (imdbNode && window.fetch) {
