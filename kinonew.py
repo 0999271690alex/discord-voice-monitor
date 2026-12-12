@@ -1559,6 +1559,56 @@ def calm(body: str, bd: str | None = None) -> str:
     return body
 
 
+def film_versions(it) -> str:
+    """Доступні релізи того самого фільму. Кожен зберігає власну кімнату й прогрес."""
+    if it["kind"] != "movie" or not it["tmdb_id"]:
+        return ""
+    rows = core.db.q(
+        "SELECT * FROM kino_items WHERE guild_id=? AND kind='movie' AND tmdb_id=? "
+        "AND state IN ('ready','downloading','processing') ORDER BY id",
+        (it["guild_id"], it["tmdb_id"]),
+    )
+    # Одна роздача може мати кілька записів — це не різні версії.
+    current_key = kino_engine.group_key(it)
+    by_group = {current_key: it}
+    for row in rows:
+        key = kino_engine.group_key(row)
+        if key not in by_group:
+            by_group[key] = row
+    variants = sorted(by_group.values(), key=lambda row: row["id"])
+    if len(variants) < 2:
+        return ""
+    result = []
+    for index, row in enumerate(variants, 1):
+        files = K.meta_of(row).get("files") or []
+        video = files[0] if files and isinstance(files[0], dict) else {}
+        width, height = video.get("width") or 0, video.get("height") or 0
+        release = row["release"] or ""
+        parsed = kino.parse_release(release)
+        if width and height:
+            quality = "4K" if width > 3000 or height > 1600 else K.quality(video)
+        else:
+            quality = "4K" if parsed["too_big_res"] else (f'{parsed["res"]}p' if parsed["res"] else "Якість невідома")
+        size = kino.gb(row["size"]) if row["size"] else ""
+        label = " · ".join(part for part in (quality, size) if part)
+        state = row["state"]
+        status = "Обрано" if row["id"] == it["id"] else ("Готово" if state == "ready" else
+                                                        "Завантажується" if state == "downloading" else "Готується")
+        # Номер допомагає розрізнити релізи з однаковою якістю та розміром.
+        caption = f"Версія {index}: {label}"
+        title = f' title="{esc(release)}"' if release else ""
+        if row["id"] == it["id"]:
+            result.append(f'<span class="kn-version kn-version-current" aria-current="page"{title}>'
+                          f'{esc(caption)} <small>{status}</small></span>')
+        else:
+            href = f'/kino/{row["id"]}' if state == "ready" else f'/kino/manage/{row["id"]}'
+            result.append(f'<a class="kn-version kn-btn kn-ghost" href="{href}"{title}>'
+                          f'{esc(caption)} <small>{status}</small></a>')
+    return ('<nav class="kn-versions" aria-label="Версії фільму"><span class="kn-versions-title">Версія фільму</span>'
+            f'<div class="kn-version-list">{"".join(result)}</div>'
+            '<p>Для спільного перегляду оберіть однакову версію.</p></nav>')
+
+
 def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: int, sub: list, player: str, ep_html: str,
               eps: str, qual: str, who: str, rate: str, next_card: str, resume: float, color: str, extra: str,
               hold: bool, note: str, next_href: str, every: list) -> str:
@@ -1613,6 +1663,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
             f'<div class="kn-htx">{pill}<h1>{esc(name)}</h1><div class="kn-ffacts">{facts}'
             f'<p class="kn-facts">{" · ".join(sub)}</p></div>'
             + (f'<p class="kn-ov">{esc(it["overview"])}</p>' if it["overview"] else "")
+            + film_versions(it)
             + f'<div class="kn-acts"><button type="button" class="kn-btn kn-pri" id="knplay">{play_label}</button>{nxt}'
             f'<details class="kn-dots"><summary class="kn-btn kn-ghost kn-round" aria-label="Ще дії">⋯</summary>'
             f'<div class="kn-menu" role="menu">{menu}</div></details></div></div></div>')
