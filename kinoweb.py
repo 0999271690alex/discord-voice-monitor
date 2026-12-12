@@ -873,10 +873,21 @@ def seed_watch(h: str) -> dict:
         return {}
 
 
+def is_done(pos, dur) -> bool:
+    """Серію додивлено: ≥ 93 % або лишилися лише титри (до 4 хв, але не більше 15 % тривалості)."""
+    pos, dur = pos or 0, dur or 0
+    return dur > 0 and (pos >= dur * 0.93 or dur - pos <= min(240, dur * 0.15))
+
+
+def done_sql(a: str = "w") -> str:
+    """Те саме правило для SQL (a — псевдонім таблиці kino_watch)."""
+    return f"({a}.dur>0 AND ({a}.pos>={a}.dur*0.93 OR {a}.dur-{a}.pos<=MIN(240, {a}.dur*0.15)))"
+
+
 def seed_resume(h: str, uid: int, i: int) -> float:
     """Звідки продовжити: де зупинився, якщо не додивився (до 93%)."""
     w = seed_watch(h).get(uid)
-    if not w or w.get("n") != i or not w.get("dur") or w["pos"] >= w["dur"] * 0.93 or w["pos"] < 30:
+    if not w or w.get("n") != i or not w.get("dur") or is_done(w["pos"], w["dur"]) or w["pos"] < 30:
         return 0.0
     return float(w["pos"])
 
@@ -1164,7 +1175,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 
     def done(i, k):
         w = seen_all.get((i, k))
-        return bool(w and w["dur"] and w["pos"] > w["dur"] * 0.93)
+        return bool(w and is_done(w["pos"], w["dur"]))
 
     if tm_eps:                    # чого нема українською — автопереклад: назви з кешу (решта у фоні), поточна серія зараз
         names = [v.get("name") or "" for v in tm_eps.values()]
@@ -1386,12 +1397,12 @@ def pick_episode(uid: int, iid: int, files: list, n: int | None) -> tuple[dict, 
     if n is None:
         last = max(mine.values(), key=lambda r: r["ts"], default=None)
         n = last["n"] if last else files[0]["n"]
-        if last and last["dur"] and last["pos"] > last["dur"] * 0.93:   # досмотрів — наступна серія
+        if last and is_done(last["pos"], last["dur"]):   # досмотрів — наступна серія
             nxt = [f["n"] for f in files if f["n"] > n]
             n = nxt[0] if nxt else n
     f = next((x for x in files if x["n"] == n), files[0])
     n = f["n"]
-    resume = mine[n]["pos"] if n in mine and mine[n]["pos"] < (f.get("duration") or 1e9) * 0.93 else 0
+    resume = mine[n]["pos"] if n in mine and not is_done(mine[n]["pos"], mine[n]["dur"]) and mine[n]["pos"] < (f.get("duration") or 1e9) * 0.93 else 0
     return mine, f, resume
 
 
@@ -1627,7 +1638,7 @@ async def kino_pos(request: Request):
         return JSONResponse({"ok": False}, status_code=403)
     now = int(time.time())
     # Уже додивився (≥93%) і переглядає знову — прогрес не опускаємо: серія лишається переглянутою.
-    kept = ("kino_watch.dur > 0 AND kino_watch.pos >= kino_watch.dur * 0.93 AND excluded.pos < kino_watch.pos")
+    kept = (done_sql("kino_watch") + " AND excluded.pos < kino_watch.pos")
     core.db.x("INSERT INTO kino_watch(uid, item_id, n, pos, dur, ts) VALUES(?,?,?,?,?,?) "
               "ON CONFLICT(uid, item_id, n) DO UPDATE SET "
               f"pos=CASE WHEN {kept} THEN kino_watch.pos ELSE excluded.pos END, "

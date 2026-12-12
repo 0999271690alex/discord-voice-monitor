@@ -312,7 +312,7 @@ async def speed_page(request: Request):
         return deny
     adm = W.dirs.is_admin(W.guild_id(), user["id"])
     body = (N._head("Тест швидкості", "скільки даних до тебе доходить за секунду")
-            + '<section class="kn-sec kn-sp" id="knsp" data-1080="%d" data-4k="%d">' % (MBPS_1080, MBPS_4K)
+            + '<section class="kn-sec kn-spd" id="knsp" data-1080="%d" data-4k="%d">' % (MBPS_1080, MBPS_4K)
             + '<p class="kn-lead">Перевіримо, чи вистачить інтернету на кіно. Тест качає дані близько 8 секунд '
               '(це кілька десятків мегабайтів) — вмикай не на мобільному трафіку.</p>'
             + '<div class="kn-spv"><b id="knspv" aria-live="polite">—</b><span>Мбіт/с</span></div>'

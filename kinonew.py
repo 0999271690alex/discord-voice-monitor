@@ -526,7 +526,7 @@ def _busy_html(gid: int) -> str:
 
 def _continue_html(uid: int, kind: str | None = None, *, show_next: bool = False) -> str:
     mine = core.db.q("SELECT w.*, k.title FROM kino_watch w JOIN kino_items k ON k.id=w.item_id "
-                     "WHERE w.uid=? AND k.state='ready' AND w.pos>60 AND w.pos<w.dur*0.93 ORDER BY w.ts DESC LIMIT 12",
+                     "WHERE w.uid=? AND k.state='ready' AND w.pos>60 AND NOT " + K.done_sql("w") + " ORDER BY w.ts DESC LIMIT 12",
                      (uid,))
     cards = []                                         # (ts, html)
     shown = set()                                      # серіали, що вже є в «Продовжити» (група записів)
@@ -588,7 +588,7 @@ def _next_up(uid: int, shown: set, room: int) -> list[tuple[int, str]]:
     if room <= 0:
         return []
     done = core.db.q("SELECT w.item_id, w.n, w.ts FROM kino_watch w JOIN kino_items k ON k.id=w.item_id "
-                     "WHERE w.uid=? AND k.state='ready' AND k.kind='series' AND w.dur>0 AND w.pos>=w.dur*0.93 "
+                     "WHERE w.uid=? AND k.state='ready' AND k.kind='series' AND " + K.done_sql("w") + " "
                      "AND w.ts>? ORDER BY w.ts DESC LIMIT 10", (uid, time.time() - 30 * 86400))
     out = []
     for w in done:
@@ -1848,7 +1848,7 @@ def _hsecs(r) -> float:
 
 
 def _hdone(r) -> bool:
-    return bool(r["dur"]) and r["pos"] >= r["dur"] * 0.93
+    return K.is_done(r["pos"], r["dur"])
 
 
 def _hh(sec: float) -> str:
@@ -1976,7 +1976,7 @@ async def history(request: Request, user: dict):
         return max(0.0, min(r["pos"] or 0, r["dur"] or 0))
 
     def done(r) -> bool:
-        return bool(r["dur"]) and r["pos"] >= r["dur"] * 0.93
+        return K.is_done(r["pos"], r["dur"])
 
     head = _head("Історія", "що дивились і скільки часу")
     if not rows:

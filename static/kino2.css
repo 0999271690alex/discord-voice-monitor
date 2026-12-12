@@ -1278,7 +1278,7 @@ html:not(.tv) .kn-r.kn-rec .kn-rt { flex: 1; min-width: 0; }
 html:not(.tv) .kn-sg .kn-r:focus-visible, html:not(.tv) .kn-r.sel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* ── Тест швидкості (/kino/speed) ── */
-.kn-sp { max-width: 640px; }
+.kn-spd { max-width: 640px; }
 .kn-spv { display: flex; align-items: baseline; gap: 10px; margin: 22px 0 10px; }
 .kn-spv b { font-family: var(--display, serif); font-size: 72px; font-weight: 800; line-height: 1; }
 .kn-spv span { font-size: 20px; color: var(--text-2); }
