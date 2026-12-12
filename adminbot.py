@@ -1040,6 +1040,9 @@ async def black_mark(m: discord.Member) -> None:
 async def on_guild_channel_delete(ch: discord.abc.GuildChannel):
     if not (is_trap(ch) or ch.id in _trap_ids):       # перейменований канал за назвою вже не впізнати — за id
         return
+    if any(c.id != ch.id and c.name == TRAP_NAME for c in [*ch.guild.voice_channels, *ch.guild.stage_channels]):
+        log.info("10й: видалено дублікат (%s), інший «%s» лишився — не відновлюю й не рахую", ch.id, TRAP_NAME)
+        return                                        # двійник прибрали: пастка вже є, нову не клонуємо
     try:
         new = await ch.clone(name=TRAP_NAME, reason="10й не можна видалити 😈")
         trap_ids_add(new.id)
