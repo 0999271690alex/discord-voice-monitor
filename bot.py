@@ -5092,10 +5092,25 @@ async def freegames_cmd(inter: discord.Interaction):
         await inter.followup.send(embed=page, ephemeral=True)
 
 
+MUSIC_BOT_IDS: set[int] = set()     # боти сервера (сайт заповнює зі списку учасників); їхні «відтворення» — це пастка «10й», а не музика
+MUSIC_SKIP_URL = "SXzesmRa8y0"       # «Страшный крик звук» із пастки «10й» (TRAP_SONG в adminbot) — у статистику не йде
+
+
 def music_q(sql: str, params=()) -> list[sqlite3.Row]:
-    """Читання бази музичного бота (лише читання; немає бази — порожньо)."""
+    """Читання бази музичного бота (лише читання; немає бази — порожньо).
+    Із статистики прибрано: відтворення від ботів (пастка «10й» вмикає музику від імені YTBMSC) і крик із пастки."""
     if not os.path.exists(MUSIC_DB):
         return []
+    ids = set(MUSIC_BOT_IDS)
+    try:
+        ids |= {m.id for g in bot.guilds for m in g.members if m.bot}
+    except Exception:  # noqa: BLE001 — у процесі сайту бот не запущений
+        pass
+    cond = "url NOT LIKE ?" + (" AND user_id NOT IN (" + ",".join("?" * len(ids)) + ")" if ids else "")
+    n = len(re.findall(r"\bFROM plays\b", sql))
+    if n:
+        sql = re.sub(r"\bFROM plays\b", f"FROM (SELECT * FROM plays WHERE {cond}) AS plays", sql)
+        params = (f"%{MUSIC_SKIP_URL}%", *sorted(ids)) * n + tuple(params)
     try:
         c = sqlite3.connect(f"file:{MUSIC_DB}?mode=ro", uri=True, timeout=3)
         c.row_factory = sqlite3.Row

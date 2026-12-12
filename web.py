@@ -346,7 +346,8 @@ class Directory:
                 uid = int(u["id"])
                 self.members[uid] = {"name": m.get("nick") or u.get("global_name") or u["username"],
                                      "avatar": u.get("avatar"), "roles": [int(r) for r in m.get("roles", [])],
-                                     "user": u["username"]}
+                                     "user": u["username"], "bot": bool(u.get("bot"))}
+            core.MUSIC_BOT_IDS = {uid for uid, m in self.members.items() if m.get("bot")}   # для музичної статистики
             self.ts = time.time()
 
     def name(self, uid: int) -> str:
