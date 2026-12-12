@@ -475,6 +475,7 @@ SEED_DAYS = 10                                               # звичайни�
 SEED_MAX_DAYS = int(os.getenv("AUTOSEED_MAX_DAYS", "0"))     # добре роздається — тримаємо до стільки (0 — поки віддає)
 SEED_GOOD_GB_DAY = float(os.getenv("AUTOSEED_GOOD_GB", "2")) # «добре» = за останню добу віддали стільки ГБ
 SEED_WARN_H = 12                                             # за скільки годин до прибирання бот питає, що робити
+_seed_action_lock = asyncio.Lock()                           # кнопка продовження та автоматичне прибирання
 
 
 def seed_deadline(db, h: str, added: int) -> int:
@@ -490,29 +491,49 @@ def seed_keep(db, h: str, days: int) -> int:
     """Лишити роздачу ще на `days` днів від зараз (бот питає за 12 год до прибирання). → новий строк."""
     until = int(time.time()) + days * DAY
     db.set_meta(f"seedkeep:{h}", str(until))
+    db.x("DELETE FROM meta WHERE key=?", (f"seednotice:{h}",))
     return until
 
 
+def seed_due_reason(t: dict, rate: float, at: float) -> str:
+    """Причина автоматичного прибирання на заданий час, без урахування продовження."""
+    age = at - (t.get("added_on") or at)
+    done = (t.get("progress") or 0) >= 1
+    quiet = done and at - (t.get("completion_on") or at) > 2 * DAY and (t.get("num_incomplete") or 0) < 2
+    stuck = not done and age > 2 * DAY
+    expired = ((SEED_MAX_DAYS and age > SEED_MAX_DAYS * DAY)
+               or (age > SEED_DAYS * DAY and rate < SEED_GOOD_GB_DAY))
+    return "наближається кінець строку роздачі" if expired else "роздачу майже ніхто не качає" if quiet else "роздача довго не завантажується" if stuck else ""
+
+
+def seed_notice_deadline(db, h: str, added: int) -> int:
+    try:
+        record = json.loads(db.meta(f"seednotice:{h}") or "{}")
+        return int(record["until"]) if added > 0 and int(record["added"]) == added else 0
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return 0
+
+
 async def seed_warnings(db) -> list[dict]:
-    """Роздачі, які за ≤ SEED_WARN_H годин приберуться за строком (і не «добре роздаються», бо ті лишаються самі).
-    Про кожен строк питаємо один раз: після продовження строк новий — спитаємо знову."""
+    """Кандидати на автоматичне прибирання. Дванадцять годин рахуються лише після успішного повідомлення."""
     out = []
     now_ = time.time()
     for t in await qbit().all():
-        if SEED_TAG not in (t.get("tags") or "").split(", ") or (t.get("progress") or 0) < 1:
+        if SEED_TAG not in (t.get("tags") or "").split(", "):
             continue
-        h, added = t["hash"], int(t.get("added_on") or 0)
-        if not added or SEED_MAX_DAYS and added + SEED_MAX_DAYS * DAY < now_:
+        h = t["hash"]
+        added = int(t.get("added_on") or 0)
+        if added <= 0 or seed_notice_deadline(db, h, added):
             continue
-        dl = seed_deadline(db, h, added)
-        held = now_ < int(db.meta(f"seedkeep:{h}") or 0)
-        if not held and now_ - (t.get("completion_on") or now_) > 2 * DAY and (t.get("num_incomplete") or 0) < 2:
-            continue                                     # «тиха» — autoseed прибере її одразу, не за строком: питати нема коли
-        if not dl - SEED_WARN_H * 3600 <= now_ < dl or db.meta(f"seedwarn:{h}") == str(dl) or seed_good(db, h):
+        future = now_ + SEED_WARN_H * 3600
+        held_until = int(db.meta(f"seedkeep:{h}") or 0)
+        rate = SEED_GOOD_GB_DAY if seed_good(db, h) else 0
+        reason = seed_due_reason(t, rate, future)
+        if held_until > future or not reason:
             continue
         tid = seed_tid(t)
-        out.append({"hash": h, "title": (db.meta(f"autoseed:{tid}") if tid else None) or t.get("name") or "?",
-                    "deadline": dl, "uploaded": t.get("uploaded") or 0, "kept": bool(adopted_iid(db, h))})
+        out.append({"hash": h, "added": added, "title": (db.meta(f"autoseed:{tid}") if tid else None) or t.get("name") or "?",
+                    "reason": reason, "uploaded": t.get("uploaded") or 0, "kept": bool(adopted_iid(db, h))})
     return out
 
 
@@ -624,22 +645,32 @@ async def autoseed(db, gid: int) -> list[str]:
     snap_uploads(db, mine, st)
     keep = []
     for t in mine:
-        age = now_ - (t.get("added_on") or now_)
-        done = (t.get("progress") or 0) >= 1
-        quiet = done and now_ - (t.get("completion_on") or now_) > 2 * DAY and (t.get("num_incomplete") or 0) < 2
-        stuck = not done and age > 2 * DAY
         rate = seed_rate(db, t)
-        # 10 днів минуло, але досі добре віддає (рейтинг!) — тримаємо далі, до SEED_MAX_DAYS
-        held = now_ < int(db.meta(f"seedkeep:{t['hash']}") or 0)      # людина продовжила кнопкою — до строку не чіпаємо
-        expired = not held and ((SEED_MAX_DAYS and age > SEED_MAX_DAYS * DAY)
-                                or (age > SEED_DAYS * DAY and rate < SEED_GOOD_GB_DAY))
-        if expired or (quiet and not held) or stuck:
-            kept = await _unseed(db, t)
-            db.x("DELETE FROM meta WHERE key=?", (f"seedup:{t['hash']}",))
-            why = (f"{int(age // DAY)} днів минуло" if expired else "більше ніхто не качає" if quiet else "не докачалось")
-            log.append(f"🌱 прибрав {t.get('name', '?')[:60]} ({why}, роздали {kino.gb(t.get('uploaded') or 0)})"
-                       + (" — у кінозалі лишається" if kept else ""))
-        else:
+        h = t["hash"]
+        held = now_ < int(db.meta(f"seedkeep:{h}") or 0)
+        reason = seed_due_reason(t, rate, now_)
+        added = int(t.get("added_on") or 0)
+        notice = seed_notice_deadline(db, h, added)
+        if not held and not seed_due_reason(t, rate, now_ + SEED_WARN_H * 3600) and notice:
+            db.x("DELETE FROM meta WHERE key=?", (f"seednotice:{h}",))
+            notice = 0
+        removed = False
+        if not held and reason and notice and now_ >= notice:
+            async with _seed_action_lock:
+                # Людина могла продовжити строк, поки цикл очікував блокування.
+                held = time.time() < int(db.meta(f"seedkeep:{h}") or 0)
+                notice = seed_notice_deadline(db, h, added)
+                current = next((x for x in await q.all() if x.get("hash") == h
+                                and int(x.get("added_on") or 0) == added
+                                and SEED_TAG in (x.get("tags") or "").split(", ")), None)
+                current_reason = seed_due_reason(current, rate, time.time()) if current else ""
+                if not held and notice and time.time() >= notice and current_reason:
+                    kept = await _unseed(db, current)
+                    db.x("DELETE FROM meta WHERE key=?", (f"seedup:{h}",))
+                    log.append(f"🌱 прибрав {current.get('name', '?')[:60]} ({current_reason}, роздали {kino.gb(current.get('uploaded') or 0)})"
+                               + (" — у кінозалі лишається" if kept else ""))
+                    removed = True
+        if not removed:
             keep.append(t)
     if len(keep) >= SEED_COUNT or db.meta("seed_hold") == "1":     # зупинено вручну — нових не беремо
         return log
@@ -686,7 +717,7 @@ async def _unseed(db, t: dict) -> bool:
     h = t["hash"]
     tid = seed_tid(t)
     db.x("DELETE FROM meta WHERE key=?", (f"seedhold:{h}",))
-    for k in ("seedkeep", "seedwarn"):
+    for k in ("seedkeep", "seedwarn", "seednotice"):
         db.x("DELETE FROM meta WHERE key=?", (f"{k}:{h}",))
     kept = bool(adopted_iid(db, h))
     if kept:
@@ -703,10 +734,11 @@ async def _unseed(db, t: dict) -> bool:
 
 async def drop_seed(db, h: str) -> bool:
     """Прибрати з роздачі вручну (кнопка на сторінці роздачі). Кінозал не чіпає."""
-    t = next((x for x in await qbit().all() if x.get("hash") == h and SEED_TAG in (x.get("tags") or "").split(", ")), None)
-    if not t:
-        raise kino.KinoError("цієї роздачі вже немає")
-    return await _unseed(db, t)
+    async with _seed_action_lock:
+        t = next((x for x in await qbit().all() if x.get("hash") == h and SEED_TAG in (x.get("tags") or "").split(", ")), None)
+        if not t:
+            raise kino.KinoError("цієї роздачі вже немає")
+        return await _unseed(db, t)
 
 
 def allow_4k(db, iid: int) -> bool:

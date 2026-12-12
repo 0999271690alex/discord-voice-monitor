@@ -6606,11 +6606,12 @@ class SeedBtn(discord.ui.DynamicItem[discord.ui.Button], template=r"seedk:(?P<ac
                 tail = "🗑 Роздачу прибрано" + (", у кінозалі фільм лишається." if kept else ", файли видалено.")
             else:
                 days = 3 if self.act == "keep3" else 7
-                if not any(t.get("hash") == self.h and kino_engine.SEED_TAG in (t.get("tags") or "").split(", ")
-                           for t in await kino_engine.qbit().all()):
-                    raise kino.KinoError("цієї роздачі вже немає")
-                until = kino_engine.seed_keep(db, self.h, days)
-                tail = f"✅ Лишаю до <t:{until}:d>. За 12 годин до цього знову спитаю."
+                async with kino_engine._seed_action_lock:
+                    if not any(t.get("hash") == self.h and kino_engine.SEED_TAG in (t.get("tags") or "").split(", ")
+                               for t in await kino_engine.qbit().all()):
+                        raise kino.KinoError("цієї роздачі вже немає")
+                    until = kino_engine.seed_keep(db, self.h, days)
+                tail = f"✅ Лишаю до <t:{until}:d>. Перед наступним автоматичним прибиранням знову попереджу."
         except kino.KinoError as e:
             tail = f"ℹ️ {e}"
         except httpx.HTTPError:
@@ -6621,7 +6622,9 @@ class SeedBtn(discord.ui.DynamicItem[discord.ui.Button], template=r"seedk:(?P<ac
 
 
 async def seed_warn_send(gid: int) -> None:
-    """За 12 год до прибирання роздачі за строком — повідомлення в кіноканал із кнопками."""
+    """Перед автоматичним прибиранням будь-якої роздачі — запит у кіноканал."""
+    if not kino_engine.SEED_ON:
+        return
     g = bot.get_guild(gid)
     s = db.settings(gid)
     ch = g.get_channel(s["kino_channel"]) if g and s and s["kino_channel"] else None
@@ -6634,10 +6637,22 @@ async def seed_warn_send(gid: int) -> None:
         v = discord.ui.View(timeout=None)
         for act in SEED_BTNS:
             v.add_item(SeedBtn(act, w["hash"]))
-        await ch.send(f"🌱 **{title}** — приберу з роздачі <t:{w['deadline']}:R> (<t:{w['deadline']}:f>), якщо нічого не натиснеш. "
-                      f"Віддали {kino.gb(w['uploaded'])}. {after}\n\nЩо робимо?", view=v,
-                      allowed_mentions=discord.AllowedMentions.none())
-        db.set_meta(f"seedwarn:{w['hash']}", str(w["deadline"]))
+        async with kino_engine._seed_action_lock:
+            # Кнопку могли натиснути, поки черга повідомлень очікувала на відправку.
+            if (kino_engine.seed_notice_deadline(db, w["hash"], w["added"]) or
+                    int(db.meta(f"seedkeep:{w['hash']}") or 0) > time.time() + kino_engine.SEED_WARN_H * 3600):
+                continue
+            if not any(t.get("hash") == w["hash"] and int(t.get("added_on") or 0) == w["added"]
+                       and kino_engine.SEED_TAG in (t.get("tags") or "").split(", ")
+                       for t in await kino_engine.qbit().all()):
+                continue
+            await ch.send(f"🌱 **{title}** — планую прибрати з роздачі не раніше ніж через 12 годин, "
+                          f"якщо нічого не натиснеш. Причина: {w['reason']}. "
+                          f"Віддали {kino.gb(w['uploaded'])}. {after}\n\nЩо робимо?", view=v,
+                          allowed_mentions=discord.AllowedMentions.none())
+            # Лише після успішної доставки. За помилки Discord наступний цикл спробує ще раз.
+            db.set_meta(f"seednotice:{w['hash']}", json.dumps(
+                {"added": w["added"], "until": int(time.time()) + kino_engine.SEED_WARN_H * 3600 + 1}))
 
 
 @tasks.loop(hours=3)
