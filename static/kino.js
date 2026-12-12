@@ -1,10 +1,7 @@
 /* Кінозал: пошук у каталозі, очікування входу через ЛС, плеєр і спільний перегляд. */
-function kinoSeekSteps(group, seekBy) {
-  var step = +group.dataset.seconds;
-  function move(dir) { seekBy(dir * step); }
-  group.querySelectorAll('[data-seek-dir]').forEach(function (button) {
-    button.addEventListener('click', function () { move(+button.dataset.seekDir); });
-  });
+var KINO_SEEK_STEP = 20;   // крок перемотки в плеєрі, секунд: стрілки, мультимедійні кнопки телефона
+function kinoSeekSteps(seekBy) {
+  function move(dir) { seekBy(dir * KINO_SEEK_STEP); }
   if ('mediaSession' in navigator) {
     try { navigator.mediaSession.setActionHandler('seekbackward', function () { move(-1); }); } catch (e) {}
     try { navigator.mediaSession.setActionHandler('seekforward', function () { move(1); }); } catch (e) {}
@@ -549,16 +546,24 @@ function kinoSeekSteps(group, seekBy) {
       }
     });
   }
-  var seekStep = kinoSeekSteps(document.getElementById('ksteps'), function (delta) {
+  var seekStep = kinoSeekSteps(function (delta) {
     var end = isFinite(v.duration) && v.duration > 0 ? v.duration : dur0;
     if (v.readyState && end > 0) v.currentTime = Math.max(0, Math.min(v.currentTime + delta, end));
   });
+  // клавіші в плеєрі: пробіл (і k) — пауза/далі, ← → — перемотка на 20 с; працює з будь-якого місця сторінки, навіть якщо фокус лишився на кнопці чи посиланні
   document.addEventListener('keydown', function (e) {
-    if (e.target !== v || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    e.preventDefault();
-    e.stopPropagation();                              // обробити до нативних кнопок Chrome
-    seekStep(e.key === 'ArrowLeft' ? -1 : 1);
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    var tag = (e.target || {}).tagName || '';
+    if (/INPUT|SELECT|TEXTAREA/.test(tag) || (e.target && e.target.isContentEditable)) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();                            // обробити до нативних кнопок Chrome
+      seekStep(e.key === 'ArrowLeft' ? -1 : 1);
+    } else if ((e.key === ' ' || e.key === 'Spacebar' || e.key === 'k')) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (v.paused) { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); } else v.pause();
+    }
   }, true);
   if ('mediaSession' in navigator) {                    // назва у віконці, шторці й на екрані блокування
     try {
@@ -1034,7 +1039,7 @@ function kinoSeekSteps(group, seekBy) {
     load(t, play, true);
   }
 
-  var seekStep = kinoSeekSteps(document.getElementById('kswsteps'), function (delta) {
+  var seekStep = kinoSeekSteps(function (delta) {
     wake();
     seekTo(pos() + delta);
   });
@@ -1073,7 +1078,7 @@ function kinoSeekSteps(group, seekBy) {
     v.addEventListener('volumechange', volShow);
   }
   // ── Кнопки поверх відео, як у звичайних плеєрах: під час перегляду ховаються через 3 с без руху/дотику/клавіш
-  // (разом з курсором); видно, поки пауза, тягнемо повзунок або фокус пульта/клавіатури всередині кнопок.
+  // (разом з курсором); видно, поки пауза, тягнемо повзунок або (лише на ТБ) фокус пульта всередині кнопок.
   var idleT = 0, wakeTap = false, isTv = document.documentElement.classList.contains('tv');
   function isIdle() { return box.classList.contains('k-idle'); }
   function ctlH() {                                    // повідомлення — над кнопками, а не під ними
@@ -1081,6 +1086,7 @@ function kinoSeekSteps(group, seekBy) {
     box.style.setProperty('--kswh', hid ? '0px' : ctl.offsetHeight + 'px');
   }
   function focusInCtl() {
+    if (!isTv) return false;                         // на ПК і телефоні фокус на кнопці не тримає панель: ховається через 3 с, будь-яка клавіша чи рух повертає
     var a = document.activeElement;
     if (!a || a === document.body || !ctl.contains(a)) return false;
     try { return a.matches(':focus-visible'); } catch (e) { return true; }   // старий рушій — краще не ховати
