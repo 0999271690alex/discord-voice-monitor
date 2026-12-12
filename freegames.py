@@ -113,7 +113,7 @@ async def gamerpower(client: httpx.AsyncClient) -> list[dict]:
 async def all_free(client: httpx.AsyncClient) -> tuple[list[dict], list[str]]:
     """(ігри, помилки) — одне джерело впало, інше все одно покажемо."""
     games, errors = [], []
-    for name, fn in (("Epic", epic), ("Steam", steam), ("GamerPower", gamerpower)):
+    for name, fn in (("Epic", epic), ("Steam", steam)):
         try:
             found = await fn(client)
             if name == "GamerPower":

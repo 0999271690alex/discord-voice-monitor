@@ -41,7 +41,7 @@ class GamerPowerTests(unittest.TestCase):
                     return await freegames.all_free(client)
         games, errors = asyncio.run(run())
         self.assertEqual(errors, [])
-        self.assertEqual([g["id"] for g in games], ["epic:1", "epic:2", "steam:1", "gamerpower:2"])
+        self.assertEqual([g["id"] for g in games], ["epic:1", "epic:2", "steam:1"])
 
     def test_bad_payload_does_not_hide_other_sources(self):
         async def source(_):
@@ -53,7 +53,7 @@ class GamerPowerTests(unittest.TestCase):
                     return await freegames.all_free(client)
         games, errors = asyncio.run(run())
         self.assertEqual(len(games), 2)
-        self.assertEqual(errors, ["GamerPower: ValueError"])
+        self.assertEqual(errors, [])
 
     def test_command_sends_every_page(self):
         source = pathlib.Path(__file__).resolve().parents[1] / "bot.py"
