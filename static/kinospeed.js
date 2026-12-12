@@ -92,6 +92,7 @@
       var x = new XMLHttpRequest();
       x.open('GET', '/kino/speed/dl?t=' + encodeURIComponent(job.tid) + '&mb=' + job.mb + '&i=' + k, true);
       x.responseType = 'arraybuffer';
+      x.timeout = 15000;
       x.onprogress = function (e) {
         if (!t0 && e.loaded > 0) t0 = Date.now();
         loaded[k] = e.loaded;
@@ -102,7 +103,7 @@
         done[k] = true;
         check(200);
       };
-      x.onerror = function () { done[k] = true; check(0); };
+      x.onerror = x.ontimeout = function () { done[k] = true; check(0); };
       xs.push(x);
       x.send();
     }

@@ -63,6 +63,7 @@ _BUF = os.urandom(CHUNK)               # нестискуваний буфер, 
 _active: dict[str, dict] = {}          # tid → стан тесту
 _starts: dict[int, list[float]] = {}   # uid → коли починав тести (пам'ять; після перезапуску добираємо з таблиці)
 _ipbytes: dict[str, list[list]] = {}   # ip → [[ts, байти]] фактично віддані за добу
+_ipbaseline: dict[str, list[list]] = {}  # збережені до першої перевірки процесу
 
 
 # ─── Геолокація (офлайн) ────────────────────────────────────────────────────
@@ -151,9 +152,12 @@ def _times(uid: int, since: float) -> list[float]:
 
 
 def _used(ip: str, now: float) -> int:
-    mem = sum(r[1] for r in _ipbytes.get(ip, []))
-    db = core.db.q("SELECT COALESCE(SUM(bytes),0) s FROM speed_tests WHERE ip=? AND ts>?", (ip, int(now - 86400)))[0]["s"]
-    return max(mem, db)
+    if ip not in _ipbaseline:
+        rows = core.db.q("SELECT ts, bytes FROM speed_tests WHERE ip=? AND ts>?", (ip, int(now - 86400)))
+        _ipbaseline[ip] = [[r["ts"], r["bytes"] or 0] for r in rows]
+    baseline = _ipbaseline[ip]
+    baseline[:] = [r for r in baseline if now - r[0] < 86400]
+    return sum(r[1] for r in baseline) + sum(r[1] for r in _ipbytes.get(ip, []) if now - r[0] < 86400)
 
 
 def _wait(sec: float) -> str:
@@ -238,6 +242,9 @@ async def speed_dl(request: Request, t: str = "", mb: int = 1):
         return _no_store({"ok": False, "msg": "Забагато перевірок. Спробуй завтра."}, 429)
     s["dl"] += 1
     s["promised"] += total
+    # Резервуємо до першого await: паралельні потоки бачать уже зайнятий ліміт.
+    reservation = [now, total]
+    _ipbytes.setdefault(ip, []).append(reservation)
 
     async def gen():
         sent = 0
@@ -247,14 +254,14 @@ async def speed_dl(request: Request, t: str = "", mb: int = 1):
                 n = min(CHUNK, total - sent)
                 if s["t_first"] is None:
                     s["t_first"] = time.monotonic()
-                yield _BUF if n == CHUNK else _BUF[:n]       # await send: чекає, поки клієнт вичитає — це й міряємо
                 sent += n
                 s["bytes"] += n
+                yield _BUF if n == CHUNK else _BUF[:n]       # await send: чекає, поки клієнт вичитає — це й міряємо
                 s["t_last"] = time.monotonic()
         finally:
             s["open"] -= 1
-            if sent:
-                _ipbytes.setdefault(ip, []).append([time.time(), sent])
+            # Невикористаний залишок повертається після завершення потоку.
+            reservation[1] = sent
 
     return StreamingResponse(gen(), media_type="application/octet-stream",
                              headers={"Cache-Control": "no-store", "Content-Length": str(total),
