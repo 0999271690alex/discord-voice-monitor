@@ -5023,13 +5023,15 @@ def free_embed(games: list[dict], title: str) -> discord.Embed:
     e = discord.Embed(color=0x2ECC71, title=title)
     for g in games[:10]:
         when_ = (f"до <t:{g['end']}:f> (<t:{g['end']}:R>)" if g["now"] and g["end"]
-                 else f"з <t:{g['start']}:f>" if g["start"] else "поки діє знижка")
-        e.add_field(name=f"{'🟢' if g['now'] else '⏳'} {g['title']}"[:256], inline=False,
-                    value=f"[{g['store']}]({g['url']}) · {when_}")
+                 else f"з <t:{g['start']}:f>" if g["start"] else "поки триває роздача")
+        platform = f" · {discord.utils.escape_markdown(g['platforms'][:80])}" if g.get("platforms") else ""
+        link = f"[{g['store']}]({g['url']})" if len(g['url']) <= 200 else g['store']
+        e.add_field(name=f"{'🟢' if g['now'] else '⏳'} {g['title']}"[:180], inline=False,
+                    value=f"{link}{platform} · {when_}")
     img = next((g["image"] for g in games if g["now"] and g.get("image")), None)
     if img:
         e.set_image(url=img)
-    e.set_footer(text="Забрати — і гра лишається в бібліотеці назавжди · /freegames")
+    e.set_footer(text="Перевір умови та доступність у своєму регіоні · /freegames")
     return e
 
 
@@ -5042,10 +5044,13 @@ async def free_poll():
     if errors:
         log.warning("free games: %s", ", ".join(errors))
     now = now_ts()
-    posted = json.loads(db.meta("free_posted") or "{}")
-    fresh = [g for g in games if g["now"] and g["id"] not in posted]
-    if fresh:
-        for guild in bot.guilds:
+    old_posted = json.loads(db.meta("free_posted") or "{}")
+    for guild in bot.guilds:
+        key = f"free_posted:{guild.id}"
+        saved = db.meta(key)
+        posted = json.loads(saved) if saved is not None else old_posted.copy()
+        fresh = [g for g in games if g["now"] and g["id"] not in posted][:10]
+        if fresh:
             s = db.settings(guild.id)
             channel = next((ch for ch in (bot.get_channel(i) for i in ((s["free_channel"], s["summary_channel"], s["log_channel"]) if s else ()) if i)
                             if ch), None)       # канал видалили → падаємо на підсумки/журнал, а не губимо роздачу
@@ -5056,10 +5061,11 @@ async def free_poll():
                                    allowed_mentions=discord.AllowedMentions.none())
             except discord.HTTPException as e:
                 log.warning("free games send failed: %s", e)
-        for g in fresh:
-            posted[g["id"]] = now
-    posted = {k: v for k, v in posted.items() if now - v < 90 * DAY}
-    db.set_meta("free_posted", json.dumps(posted))
+            else:
+                for g in fresh:
+                    posted[g["id"]] = now
+        posted = {k: v for k, v in posted.items() if now - v < 90 * DAY}
+        db.set_meta(key, json.dumps(posted))
 
 
 @free_poll.before_loop
@@ -5067,7 +5073,7 @@ async def _free_wait():
     await bot.wait_until_ready()
 
 
-@bot.tree.command(name="freegames", description="Які ігри зараз роздають безкоштовно в Epic Games і Steam")
+@bot.tree.command(name="freegames", description="Які ігри зараз роздають безкоштовно")
 @app_commands.guild_only()
 async def freegames_cmd(inter: discord.Interaction):
     await inter.response.defer(ephemeral=True)
@@ -5077,10 +5083,13 @@ async def freegames_cmd(inter: discord.Interaction):
     if not games:
         text = "Зараз нічого не роздають." + (f" (не відповіли: {', '.join(errors)})" if errors else "")
         return await inter.followup.send(text, ephemeral=True)
-    e = free_embed(games, "🎁 Безкоштовні ігри")
+    pages = [free_embed(games[i:i + 10], "🎁 Безкоштовні ігри") for i in range(0, len(games), 10)]
     if errors:
-        e.description = f"-# Не вдалося перевірити: {', '.join(errors)}"
-    await inter.followup.send(embed=e, ephemeral=True)
+        pages[0].description = f"-# Не вдалося перевірити: {', '.join(errors)}"
+    # Discord дозволяє до 10 embed на повідомлення та до 6000 символів у них сумарно.
+    # Надсилаємо кожну сторінку окремо, щоб довгі назви не перевищили загальний ліміт.
+    for page in pages:
+        await inter.followup.send(embed=page, ephemeral=True)
 
 
 def music_q(sql: str, params=()) -> list[sqlite3.Row]:

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from urllib.parse import urlparse
 
 import httpx
 
 EPIC_API = "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions"
 STEAM_SEARCH = "https://store.steampowered.com/search/results/"
+GAMERPOWER_API = "https://www.gamerpower.com/api/giveaways"
 UA = {"User-Agent": "Mozilla/5.0 (voice-monitor bot)"}
 APPID = re.compile(r"/apps/(\d+)/")
 
@@ -74,12 +76,53 @@ async def steam(client: httpx.AsyncClient) -> list[dict]:
     return out
 
 
+def _game_name(title: str) -> str:
+    title = re.sub(r"\s*giveaway\s*$", "", title, flags=re.I)
+    title = re.sub(r"\s*\((?:epic games(?: store)?|steam|itch\.?io|gog)\)\s*$", "", title, flags=re.I)
+    return re.sub(r"[^\w]+", "", title.casefold())
+
+
+async def gamerpower(client: httpx.AsyncClient) -> list[dict]:
+    """Активні повні ігри. Дані про доступність в Україні сервіс не гарантує."""
+    r = await client.get(GAMERPOWER_API, params={"type": "game"}, timeout=20)
+    r.raise_for_status()
+    if r.status_code == 201:
+        return []
+    items = r.json()
+    if not isinstance(items, list):
+        raise ValueError("GamerPower: expected list")
+    out = []
+    for item in items:
+        if not isinstance(item, dict) or str(item.get("type", "")).lower() != "game" or str(item.get("status", "")).lower() != "active":
+            continue
+        title, url, gid = item.get("title"), item.get("gamerpower_url"), item.get("id")
+        if not isinstance(title, str) or not title.strip() or not isinstance(url, str) or not isinstance(gid, int):
+            continue
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.netloc.lower() not in ("gamerpower.com", "www.gamerpower.com"):
+            continue
+        platforms = item.get("platforms")
+        if not isinstance(platforms, str):
+            platforms = ""
+        out.append({"id": f"gamerpower:{gid}", "store": "GamerPower", "title": title.strip(),
+                    "url": url, "image": None, "start": None, "end": None, "now": True,
+                    "platforms": platforms[:150]})
+    return out
+
+
 async def all_free(client: httpx.AsyncClient) -> tuple[list[dict], list[str]]:
     """(ігри, помилки) — одне джерело впало, інше все одно покажемо."""
     games, errors = [], []
-    for name, fn in (("Epic", epic), ("Steam", steam)):
+    for name, fn in (("Epic", epic), ("Steam", steam), ("GamerPower", gamerpower)):
         try:
-            games += await fn(client)
+            found = await fn(client)
+            if name == "GamerPower":
+                existing = {(_game_name(g["title"]), g["store"]) for g in games}
+                found = [g for g in found if not any(
+                    (_game_name(g["title"]), store) in existing
+                    for platforms, store in ((("epic games store", "epic games"), "Epic Games"), (("steam",), "Steam"))
+                    if any(platform in g["platforms"].lower() or f"({platform})" in g["title"].lower() for platform in platforms))]
+            games += found
         except (httpx.HTTPError, KeyError, ValueError, TypeError) as e:
             errors.append(f"{name}: {e.__class__.__name__}")
     return games, errors
