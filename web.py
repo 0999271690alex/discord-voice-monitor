@@ -102,7 +102,7 @@ def _load_static() -> dict[str, tuple[bytes, str, str]]:
                         ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
                         ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript"),
                         ("kino2.css", "text/css"), ("kino2.js", "text/javascript"),
-                        ("nav.js", "text/javascript")):
+                        ("nav.js", "text/javascript"), ("kinospeed.js", "text/javascript")):
         with open(os.path.join(STATIC, name), "rb") as f:
             data = f.read()
         if name == "app2.css":
@@ -267,7 +267,7 @@ class _GZip(GZipMiddleware):
     """Відео (кінозал) не стискаємо — марна робота процесора."""
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["path"].startswith("/kino/m/"):
+        if scope["type"] == "http" and scope["path"].startswith(("/kino/m/", "/kino/speed/dl")):
             await self.app(scope, receive, send)
             return
         await super().__call__(scope, receive, send)

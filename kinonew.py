@@ -23,6 +23,7 @@ import kino
 import kino_engine
 import kinofun
 import kinorecs
+import kino_discover
 import kinotmdb
 import kinoweb as K
 import web as W
@@ -104,6 +105,7 @@ I = {
     "search": "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14zM20 20l-4-4",
     "home": "M3 11l9-7 9 7v9h-6v-6H9v6H3z",
     "series": "M4 4h16v16H4zM8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4",
+    "discover": "M4 5h16v14H4zM8 9h8M8 13h8M8 17h5",
     "seed": "M12 21V11M12 11c0-4 3-7 8-7 0 5-3 7-8 7zM12 14c0-3-2-5-7-5 0 4 2 5 7 5z",
     "hist": "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z",
     "add": "M12 5v14M5 12h14",
@@ -120,20 +122,24 @@ I = {
     "play": "M7 4l13 8-13 8z",
     "stats": "M3 3v18h18M7 15l4-4 3 3 6-6",
     "out": "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h11",
+    "speed": "M4 18a8 8 0 1 1 16 0M12 18l4-5M12 18h.01",
 }
 RAIL = [("/kino/find", "search", "Пошук"), ("/kino", "home", "Афіша"), ("/kino/catalog", "series", "Каталог"),
+        ("/kino/discover", "discover", "Добірки"),
         ("/kino/seeds", "seed", "Роздаємо"), ("/kino/history", "hist", "Історія"), ("/kino/manage", "add", "Додати фільм")]
 MORE = [("/kino/rating", "rating", "Рейтинг роздач", "що роздаємо, скільки роздали"),
         ("/kino/fav", "fav", "Улюблене", "моє, спільне бажане й інших"),
         ("/kino/recs", "recs", "Що подивитись", "підбірки під тебе"),
         ("/kino/wish#kroll", "dice", "Рулетка", "випадковий фільм на вечір"),
         ("/kino/quality", "quality", "Якість і стиснення", "що ми робимо з файлами"),
+        ("/kino/speed", "speed", "Тест швидкості", "чи вистачить інтернету на кіно"),
         ("/kino/app", "app", "Програма для ТВ і телефону", "завантажити й оновити")]
 # Сайт (ПК, планшет, телефон): пошук тепер і додає, «Рулетка» й «Що подивитись» живуть у «Улюбленому» (RAIL/MORE — для ТВ, без змін)
 RAIL_WEB = [r_ for r_ in RAIL if r_[0] != "/kino/manage"]
 MORE_WEB = [("/kino/rating", "rating", "Рейтинг роздач", "що роздаємо, скільки роздали"),
             ("/kino/fav", "fav", "Улюблене", "моє, спільне, що подивитись, рулетка"),
             ("/kino/quality", "quality", "Довідка", "якість, роздачі, на чому дивитись"),
+            ("/kino/speed", "speed", "Тест швидкості", "чи вистачить інтернету на кіно"),
             ("/kino/app", "app", "Програма для ТВ і телефону", "завантажити й оновити")]
 
 
@@ -143,6 +149,7 @@ def _active(path: str, tv: bool = False) -> str:
     if tv and re.match(r"/kino/[0-9]+", path):          # ТВ: сторінка фільму належить «Каталогу» (підкреслений пункт смуги)
         return "/kino/catalog"
     for pre, key in (("/kino/find", "/kino/find"), ("/kino/t/", "/kino/find"), ("/kino/catalog", "/kino/catalog"),
+                     ("/kino/discover", "/kino/discover"),
                      ("/kino/seed", "/kino/seeds"), ("/kino/history", "/kino/history"),
                      ("/kino/manage", "/kino/manage" if tv else "/kino/find")):
         if path.startswith(pre):
@@ -321,6 +328,9 @@ def shell(body: str, uid: int) -> str:
             fly += (f'<a class="kn-fi kn-fold" href="/">{ico(I["stats"]).replace("<svg", "<svg class=kn-fic", 1)}'
                     f'Статистика серверу</a><a class="kn-fi" href="/logout">{ico(I["out"]).replace("<svg", "<svg class=kn-fic", 1)}'
                     f'Вийти · {esc(W.dirs.name(uid))}</a>')
+    if W.dirs.is_admin(W.guild_id(), uid):            # лише адмінам: статистика тестів швидкості (з IP)
+        fly += (f'<a class="kn-fi" role="menuitem" href="/kino/speed/stats"><span class="kn-fic">{ico(I["speed"])}</span>'
+                f'<span class="kn-ft"><b>Статистика швидкості</b>{"" if tv else "<small>хто й як качає, лише адміни</small>"}</span></a>')
     theme = _form("theme", f'<span class="kn-l">{"Темна тема" if light else "Світла тема"}</span>', "kn-i kn-theme", full,
                   ico(I["moon" if light else "sun"]))
     logo = (f'<a class="kn-logo" href="/kino"{" tabindex=-1" if tv else ""} aria-label="Кінозал — на Афішу"><span class="kn-k">К</span>'
@@ -987,6 +997,52 @@ async def kino_rating(request: Request, p: str = "week"):
 
 SORTS_SER = [("new", "Нові"), ("az", "За назвою"), ("pop", "Найбільше дивились")]
 KINDS = [("all", "Усе"), ("movie", "Фільми"), ("series", "Серіали")]
+
+
+def _discover_card(item: dict) -> str:
+    """Картка добірки відкриває наявний фільм або сторінку додавання."""
+    iid, state = item.get("iid"), item.get("state")
+    if iid and state == "ready":
+        href, availability = f"/kino/{int(iid)}", "У кінозалі"
+    elif iid and state == "choosing":
+        href, availability = f"/kino/manage/{int(iid)}", "Обрати роздачу"
+    elif iid and state == "meta":
+        href, availability = f"/kino/manage/{int(iid)}", "Шукаємо роздачі"
+    elif iid and state in ("downloading", "processing", "pending", "queued"):
+        href, availability = f"/kino/manage/{int(iid)}", "Готується"
+    elif iid and state == "error":
+        href, availability = f"/kino/manage/{int(iid)}", "Помилка завантаження"
+    else:
+        href, availability = f"/kino/t/{item['kind']}/{int(item['id'])}", "Додати"
+    it = {"id": item["id"], "title": item["title"], "year": item.get("year"), "poster": item.get("poster")}
+    rating = item.get("rating")
+    sub = " · ".join(str(x) for x in (item.get("year"), "серіал" if item["kind"] == "series" else "", availability) if x)
+    return card(href, it, f"★ {str(rating).replace('.', ',')} TMDB" if rating else "", sub)
+
+
+async def _discover_rows(guild_id: int) -> str:
+    rows = await kino_discover.collections(guild_id)
+    sections = []
+    for row in rows:
+        items = row.get("items")
+        if items is None:
+            content = '<p class="muted">Не вдалося завантажити добірку. Спробуй пізніше.</p>'
+        elif not items:
+            continue
+        else:
+            content = '<div class="kn-row kn-discover-row">' + "".join(_discover_card(item) for item in items) + '</div>'
+        sections.append(f'<section class="kn-sec"><h2>{esc(row["title"])}</h2>{content}</section>')
+    return "".join(sections)
+
+
+@app.get("/kino/discover", response_class=HTMLResponse)
+async def kino_discover_page(request: Request):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    body = _head("Добірки", "Фільми та серіали з TMDB", SEARCH_BOX)
+    body += await _discover_rows(W.guild_id())
+    return K.kpage("Добірки", body, user)
 
 
 def _pills(base: str, cur: str, opts: list, key: str, keep: str = "") -> str:
