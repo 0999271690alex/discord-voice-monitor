@@ -397,6 +397,25 @@ def _seen_counts() -> dict[int, set]:
     return seen
 
 
+def _catalog_groups(gid: int, kind: str | None = None, loading: bool = False) -> list[tuple[dict, list]]:
+    """Фільми з однаковим TMDB — одна картка; серіальні групи не змінюємо."""
+    grouped: list[tuple[dict, list]] = []
+    movies: dict[tuple, int] = {}
+    for it, items in _ready_groups(gid, kind, loading):
+        key = (it["guild_id"], it["tmdb_id"]) if it["kind"] == "movie" and it["tmdb_id"] else None
+        if key is None or key not in movies:
+            if key is not None:
+                movies[key] = len(grouped)
+            grouped.append((it, list(items)))
+        else:
+            index = movies[key]
+            selected, existing = grouped[index]
+            existing.extend(items)
+            if selected["state"] != "ready" and it["state"] == "ready":
+                grouped[index] = (it, existing)
+    return grouped
+
+
 def card(href: str, it, tag: str = "", sub: str = "", extra: str = "") -> str:
     name = it["title"] + (f" ({it['year']})" if it["year"] else "")
     return (f'<a class="kn-card" href="{esc(href)}" data-name="{esc(name.lower())}"><span class="kn-pw">{K.poster_html(it)}'
@@ -404,20 +423,27 @@ def card(href: str, it, tag: str = "", sub: str = "", extra: str = "") -> str:
             f'<span class="kn-cn">{esc(it["title"])}</span><span class="kn-cs">{esc(sub)}</span></a>')
 
 
-def item_card(it, grp: list, seen: dict) -> str:
+def item_card(it, grp: list, seen: dict, catalog_versions: bool = False) -> str:
     if it["state"] != "ready":                         # лише качається: відкриваємо сторінку прогресу, дивитись ще нема чого
         pct = int(100 * (it["pct"] or 0))
         return card(f"/kino/manage/{it['id']}", it, f"⬇ {pct}%",
                     " · ".join(b for b in (str(it["year"] or ""), "качається") if b))
     files = [f for x in grp for f in K.meta_of(x).get("files", [])]
     tag = ""
-    if any("2160" in (K.quality(f) or "") or (f.get("height") or 0) >= 2000 for f in files):
+    version_count = len({kino_engine.group_key(x) for x in grp}) if catalog_versions and it["kind"] == "movie" else 1
+    if version_count > 1:
+        tag = plural(version_count, "версія", "версії", "версій")
+    elif any("2160" in (K.quality(f) or "") or (f.get("height") or 0) >= 2000 for f in files):
         tag = "4K"
     elif (it["kind"] or "") == "series":
         tag = f"{len(files)} сер."
     n_seen = len(set().union(*(seen.get(x["id"], set()) for x in grp)))
     sub = " · ".join(b for b in (str(it["year"] or ""), "серіал" if it["kind"] == "series" else "",
                                  f"👁{chr(160) if not on_tv() else chr(32)}{n_seen}" if n_seen else "") if b)
+    if version_count > 1 and any(x["state"] == "downloading" for x in grp):
+        sub += " · інша версія завантажується"
+    elif version_count > 1 and any(x["state"] == "processing" for x in grp):
+        sub += " · інша версія готується"
     return card(f"/kino/{it['id']}", it, tag, sub)
 
 
@@ -979,7 +1005,7 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
         return deny
     s = s if s in dict(SORTS_SER) else "new"
     t = t if t in dict(KINDS) else "all"
-    groups = _ready_groups(W.guild_id(), None if t == "all" else t, loading=True)
+    groups = _catalog_groups(W.guild_id(), None if t == "all" else t, loading=True)
     # Жанри — лише з того, що вже лежить у meta запису (kino_items.meta.genres); у TMDB заради цього не ходимо
     genres = sorted({x for it, _ in groups for x in (K.meta_of(it).get("genres") or []) if isinstance(x, str)})
     g = g if g in genres else ""
@@ -990,13 +1016,13 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
         groups.sort(key=lambda g_: (g_[0]["title"] or "").lower())
     elif s == "pop":
         groups.sort(key=lambda g_: -len(set().union(*(seen.get(x["id"], set()) for x in g_[1]))))
-    n_mov = len(_ready_groups(W.guild_id(), "movie"))
+    n_mov = len(_catalog_groups(W.guild_id(), "movie"))
     n_ser = len(_ready_groups(W.guild_id(), "series"))
     sub = f'{plural(n_mov, "фільм", "фільми", "фільмів")} · {plural(n_ser, "серіал", "серіали", "серіалів")}'
     parts = [_head("Каталог", sub, SEARCH_BOX)]
     if on_tv():                                        # «Продовжити» — лише на ТВ; на сайті воно на Афіші
         parts.append(_continue_html(user["id"], "series" if t == "series" else None))
-    cards = "".join(item_card(x, gr, seen) for x, gr in groups)
+    cards = "".join(item_card(x, gr, seen, catalog_versions=True) for x, gr in groups)
     keep_g = f"&g={quote_plus(g)}" if g else ""
     glist = ""
     if on_tv() and genres:                             # рядок жанрів: пілюлі діють по OK, рядок гортається вбік
