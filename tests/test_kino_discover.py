@@ -65,6 +65,7 @@ class DiscoverTests(unittest.TestCase):
             self.assertGreaterEqual(config[key][1]["vote_count.gte"], 100)
             self.assertGreaterEqual(config[key][1]["vote_average.gte"], 6)
         self.assertGreaterEqual(config["top"][1]["vote_count.gte"], 1000)
+        self.assertEqual(set(config["series"][1]["without_genres"].split(",")), {"10763", "10764", "10767"})
         self.assertNotIn("region", config["animation"][1])
 
 

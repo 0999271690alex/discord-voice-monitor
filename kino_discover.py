@@ -16,7 +16,7 @@ COLLECTIONS = (
     ("action", "Бойовики", "/discover/movie", {"region": "UA", "with_genres": "28", "sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
     ("comedy", "Комедії", "/discover/movie", {"region": "UA", "with_genres": "35", "sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
     ("drama", "Драми", "/discover/movie", {"region": "UA", "with_genres": "18", "sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
-    ("series", "Серіали", "/discover/tv", {"sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
+    ("series", "Серіали", "/discover/tv", {"sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6, "without_genres": "10763,10764,10767"}),
     # Український прокат неповно охоплює аніме та іншу анімацію.
     ("animation", "Мультфільми", "/discover/movie", {"with_genres": "16", "sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
 )
@@ -34,7 +34,7 @@ async def collections(guild_id: int) -> list[dict]:
     async def one(key, title, path, params):
         data = None
         if kino.TMDB_TOKEN:
-            data = await kinotmdb._cached("discover:v2:" + key, TTL,
+            data = await kinotmdb._cached(("discover:v3:" if key == "series" else "discover:v2:") + key, TTL,
                                           lambda client: _fetch(client, path, params))
         return {"key": key, "title": title, "items": None if data is None else data.get("results", [])}
 
