@@ -46,6 +46,21 @@ BIG: set[str] = set()              # записи, для яких 4K дозво
 lock = threading.Lock()
 
 
+def extract_subtitle(cmd: list[str], destination: str, timeout: int):
+    """Повторюємо лише таймаут; після другої невдачі фільм лишається з помилкою."""
+    for attempt in range(2):
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout * (attempt + 1))
+        except subprocess.TimeoutExpired:
+            try:
+                os.remove(destination)
+            except FileNotFoundError:
+                pass
+            if attempt:
+                raise
+            print("kino worker: таймаут витягування субтитрів, повторюю один раз", flush=True)
+
+
 def safe_join(base: str, rel: str) -> str:
     """Шлях усередині base (без ../ і абсолютних шляхів)."""
     p = os.path.realpath(os.path.join(base, ondisk(base, rel)))
@@ -192,8 +207,7 @@ def convert(item_id: str, rels: list[str]) -> None:
         subs = []
         for j, s in enumerate(x for x in info["subs"] if x["text"]):
             vtt = os.path.join(dst, f"sub{j}.vtt")
-            r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-map", f"0:{s['index']}", vtt],
-                               capture_output=True, text=True, timeout=600)
+            r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-map", f"0:{s['index']}", vtt], vtt, 600)
             if r.returncode == 0:
                 subs.append({"file": f"sub{j}.vtt", "lang": s["lang"], "label": label(s, j + 1)})
         # зовнішні .srt поруч із відео (часто так у роздачах)
@@ -202,8 +216,7 @@ def convert(item_id: str, rels: list[str]) -> None:
             if f.lower().endswith(".srt") and f.startswith(stem[:20]):
                 j = len(subs)
                 vtt = os.path.join(dst, f"sub{j}.vtt")
-                r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.join(os.path.dirname(src), f), vtt],
-                                   capture_output=True, text=True, timeout=300)
+                r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.join(os.path.dirname(src), f), vtt], vtt, 300)
                 if r.returncode == 0:
                     lang = "ukr" if re.search(r"ukr|укр|\.uk\.", f, re.I) else "und"
                     subs.append({"file": f"sub{j}.vtt", "lang": lang, "label": sub_label(f[len(stem):-4], lang)})

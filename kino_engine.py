@@ -218,8 +218,38 @@ async def find_tmdb(release: str, client: httpx.AsyncClient) -> dict | None:
 
     want = norm(title)
     # лише якщо назва справді схожа — інакше краще без постера, ніж з чужим
-    res = [r for r in res if want and len(want) >= 3 and any(
+    candidates = res
+    res = [r for r in candidates if want and len(want) >= 3 and any(
         n and (want in n or n in want) for n in (norm(r.get("title", "")), norm(r.get("original", ""))))]
+    if not res and year and len(want) >= 3:
+        # Романізовану назву TMDB може знати лише як альтернативну, тоді як
+        # основні назви повертаються українською та мовою оригіналу.
+        # Потрібні повний збіг назви і рік, щоб не прив'язати чужий фільм.
+        async def exact_alternative(r):
+            if r.get("year") != year or r.get("kind") not in ("movie", "series"):
+                return None
+            ident = r.get("id")
+            if not isinstance(ident, int) or ident <= 0:
+                return None
+            kind = "tv" if r["kind"] == "series" else "movie"
+            try:
+                reply = await client.get(f"https://api.themoviedb.org/3/{kind}/{ident}/alternative_titles",
+                                         headers={"Authorization": f"Bearer {kino.TMDB_TOKEN}"}, timeout=5)
+                if reply.status_code != 200:
+                    return None
+                data = reply.json()
+                names = data.get("titles") or data.get("results") or []
+                if any(isinstance(v, dict) and norm(v.get("title") or "") == want for v in names):
+                    return r
+            except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+                pass
+            return None
+        try:
+            alternatives = await asyncio.wait_for(
+                asyncio.gather(*(exact_alternative(r) for r in candidates[:8])), timeout=6)
+            res = [r for r in alternatives if r is not None]
+        except asyncio.TimeoutError:
+            pass
     if year:
         for r in res:
             if r.get("year") and abs(r["year"] - year) <= 1:
@@ -724,11 +754,15 @@ async def _unseed(db, t: dict) -> bool:
         await q.call("POST", "/torrents/removeTags", data={"hashes": h, "tags": SEED_TAG + (f",tl{tid}" if tid else "")})
     else:
         await q.delete(h, files=True)
-    for ext in (".img", ".type"):
-        try:
-            os.remove(os.path.join(SEED_POSTERS, f"{tid}{ext}"))
-        except OSError:
-            pass
+    # Постер роздачі можуть використовувати й інші записи кінозалу.
+    poster_used = tid and db.q("SELECT 1 FROM kino_items WHERE poster=? AND state!='removed' LIMIT 1",
+                               (f"/kino/seed/poster/{tid}",))
+    if tid and not poster_used:
+        for ext in (".img", ".type"):
+            try:
+                os.remove(os.path.join(SEED_POSTERS, f"{tid}{ext}"))
+            except OSError:
+                pass
     return kept
 
 
