@@ -20,9 +20,11 @@ class DiscoverTests(unittest.TestCase):
                 return None
             return {"results": [
                 {"id": 7, "title": "Фільм", "name": "Серіал", "release_date": "2024-01-01",
-                 "first_air_date": "2023-02-01", "poster_path": "/poster.jpg", "vote_average": 7.25},
+                 "first_air_date": "2023-02-01", "poster_path": "/poster.jpg", "vote_average": 7.25, "vote_count": 100},
                 {"id": 7, "title": "Дублікат", "poster_path": "/poster.jpg"},
                 {"id": 8, "title": "Без постера"},
+                {"id": 9, "title": "Мало голосів", "poster_path": "/poster.jpg", "vote_average": 9, "vote_count": 2},
+                {"id": 11, "title": "Низький рейтинг", "poster_path": "/poster.jpg", "vote_average": 2, "vote_count": 200},
             ]}
         tmdb._cached = cached
         web = types.ModuleType("web")
@@ -45,6 +47,25 @@ class DiscoverTests(unittest.TestCase):
         self.assertEqual((movie[0]["iid"], movie[0]["state"], movie[0]["year"]), (10, "ready", 2024))
         series = sections[6]["items"][0]
         self.assertEqual((series["kind"], series["iid"], series["year"]), ("series", None, 2023))
+
+    def test_selection_uses_ukrainian_release_and_vote_thresholds(self):
+        kino = types.ModuleType("kino")
+        kino.TMDB_TOKEN = "test"
+        tmdb = types.ModuleType("kinotmdb")
+        web = types.ModuleType("web")
+        web.core = types.SimpleNamespace()
+        with patch.dict(sys.modules, {"kino": kino, "kinotmdb": tmdb, "web": web}):
+            spec = importlib.util.spec_from_file_location("kino_discover_config_tested", Path(__file__).resolve().parents[1] / "kino_discover.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        config = {key: (path, params) for key, _, path, params in module.COLLECTIONS}
+        self.assertEqual(config["new"][1]["region"], "UA")
+        for key in ("popular", "action", "comedy", "drama"):
+            self.assertEqual(config[key][1]["region"], "UA")
+            self.assertGreaterEqual(config[key][1]["vote_count.gte"], 100)
+            self.assertGreaterEqual(config[key][1]["vote_average.gte"], 6)
+        self.assertGreaterEqual(config["top"][1]["vote_count.gte"], 1000)
+        self.assertNotIn("region", config["animation"][1])
 
 
 if __name__ == "__main__":

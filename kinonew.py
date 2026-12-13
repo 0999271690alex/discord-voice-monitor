@@ -378,7 +378,8 @@ def _backdrop(it) -> str | None:
     """Фон з кешу TMDB (без запиту в мережу)."""
     if not it["tmdb_id"]:
         return None
-    r = core.db.q("SELECT data FROM kino_tmdb WHERE key=?", (f"{it['kind'] or 'movie'}:{it['tmdb_id']}:3",))
+    prefix = f"{it['kind'] or 'movie'}:{it['tmdb_id']}"
+    r = core.db.q("SELECT data FROM kino_tmdb WHERE key IN (?,?) ORDER BY key DESC LIMIT 1", (prefix + ":4", prefix + ":3"))
     try:
         return json.loads(r[0]["data"]).get("backdrop") if r else None
     except (ValueError, AttributeError):
@@ -1428,7 +1429,7 @@ async def tmdb_page_data(kind: str, tid: int) -> tuple[dict | None, dict | None]
         return None, None
     basic, info = await asyncio.gather(
         kinotmdb._cached(f"basic:{kind}:{tid}", kinotmdb.TTL_INFO, lambda c: _fetch_basic(c, kind, tid)),
-        kinotmdb._cached(f"{kind}:{tid}:3", kinotmdb.TTL_INFO, lambda c: kinotmdb._fetch_info(c, kind, tid)))
+        kinotmdb._cached(f"{kind}:{tid}:4", kinotmdb.TTL_INFO, lambda c: kinotmdb._fetch_info(c, kind, tid)))
     return basic, await kinotmdb.with_imdb_rating(info)
 
 
@@ -1446,6 +1447,83 @@ async def imdb_rating_api(request: Request, imdb: str):
         rating = None
     return JSONResponse({"rating": rating, "pending": imdb in kinotmdb._omdb_tasks},
                         headers={"Cache-Control": "no-store"})
+
+
+@app.get("/kino/person/{pid:int}", response_class=HTMLResponse)
+async def kino_person_page(request: Request, pid: int, t: str = "all", page: int = 1):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    if pid <= 0:
+        return K.kpage("Не знайшлося", W.empty("Такої людини не знайдено.", "🎞️"), user, status=404)
+    person = await kinotmdb.person(pid)
+    if not person:
+        return K.kpage("Не знайшлося", W.empty("TMDB зараз не відповідає або такої людини немає. Спробуй пізніше.", "🎞️"),
+                       user, status=404)
+    name = person.get("name") or "Без імені"
+    photo = (f'<img class="kn-person-photo" src="{esc(person["photo"])}" alt="" decoding="async">'
+             if person.get("photo") else '<div class="kn-person-photo kn-person-nophoto" aria-hidden="true">👤</div>')
+    facts = []
+    if person.get("birthday"):
+        facts.append("Народження: " + str(person["birthday"]))
+    if person.get("deathday"):
+        facts.append("Помер(-ла): " + str(person["deathday"]))
+    if person.get("place_of_birth"):
+        facts.append(str(person["place_of_birth"]))
+    bio = person.get("biography") or ""
+    language = '<p class="kn-cs">Біографія англійською — українського перекладу в TMDB поки немає.</p>' if person.get("biography_language") == "en" else ""
+    about = (f'<details class="kn-person-bio"><summary>Біографія</summary><p>{esc(bio)}</p>{language}</details>'
+             if bio else '<p class="kn-cs">Біографії поки немає.</p>')
+    hero = (f'<section class="kn-person"><div>{photo}</div><div class="kn-person-info">'
+            f'<p class="kn-kick">Люди кіно · TMDB</p><h1>{esc(name)}</h1>'
+            f'<p class="kn-person-facts">{esc(" · ".join(facts))}</p>{about}</div></section>')
+
+    credits = [c for c in person.get("credits", []) if c.get("kind") in ("movie", "series") and c.get("id")]
+    gid = W.guild_id()
+    ours = {}
+    for row_ in core.db.q("SELECT id, tmdb_id, COALESCE(kind,'movie') AS kind, state FROM kino_items "
+                          "WHERE guild_id=? AND state!='removed' AND tmdb_id IS NOT NULL "
+                          "ORDER BY state='ready' DESC, id DESC", (gid,)):
+        ours.setdefault((row_["kind"], row_["tmdb_id"]), row_)
+    seeded = set()
+    for group in K.seed_groups(await seeds()):
+        item, _ = K.seed_item(K.seed_main(group))
+        if item.get("tmdb_id"):
+            seeded.add((item["kind"], item["tmdb_id"]))
+
+    def credit_card(c: dict) -> str:
+        key = (c["kind"], c["id"])
+        local = ours.get(key)
+        state = ({"ready": "У кінозалі", "error": "Помилка завантаження", "choosing": "Обрати роздачу",
+                  "meta": "Шукаємо роздачі"}.get(local["state"], "Готується") if local else
+                 "Роздаємо" if key in seeded else "Додати")
+        sub = " · ".join(str(x) for x in (c.get("year"), "серіал" if c["kind"] == "series" else "", state) if x)
+        role = f'<span class="kn-cs">{esc(c["role"])}</span>' if c.get("role") else ""
+        it = {"id": c["id"], "title": c.get("title") or "Без назви", "year": c.get("year"), "poster": c.get("poster")}
+        result = card(f'/kino/t/{c["kind"]}/{int(c["id"])}', it, "", sub)
+        return result.replace('</a>', role + '</a>', 1)
+
+    popular = sorted(credits, key=lambda c: (c.get("popularity") or 0, c.get("votes") or 0), reverse=True)[:10]
+    featured = ('<section class="kn-sec"><h2>Відомі роботи</h2><div class="kn-row kn-person-row">'
+                + "".join(credit_card(c) for c in popular) + '</div></section>') if popular else ""
+    t = t if t in ("all", "movie", "series") else "all"
+    filtered = [c for c in credits if t == "all" or c["kind"] == t]
+    filtered.sort(key=lambda c: c.get("date") or "", reverse=True)
+    pages = max(1, (len(filtered) + 47) // 48)
+    page = min(max(page, 1), pages)
+    shown = filtered[(page - 1) * 48:page * 48]
+    pills = _pills(f"/kino/person/{pid}", t, KINDS, "t")
+    pagination = '<nav class="kn-person-pages" aria-label="Сторінки фільмографії">'
+    if page > 1:
+        pagination += f'<a class="kn-btn kn-ghost" href="/kino/person/{pid}?t={t}&amp;page={page-1}">‹ Попередня</a>'
+    pagination += f'<span>Сторінка {page} з {pages}</span>'
+    if page < pages:
+        pagination += f'<a class="kn-btn kn-ghost" href="/kino/person/{pid}?t={t}&amp;page={page+1}">Наступна ›</a>'
+    pagination += '</nav>'
+    filmography = (f'<section class="kn-sec"><div class="kn-sh"><h2>Фільмографія</h2>{pills}</div>'
+                   + (f'<div class="kn-grid">{"".join(credit_card(c) for c in shown)}</div>{pagination}' if shown
+                      else '<p class="kn-hint">Робіт у цьому розділі поки немає.</p>') + '</section>')
+    return K.kpage(name, hero + featured + filmography, user)
 
 
 @app.get("/kino/t/{kind}/{tid:int}", response_class=HTMLResponse)
@@ -1522,8 +1600,12 @@ async def kino_tmdb_page(request: Request, kind: str, tid: int):
             if p_.get("photo"):
                 return f'<img src="{esc(p_["photo"])}" alt="" loading="lazy">'
             return '<span class="kn-noface" aria-hidden="true">👤</span>'
-        li = "".join(f'<li>{face(p_)}<b>{esc(p_.get("name") or "")}</b><small>{esc(p_.get("role") or "")}</small></li>'
-                     for p_ in cast[:10])
+        def cast_item(p_: dict) -> str:
+            content = f'{face(p_)}<b>{esc(p_.get("name") or "")}</b><small>{esc(p_.get("role") or "")}</small>'
+            pid = p_.get("id")
+            return (f'<li><a href="/kino/person/{pid}">{content}</a></li>' if isinstance(pid, int) and pid > 0
+                    else f'<li>{content}</li>')
+        li = "".join(cast_item(p_) for p_ in cast[:10])
         bits.append(f'<h2>Актори</h2><ul class="kn-cast">{li}</ul>')
     if bits:
         about = f'<section class="kn-sec">{"".join(bits)}</section>'

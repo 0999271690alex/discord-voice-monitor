@@ -743,6 +743,10 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     each(list, function (el) {                                         // у ньому — найближчий до «стовпця»
       if (el === cur || el.contains(cur) || cur.contains(el)) return;
       var r = el.getBoundingClientRect();
+      // Картки різної висоти можуть перекривати наступний рядок: не повертайся
+      // до такої картки, коли вже рухаємося вниз (і навпаки для руху вгору).
+      var directionalGap = down ? r.top - c.bottom : c.top - r.bottom;
+      if (directionalGap < -4) return;
       if (Math.min(r.bottom, near.bottom) - Math.max(r.top, near.top) <= 0) return;
       var d = Math.abs(mid(r).x - x);
       if (d < bd) { bd = d; best = el; }

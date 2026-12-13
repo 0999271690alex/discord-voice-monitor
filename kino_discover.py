@@ -10,14 +10,15 @@ from web import core
 TTL = 12 * 60 * 60
 # Назви й параметри визначені сервером, тому користувач не керує адресами TMDB.
 COLLECTIONS = (
-    ("new", "Нове", "/movie/now_playing", {}),
-    ("popular", "Популярне", "/trending/movie/week", {}),
-    ("top", "Найкраще за оцінкою", "/movie/top_rated", {}),
-    ("action", "Бойовики", "/discover/movie", {"with_genres": "28", "sort_by": "popularity.desc"}),
-    ("comedy", "Комедії", "/discover/movie", {"with_genres": "35", "sort_by": "popularity.desc"}),
-    ("drama", "Драми", "/discover/movie", {"with_genres": "18", "sort_by": "popularity.desc"}),
-    ("series", "Серіали", "/tv/popular", {}),
-    ("animation", "Мультфільми", "/discover/movie", {"with_genres": "16", "sort_by": "popularity.desc"}),
+    ("new", "Нове", "/movie/now_playing", {"region": "UA"}),
+    ("popular", "Популярне", "/discover/movie", {"region": "UA", "sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
+    ("top", "Найкраще за оцінкою", "/discover/movie", {"region": "UA", "sort_by": "vote_average.desc", "vote_count.gte": 1000, "vote_average.gte": 7}),
+    ("action", "Бойовики", "/discover/movie", {"region": "UA", "with_genres": "28", "sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
+    ("comedy", "Комедії", "/discover/movie", {"region": "UA", "with_genres": "35", "sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
+    ("drama", "Драми", "/discover/movie", {"region": "UA", "with_genres": "18", "sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
+    ("series", "Серіали", "/discover/tv", {"sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
+    # Український прокат неповно охоплює аніме та іншу анімацію.
+    ("animation", "Мультфільми", "/discover/movie", {"with_genres": "16", "sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6}),
 )
 
 
@@ -33,7 +34,7 @@ async def collections(guild_id: int) -> list[dict]:
     async def one(key, title, path, params):
         data = None
         if kino.TMDB_TOKEN:
-            data = await kinotmdb._cached("discover:v1:" + key, TTL,
+            data = await kinotmdb._cached("discover:v2:" + key, TTL,
                                           lambda client: _fetch(client, path, params))
         return {"key": key, "title": title, "items": None if data is None else data.get("results", [])}
 
@@ -52,6 +53,11 @@ async def collections(guild_id: int) -> list[dict]:
         for r in section["items"]:
             if not isinstance(r, dict) or not isinstance(r.get("id"), int) or r["id"] <= 0 or not r.get("poster_path"):
                 continue
+            # now_playing не підтримує фільтри оцінок; свіжі релізи мають менше голосів.
+            if section["key"] == "new":
+                votes, score = r.get("vote_count"), r.get("vote_average")
+                if not isinstance(votes, (int, float)) or votes < 10 or not isinstance(score, (int, float)) or score < 5.5:
+                    continue
             kind = "series" if section["key"] == "series" else "movie"
             title = (r.get("name") if kind == "series" else r.get("title")) or r.get("original_name") or r.get("original_title")
             if not isinstance(title, str) or not title.strip() or r["id"] in seen:
