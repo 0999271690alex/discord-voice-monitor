@@ -136,7 +136,8 @@ MORE = [("/kino/rating", "rating", "Рейтинг роздач", "що розд
         ("/kino/app", "app", "Програма для ТВ і телефону", "завантажити й оновити")]
 # Сайт (ПК, планшет, телефон): пошук тепер і додає, «Рулетка» й «Що подивитись» живуть у «Улюбленому» (RAIL/MORE — для ТВ, без змін)
 RAIL_WEB = [r_ for r_ in RAIL if r_[0] != "/kino/manage"]
-MORE_WEB = [("/kino/rating", "rating", "Рейтинг роздач", "що роздаємо, скільки роздали"),
+MORE_WEB = [("/kino/manage", "add", "Додати й керувати", "пошук і стан завантажень"),
+            ("/kino/rating", "rating", "Рейтинг роздач", "що роздаємо, скільки роздали"),
             ("/kino/fav", "fav", "Улюблене", "моє, спільне, що подивитись, рулетка"),
             ("/kino/quality", "quality", "Довідка", "якість, роздачі, на чому дивитись"),
             ("/kino/speed", "speed", "Тест швидкості", "чи вистачить інтернету на кіно"),
@@ -151,7 +152,7 @@ def _active(path: str, tv: bool = False) -> str:
     for pre, key in (("/kino/find", "/kino/find"), ("/kino/t/", "/kino/find"), ("/kino/catalog", "/kino/catalog"),
                      ("/kino/discover", "/kino/discover"),
                      ("/kino/seed", "/kino/seeds"), ("/kino/history", "/kino/history"),
-                     ("/kino/manage", "/kino/manage" if tv else "/kino/find")):
+                     ("/kino/manage", "/kino/manage" if tv else "")):
         if path.startswith(pre):
             return key
     return ""

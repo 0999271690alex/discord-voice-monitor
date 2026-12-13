@@ -2366,9 +2366,9 @@ async def kino_manage(request: Request, q: str = ""):
         return await kinonew.manage_tv(request, user, q)
     tok = csrf_token(request)
     gid = W.guild_id()
-    parts = [W.head("➕ Додати й керувати", '<a href="/kino">← до кінозалу</a>',
-                    '<a class="k-btn" href="/kino/wish">⭐ Бажане</a><a class="k-btn" href="/kino/torrents">📊 Торенти</a>'),
-             take_flash(request)]
+    parts = ['<div class="kn-manage">', kinonew._head("Додати й керувати", "Пошук і стан завантажень"),
+             '<div class="kn-manage-links"><a class="kn-btn" href="/kino/wish">Бажане</a>'
+             '<a class="kn-btn" href="/kino/torrents">Торенти</a></div>', take_flash(request)]
     q = q.strip()[:500]
     res_html = ""
     pasted = kino_engine.find_link(q) if q else None
@@ -2417,11 +2417,12 @@ async def kino_manage(request: Request, q: str = ""):
             res_html = f'<ul class="k-rels">{"".join(rows)}</ul>'
         elif not res_html:
             res_html = '<p class="muted">На Толоці нічого підходящого. Спробуй англійську назву.</p>'
-    parts.append(f"""<section class="card"><h2>🔎 Знайти або додати</h2>
+    parts.append(f"""<section class="card kn-manage-search"><h2>Знайти або додати</h2>
+<p class="kn-manage-intro">Введи назву фільму чи серіалу або встав посилання на роздачу.</p>
 <form method="get" action="/kino/manage" class="k-form k-find"><input class="k-in" name="q" value="{esc(q)}" required
  placeholder="Назва або посилання" aria-label="Назва фільму чи серіалу або посилання на роздачу">
 <button type="submit">Шукати</button></form>
-<div class="k-help muted small">
+<details class="kn-manage-help"><summary>Як додати фільм або серіал</summary><div class="k-help muted small">
 <p><b>Назва</b> (українською чи англійською) — шукаю на <a href="https://toloka.to/" target="_blank" rel="noopener noreferrer">Толоці</a>,
 українському торент-трекері: там фільми й серіали з українською озвучкою. Вибираєш роздачу зі списку й тиснеш «Качати»
 або «⭐ У бажане», якщо не зараз.</p>
@@ -2432,15 +2433,15 @@ async def kino_manage(request: Request, q: str = ""):
 <a href="/kino/torrents">📊 Торенти</a>.</p>
 {('<p>⭐ у списку — найкраще для перегляду: 1080p, з українською, багато сідів. 🔗 «На Толоці» — опис роздачі, '
    'скріншоти й коментарі (відкриється, якщо ти залогінений(-а) на toloka.to).</p>' if q else "")}
-</div>{res_html}</section>""")
+</div></details>{res_html}</section>""")
 
     items = core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND state!='removed' ORDER BY id DESC LIMIT 60", (gid,))
     try:
         d = await kino_engine.disk()
         used = d["downloads"] + d["library"]
         pct = min(100, int(100 * used / (kino.LIMIT_GB * 2**30)))
-        disk = (f'<p class="muted small">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ · роздаємо завжди; сам бот нічого '
-                f'не видаляє — забракне місця, спитає. <a href="/kino/space">💾 Звільнити місце</a> · <a href="/kino/torrents">📊 Торенти</a></p><span class="bar"><i class="w{pct}"></i></span>')
+        disk = (f'<p class="muted small">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ · '
+                f'<a href="/kino/space">💾 Звільнити місце</a> · <a href="/kino/torrents">📊 Торенти</a></p><span class="bar"><i class="w{pct}"></i></span>')
     except (kino.KinoError, httpx.HTTPError, KeyError):
         disk = ""
     rows = []
@@ -2456,8 +2457,8 @@ async def kino_manage(request: Request, q: str = ""):
                     f'<div class="k-acts">{act}<form method="post" action="/kino/manage/{it["id"]}/delete" class="k-del">'
                     f'<input type="hidden" name="csrf" value="{esc(tok)}"><button type="submit" class="k-x" '
                     f'aria-label="Видалити {esc(it["title"])}">🗑️</button></form></div></li>')
-    parts.append(f'<section class="card"><h2>Усе в кінозалі</h2>{disk}'
-                 f'<ul class="k-items" id="kitems">{"".join(rows) or "<li class=muted>Поки порожньо.</li>"}</ul></section>')
+    parts.append(f'<section class="card kn-manage-list"><h2>Усе в кінозалі</h2>{disk}'
+                 f'<ul class="k-items" id="kitems">{"".join(rows) or "<li class=muted>Поки порожньо.</li>"}</ul></section></div>')
     return kpage("Керування кінозалом", "".join(parts), user)   # стан оновлює kino.js кожні 5 с
 
 
