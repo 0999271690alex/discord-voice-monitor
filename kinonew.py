@@ -517,13 +517,12 @@ def _busy_html(gid: int) -> str:
         return ""
     rows = []
     for it in busy:
-        pct = int(100 * (it["pct"] or 0))
-        what = {"downloading": "качається", "processing": "готую до перегляду",
-                "choosing": "чекає вибору серій"}.get(it["state"], "готую торент")
+        what, pct, show_bar = K.item_status(it)
+        progress_bar = f'<span class="bar"><i class="w{pct}"></i></span>' if show_bar else ''
         rows.append(f'<a class="kn-dl" href="/kino/manage/{it["id"]}"><b>{esc(it["title"])}</b>'
-                    f'<span class="kn-cs">{what} · {esc(W.dirs.name(it["added_by"]))}</span>'
-                    f'<span class="bar"><i class="w{pct}"></i></span><span class="kn-pct">{pct}%</span></a>')
-    return f'<section class="kn-sec"><h2>Зараз готується</h2><div class="kn-dls">{"".join(rows)}</div></section>'
+                    f'<span class="kn-cs">{esc(what)} · {esc(W.dirs.name(it["added_by"]))}</span>'
+                    f'{progress_bar}</a>')
+    return f'<section class="kn-sec"><h2>Завантаження</h2><div class="kn-dls">{"".join(rows)}</div></section>'
 
 
 def _continue_html(uid: int, kind: str | None = None, *, show_next: bool = False) -> str:

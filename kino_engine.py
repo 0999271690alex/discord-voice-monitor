@@ -736,7 +736,9 @@ async def autoseed(db, gid: int) -> list[str]:
 
 def adopted_iid(db, h: str) -> int | None:
     """Запис кінозалу, перенесений з цієї роздачі (живий)."""
-    r = db.q("SELECT id FROM kino_items WHERE hash=? AND state NOT IN ('removed','error') ORDER BY id DESC LIMIT 1", (h,))
+    r = db.q("SELECT id FROM kino_items WHERE hash=? AND "
+             "(state NOT IN ('removed','error') OR (state='error' AND stage='failed_processing' AND seeding=1)) "
+             "ORDER BY id DESC LIMIT 1", (h,))
     return r[0]["id"] if r else None
 
 

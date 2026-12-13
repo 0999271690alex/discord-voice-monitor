@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS kino_watch(
 CREATE TABLE IF NOT EXISTS kino_login(
     token TEXT PRIMARY KEY, uid INTEGER, code TEXT, ts INTEGER, state TEXT, ip TEXT);
 """)
-for _col in ("src TEXT", "voices TEXT", "auto_new INTEGER DEFAULT 0", "grp TEXT"):   # див. bot.py
+for _col in ("src TEXT", "voices TEXT", "auto_new INTEGER DEFAULT 0", "grp TEXT", "stage TEXT"):   # див. bot.py
     if _col.split()[0] not in {r[1] for r in core.db.c.execute("PRAGMA table_info(kino_items)")}:
         try:
             core.db.c.execute(f"ALTER TABLE kino_items ADD COLUMN {_col}")
@@ -2464,12 +2464,24 @@ async def kino_manage(request: Request, q: str = ""):
 
 ACTIVE_UA = ("meta", "downloading", "processing")
 
+PROCESS_STAGE_UA = {
+    "queued": "Чекає в черзі на обробку",
+    "probing": "Перевіряю відео й доріжки",
+    "video": "Готую відео до перегляду",
+    "subtitles": "Обробляю субтитри",
+    "intro": "Шукаю початкову заставку",
+    "outro": "Шукаю кінцеві титри",
+}
+
 
 def item_status(it) -> tuple[str, int, bool]:
     """→ (текст статусу, відсоток, чи показувати смужку) — однаково для сторінки і живого оновлення."""
     pct = int(100 * (it["pct"] or 0))
     st = STATE_UA.get(it["state"], it["state"])
-    bar = it["state"] in ("downloading", "processing")
+    stage = it["stage"] if "stage" in it.keys() else None
+    if it["state"] == "processing":
+        st = PROCESS_STAGE_UA.get(stage, "🔧 Готую до перегляду")
+    bar = it["state"] == "downloading"
     if bar:
         st += f" {pct}%"
     if it["state"] == "downloading":
@@ -2811,13 +2823,9 @@ async def kino_manage_item(request: Request, iid: int):
                 + f'<p><button type="submit">⬇️ Качати вибране</button> <span class="muted small" id="kpicksum"></span></p>'
                 f'</form></section>')
     elif st in ("downloading", "processing"):
-        what = "Качається" if st == "downloading" else "Готую до перегляду"
-        extra = ""
-        if st == "downloading" and it["speed"]:
-            extra = f" · {it['speed'] / 2**20:.1f} МБ/с".replace(".", ",")
-            if 0 < (it["eta"] or 0) < 8640000:
-                extra += f" · ще {fmt_time(it['eta'])}"
-        body = (f'<section class="card"><p><b>{what}</b> — {pct}%{extra}</p><span class="bar"><i class="w{pct}"></i></span>'
+        status_text, pct, show_bar = item_status(it)
+        progress_bar = f'<span class="bar"><i class="w{pct}"></i></span>' if show_bar else ''
+        body = (f'<section class="card"><p><b>{esc(status_text)}</b></p>{progress_bar}'
                 f'<p class="muted small">Можна закрити сторінку — бот напише в Discord, коли буде готово.</p></section>')
         refresh = 10
     elif st == "ready":

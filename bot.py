@@ -5521,7 +5521,7 @@ except sqlite3.OperationalError:
     pass
 # src — сторінка роздачі на Толоці; voices — озвучки з її опису (JSON, по порядку доріжок);
 # auto_new — самі докачувати нові серії з тієї ж сторінки; grp — один серіал з кількох торентів (оновлена роздача)
-for _col in ("src TEXT", "voices TEXT", "auto_new INTEGER DEFAULT 0", "grp TEXT"):
+for _col in ("src TEXT", "voices TEXT", "auto_new INTEGER DEFAULT 0", "grp TEXT", "stage TEXT"):
     try:
         db.c.execute(f"ALTER TABLE kino_items ADD COLUMN {_col}")
     except sqlite3.OperationalError:
@@ -5584,8 +5584,10 @@ def kino_embed(it: sqlite3.Row) -> discord.Embed:
         e.description = (f"⬇️ **Качається** · {who}\n`{kino_bar(it['pct'])}` **{it['pct'] * 100:.0f}%**\n"
                          f"-# {size} · {it['speed'] / 2**20:.1f} МБ/с · лишилось {eta}".replace(".", ",", 1))
     elif st == "processing":
-        e.description = (f"🔧 **Готую до перегляду** · {who}\n`{kino_bar(it['pct'])}` **{it['pct'] * 100:.0f}%**\n"
-                         "-# перевіряю якість, перепаковую звук і субтитри — відео не перестискається")
+        phase = it["stage"]
+        name = {"queued": "Очікує в черзі", "probing": "Перевіряю відео", "video": "Готую відео і звук",
+                "subtitles": "Обробляю субтитри", "intro": "Шукаю заставки", "outro": "Шукаю кінцеві титри"}.get(phase, "Готую до перегляду")
+        e.description = f"🔧 **{name}** · {who}"
     elif st == "ready":
         e.description = f"✅ **Готово — можна дивитись!** · {who}\n-# {size}"
         if it["overview"]:
@@ -6724,7 +6726,7 @@ async def kino_loop():
                                                                  "stoppedUP", "forcedUP"):
                         await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t),
                                                                               "big": True})   # 4K дозволено: воркер не відмовляє за розміром кадру
-                        kino_set(it["id"], state="processing", pct=0, seeding=1)
+                        kino_set(it["id"], state="processing", pct=0, seeding=1, stage="queued", error=None)
                     else:
                         # картку в Discord оновлюємо, коли з минулого показу набіг 1% або минула хвилина
                         # (порівнювати з минулою перевіркою не можна: на великій роздачі за 15 с — 0,1%)
@@ -6736,7 +6738,7 @@ async def kino_loop():
                 elif it["state"] == "processing":
                     st = await kino.worker("GET", f"/status?id=k{it['id']}", c)
                     if st.get("state") == "done":
-                        kino_set(it["id"], state="ready", pct=1, ready_ts=now_ts(),
+                        kino_set(it["id"], state="ready", pct=1, ready_ts=now_ts(), stage=None,
                                  meta=json.dumps(st.get("meta") or {}, ensure_ascii=False))
                         g = bot.get_guild(it["guild_id"])
                         ch = bot.get_channel(it["channel_id"] or 0)
@@ -6752,22 +6754,24 @@ async def kino_loop():
                             except discord.HTTPException as e:
                                 log.warning("kino ready msg %s: %s", it["id"], e)
                     elif st.get("state") == "error":
-                        kino_set(it["id"], state="error", error=st.get("error"))
-                        if it["hash"] and not kino_engine.torrent_shared(db, it["hash"], it["id"]):
-                            await qbit().delete(it["hash"], files=True)
+                        # Оригінал потрібен для повторної підготовки, не видаляємо його при помилці воркера.
+                        kino_set(it["id"], state="error", error=st.get("error"), stage="failed_processing")
                     elif st.get("state") == "unknown":            # воркер перезапускався — повторити
                         await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t),
                                                                               "big": True})   # 4K дозволено: воркер не відмовляє за розміром кадру
                         continue
                     else:
                         new = (st.get("pct") or 0) / 100
-                        if abs(new - (it["pct"] or 0)) < 0.03:
+                        phase = st.get("phase") or st.get("state")
+                        if phase not in ("queued", "probing", "video", "subtitles", "intro", "outro"):
+                            phase = None
+                        if abs(new - (it["pct"] or 0)) < 0.03 and phase == it["stage"]:
                             continue
-                        kino_set(it["id"], pct=new)
+                        kino_set(it["id"], pct=new, stage=phase)
                 if it["seeding"] and it["state"] in ("ready", "error", "removed"):
                     # оригінал роздаємо завжди, поки фільм у кінозалі; зупиняють вручну (/kino/space),
                     # коли треба місце
-                    done = it["state"] != "ready" or not t
+                    done = (it["state"] != "ready" and not (it["state"] == "error" and it["stage"] == "failed_processing")) or not t
                     if done:
                         if t and not kino_engine.torrent_shared(db, t["hash"], it["id"]):
                             await qbit().delete(t["hash"], files=True)

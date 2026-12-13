@@ -169,7 +169,7 @@ def convert(item_id: str, rels: list[str]) -> None:
     total = len(rels)
     for n, rel in enumerate(rels):
         src = safe_join(DOWNLOADS, rel)
-        st.update(state="probing", file=n + 1, files=total)
+        st.update(state="probing", phase="probing", file=n + 1, files=total)
         info = probe(src)
         if item_id not in BIG and (info["width"] > MAX_WIDTH or info["height"] > 1600):
             raise RuntimeError(f"4K: {info['width']}×{info['height']} — беремо до 2K")
@@ -201,9 +201,10 @@ def convert(item_id: str, rels: list[str]) -> None:
                 "-hls_flags", "independent_segments", "-master_pl_name", "master.m3u8",
                 "-hls_segment_filename", os.path.join(dst, "s%v_%05d.m4s"),
                 "-var_stream_map", (vmap + " " + amap).strip(), os.path.join(dst, "p%v.m3u8")]
-        st.update(state="converting")
+        st.update(state="converting", phase="video")
         run_ffmpeg(cmd, info["duration"], st, 100 * n / total, 100 / total * 0.9)
         fix_master(dst, [a["lang"] for a in audio], info["width"], info["height"], info["duration"])
+        st.update(phase="subtitles")
         subs = []
         for j, s in enumerate(x for x in info["subs"] if x["text"]):
             vtt = os.path.join(dst, f"sub{j}.vtt")
@@ -354,7 +355,7 @@ def find_intros(out_root: str, files: list[dict], st: dict | None = None) -> Non
     fps = []
     for k, f in enumerate(files):
         if st is not None:
-            st.update(state="intro", file=k + 1, files=len(files))
+            st.update(state="intro", phase="intro", file=k + 1, files=len(files))
         audio = f.get("audio") or []
         a = next((x["i"] for x in audio if x["lang"] not in ("ukr", "uk")), audio[0]["i"] if audio else None)
         pl = os.path.join(out_root, str(f["n"]), f"pa{a}.m3u8" if a is not None else "p0.m3u8")
@@ -403,7 +404,7 @@ def find_outros(out_root: str, files: list[dict], st: dict | None = None) -> Non
     tails = []
     for k, f in enumerate(files):
         if st is not None:
-            st.update(state="outro", file=k + 1, files=len(files))
+            st.update(state="outro", phase="outro", file=k + 1, files=len(files))
         audio = f.get("audio") or []
         a = next((x["i"] for x in audio if x["lang"] not in ("ukr", "uk")), audio[0]["i"] if audio else None)
         pl = os.path.join(out_root, str(f["n"]), f"pa{a}.m3u8" if a is not None else "p0.m3u8")
@@ -517,7 +518,12 @@ def job(item_id: str, rels) -> None:
         try:
             convert(item_id, rels)
         except Exception as e:  # noqa: BLE001 — помилку віддаємо боту текстом
-            jobs[item_id].update(state="error", error=str(e)[:500])
+            phase = jobs[item_id].get("phase")
+            if isinstance(e, subprocess.TimeoutExpired) and phase == "subtitles":
+                error = "Не вдалося обробити субтитри за відведений час. Звернись до адміністратора."
+            else:
+                error = str(e)[:500] or type(e).__name__
+            jobs[item_id].update(state="error", error=error)
             shutil.rmtree(os.path.join(LIBRARY, item_id), ignore_errors=True)
 
 
@@ -759,9 +765,9 @@ class H(BaseHTTPRequestHandler):
                 if not rels:
                     raise ValueError("немає файлів")
                 with lock:
-                    if jobs.get(item_id, {}).get("state") in ("queued", "probing", "converting"):
+                    if jobs.get(item_id, {}).get("state") in ("queued", "probing", "converting", "intro", "outro"):
                         return self.reply(200, jobs[item_id])
-                    jobs[item_id] = {"state": "queued", "pct": 0}
+                    jobs[item_id] = {"state": "queued", "phase": "queued", "pct": 0}
                     if d.get("big"):
                         BIG.add(item_id)
                 work.put((item_id, rels))
