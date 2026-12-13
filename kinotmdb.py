@@ -183,6 +183,14 @@ async def _fetch_person(c: httpx.AsyncClient, tid: int) -> dict | None:
         media, rid = r.get("media_type"), r.get("id")
         if media not in ("movie", "tv") or not isinstance(rid, int) or isinstance(rid, bool) or rid <= 0:
             continue
+        # TMDB додає в той самий список телешоу та гостьові появи.
+        genres = r.get("genre_ids")
+        if media == "tv" and isinstance(genres, list) and any(g in (10763, 10764, 10767) for g in genres):
+            continue  # новини, реаліті, токшоу
+        role = str(r.get("character") or "").strip()
+        if (media == "tv" or isinstance(genres, list) and 99 in genres) and "(voice)" not in role.lower() and re.match(
+                r"^(?:self|herself|himself|themselves|сама себе|сам себе)\b", role, re.I):
+            continue
         key = (media, rid)
         title = r.get("title") or r.get("name") or r.get("original_title") or r.get("original_name")
         if key in seen or not isinstance(title, str) or not title.strip():
@@ -206,7 +214,7 @@ async def person(tid: int) -> dict | None:
     """Профіль і фільмографія людини з TMDB з кешем та резервною мовою."""
     if not kino.TMDB_TOKEN or not isinstance(tid, int) or isinstance(tid, bool) or tid <= 0:
         return None
-    return await _cached(f"person:{tid}:1", TTL_SEASON, lambda c: _fetch_person(c, tid))
+    return await _cached(f"person:{tid}:2", TTL_SEASON, lambda c: _fetch_person(c, tid))
 
 
 async def collection(tid: int) -> tuple[list[dict], bool]:
