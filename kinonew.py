@@ -20,6 +20,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 import kino
+import kino_auto_state
 import kino_engine
 import kinofun
 import kinorecs
@@ -1164,6 +1165,32 @@ async def kino_series(s: str = "new"):
 SORTS_SEED = [("soon", "Скоро зникнуть"), ("new", "Нові"), ("pop", "Найпопулярніші")]
 
 
+async def _seed_pending_html() -> str:
+    """Показуємо лише ті повідомлення, які бот уже надіслав у Discord."""
+    try:
+        pending = await asyncio.wait_for(kino_engine.seed_pending(core.db), 8)
+    except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError, ValueError):
+        return '<section class="kn-sec"><h2>Заплановано прибрати</h2><p class="kn-hint">Не вдалося перевірити роздачі. Спробуй пізніше.</p></section>'
+    if not pending:
+        return ''
+    rows = []
+    for item in sorted(pending, key=lambda r: r["until"]):
+        h = str(item.get("hash") or "")
+        if not re.fullmatch(r"[0-9a-fA-F]{40}", h):
+            continue
+        when = time.strftime("%d.%m.%Y о %H:%M", time.localtime(item["until"]))
+        reason = item.get("reason") or "роздачу заплановано прибрати"
+        kept = ' · фільм залишиться в кінозалі' if item.get("kept") else ''
+        rows.append(f'<a class="kn-hrow" href="/kino/seed/{h}"><span class="kn-hrt">'
+                    f'<b>{esc(item.get("title") or "Роздача")}</b><span class="kn-hrs">'
+                    f'{esc(reason)} · не раніше {esc(when)}{kept}</span></span><span class="kn-hra">›</span></a>')
+    if not rows:
+        return ''
+    return ('<section class="kn-sec"><h2>Заплановано прибрати</h2>'
+            '<p class="kn-hint">Бот уже попередив у Discord. Час може змінитися, якщо роздачу залишать довше '
+            'або причина прибирання зникне.</p><div class="kn-rows">' + "".join(rows) + '</div></section>')
+
+
 @app.get("/kino/seeds", response_class=HTMLResponse)
 async def kino_seeds(request: Request, s: str = "new"):
     user, deny = await K.kgate(request)
@@ -1178,11 +1205,14 @@ async def kino_seeds(request: Request, s: str = "new"):
         grs.sort(key=lambda g: -sum(v["leech"] + v["seeds"] for v in g))
     total = sum(x["size"] for x in lst)
     up = sum(x["uploaded"] for x in lst)
+    pending = await _seed_pending_html()
     sub = f"{len(grs)} назв · {kino.gb(total)} · роздали {kino.gb(up)}" if lst else ""
     cards = "".join(seed_card(g) for g in grs)
     if on_tv():
         # ТВ (макет 03): полиця «Скоро зникнуть» → рейтинг (5 рядків + «Увесь рейтинг ›») → «Усі роздачі» з сортуванням і сіткою
         parts = [_head("Роздаємо", sub), f'<p class="kn-howp">{K.SEED_HOW}</p>']
+        if pending:
+            parts.append(pending)
         soon = sorted(grs, key=lambda g: K.seed_main(g)["added"])[:8]
         if soon:
             parts.append('<section class="kn-sec"><h2>Скоро зникнуть</h2><div class="kn-row">'
@@ -1202,6 +1232,8 @@ async def kino_seeds(request: Request, s: str = "new"):
              _hold_panel(request, user),
              '<p class="kn-lead">Популярне з Толоки, яке наш роздавач зараз роздає. Дивитись можна одразу; '
              'сподобалось — на сторінці «Забрати назавжди», і воно лишиться в кінозалі.</p>']
+    if pending:
+        parts.append(pending)
     parts.append(f'<section class="kn-sec"><div class="kn-sh"><h2>Усі роздачі</h2>{_sort_pills("/kino/seeds", s, SORTS_SEED)}</div>'
                  + (f'<div class="kn-grid">{cards}</div>' if cards else
                     '<p class="muted">Зараз порожньо — роздавач візьме щось нове протягом кількох годин.</p>') + '</section>')
@@ -1716,6 +1748,7 @@ async def kino_api_trels(request: Request, q: str = "", y: int | None = None):
             await asyncio.wait_for(kino.fetch_voices(rels, c, 10), 10)
     except (httpx.HTTPError, asyncio.TimeoutError, kino.KinoError):
         pass
+    K.prioritize_uk_dubbing(rels)
     tok = K.csrf_token(request)
     now = time.time()
     for k in [k for k, v in K._found.items() if now - v[0] > 3600]:
@@ -1859,6 +1892,51 @@ def series_parts(it) -> str:
             f'{"Сезони" if by_season else "Інші версії"}</span><div class="kn-version-list">{"".join(links)}</div></nav>')
 
 
+def series_tracking(it) -> str:
+    """Джерело та останній результат автоматичного пошуку серій."""
+    alternative = '/kino/manage?' + urlencode({"q": it["title"] or it["release"] or ""})
+    active = next((x for x in reversed(kino_engine.group_items(core.db, it, states=("ready", "downloading", "processing")))
+                   if x["auto_new"]), None)
+    if not active:
+        return ('<section class="kn-sec"><h2>Нові серії</h2><p class="kn-hint">Автоскачування вимкнено. '
+                'Увімкнути можна в меню «⋯» угорі.</p>'
+                f'<a class="kn-btn kn-ghost" href="{esc(alternative)}">Пошукати інші роздачі</a></section>')
+    src = active["src"] or ""
+    tid = kino.toloka_id(src)
+    source = (f'<a href="https://toloka.to/t{tid}" target="_blank" rel="noopener noreferrer">'
+              f'{esc(active["release"] or "Роздача на Толоці")} ↗</a>') if tid else esc(active["release"] or "Джерело невідоме")
+    try:
+        voices = json.loads(active["voices"] or "[]")
+        if not isinstance(voices, list):
+            voices = []
+    except (TypeError, ValueError):
+        voices = []
+    voice = kino.voices_text([v for v in voices if isinstance(v, str)]) or "не вказано"
+    check = kino_auto_state.read(core.db, active["id"], src)
+    if check:
+        checked = (time.strftime("%d.%m.%Y о %H:%M", time.localtime(check["checked_at"]))
+                   if check["checked_at"] else "ще не було")
+        statuses = {"unchanged": "Назва роздачі не змінилася", "checking": "Перевіряю файли роздачі",
+                    "same_torrent": "Роздача ще не оновилася", "no_new": "Нових серій не знайдено",
+                    "found": "Знайдено нові серії", "started": "Нові серії поставлено на завантаження",
+                    "no_space": "Знайдено нові серії, але бракує місця — спробую ще раз",
+                    "error": "Не вдалося перевірити список серій"}
+        status = statuses.get(check["status"], "Результат уточнюється")
+        eps = check.get("episodes")
+        episodes = ", ".join(str(e) for e in eps if isinstance(e, str)) if isinstance(eps, list) else ""
+        check_label = "Остання успішна перевірка" if check["status"] == "error" else "Остання перевірка"
+        last = f'<p><b>{check_label}:</b> {esc(checked)} · {esc(status)}'
+        if episodes:
+            last += f' · {esc(episodes)}'
+        last += '</p>'
+    else:
+        last = '<p><b>Остання перевірка:</b> даних поки немає.</p>'
+    return (f'<section class="kn-sec"><h2>Нові серії</h2><p>Автоскачування увімкнено · перевірка приблизно раз на 2 години.</p>'
+            f'<p><b>Відстежуємо:</b> {source}</p><p><b>Озвучення за описом роздачі:</b> {esc(voice)}</p>'
+            f'{last}<p class="kn-hint">Бот стежить за цією роздачею. Інші озвучення автоматично не обираються.</p>'
+            f'<a class="kn-btn kn-ghost" href="{esc(alternative)}">Пошукати інші роздачі</a></section>')
+
+
 def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: int, sub: list, player: str, ep_html: str,
               eps: str, qual: str, who: str, rate: str, next_card: str, resume: float, color: str, extra: str,
               hold: bool, note: str, next_href: str, every: list) -> str:
@@ -1889,7 +1967,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
         nxt = f'<a class="kn-btn kn-ghost" href="{esc(next_href)}">{nx_lbl}</a>'
     auto = ""
     if series:
-        on = any(x["auto_new"] for x in kino_engine.group_items(core.db, it))
+        on = any(x["auto_new"] for x in kino_engine.group_items(core.db, it, states=("ready", "downloading", "processing")))
         auto = (f'<form method="post" action="/kino/{iid}/auto" class="kn-f"><input type="hidden" name="csrf" value="{esc(tok)}">'
                 f'<input type="hidden" name="on" value="{0 if on else 1}"><button type="submit" class="kn-mi">'
                 f'{"☑️" if on else "⬜"} Нові серії — качати самі</button></form>')
@@ -1925,7 +2003,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
     panes = []
     if series or eps:
         tabs.append(("eps", "Серії"))
-        panes.append(("eps", next_card + (_tvtext(ep_html) if tv else ep_html) + eps))
+        panes.append(("eps", next_card + (_tvtext(ep_html) if tv else ep_html) + eps + (series_tracking(it) if series else "")))
     about = ((f'<p class="kn-lead">{esc(it["overview"])}</p>' if it["overview"] else "")
              + rate + extra + f'<p class="kn-cs">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>')
     qual_h = qual or '<p class="kn-hint">Даних про якість ще нема.</p>'

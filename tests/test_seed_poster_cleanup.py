@@ -25,6 +25,9 @@ class PosterCleanupTest(unittest.TestCase):
             def x(self, *_args):
                 pass
 
+            def set_meta(self, *_args):
+                pass
+
         class Q:
             async def call(self, *args, **kwargs):
                 pass
@@ -41,7 +44,7 @@ class PosterCleanupTest(unittest.TestCase):
                     Path(folder, '700709' + ext).write_text('test')
                 ns = {'os': os, 'SEED_POSTERS': folder, 'SEED_TAG': 'autoseed', 'qbit': Q,
                       'seed_tid': lambda t: '700709', 'seedlog_gone': lambda *_: None,
-                      'adopted_iid': lambda *_: None}
+                      'adopted_iid': lambda *_: None, 'seed_claimed': lambda *_: False, 'time': __import__('time')}
                 exec(compile(ast.fix_missing_locations(module), str(source), 'exec'), ns)
                 asyncio.run(ns['_unseed'](db, {'hash': 'x'}))
                 for ext in ('.img', '.type'):

@@ -387,11 +387,25 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
     if p["too_big_res"]:                             # 4K — свідомо, з попередженням на сторінці (без цього воркер його не візьме)
         db.set_meta(f"allow4k:{iid}", "1")
     try:
-        await qbit().add(torrent=src.get("torrent"), url=src.get("magnet"), tag=f"k{iid}", paused=True, savepath=reuse_path)
+        # Торент міг лишитися в qBittorrent після зупиненої спроби (kino_abandon): той самий hash вдруге не додається,
+        # тож чіпляємо новий тег до наявного, а файли лишаються на місці.
+        if not (info["hash"] and await _retag_existing(info["hash"], iid)):
+            await qbit().add(torrent=src.get("torrent"), url=src.get("magnet"), tag=f"k{iid}", paused=True, savepath=reuse_path)
     except (kino.KinoError, httpx.HTTPError) as e:
         _err(db, iid, str(e))
         raise
+    if info["hash"]:                                 # покинуті спроби з цим торентом більше його не тримають
+        db.x("UPDATE kino_items SET seeding=0 WHERE hash=? AND state='error' AND seeding=1 AND id!=?", (info["hash"], iid))
     return iid
+
+
+async def _retag_existing(h: str, iid: int) -> bool:
+    """Торент уже є в qBittorrent (лишився після покинутої спроби) → дати йому тег нового запису. → знайшли?"""
+    q = qbit()
+    if not any(t.get("hash") == h for t in await q.all()):
+        return False
+    await q.call("POST", "/torrents/addTags", data={"hashes": h, "tags": f"k{iid}"})
+    return True
 
 
 async def finish(db, iid: int, announce: bool = True) -> dict:
@@ -542,6 +556,35 @@ def seed_notice_deadline(db, h: str, added: int) -> int:
         return int(record["until"]) if added > 0 and int(record["added"]) == added else 0
     except (TypeError, ValueError, KeyError, AttributeError):
         return 0
+
+
+async def seed_pending(db) -> list[dict]:
+    """Лише реально надіслані попередження для поточних автороздач.
+
+    until — найраніший час можливого прибирання; наступна перевірка може бути пізніше
+    або роздачу залишать, якщо причина зникне.
+    """
+    out = []
+    for t in await qbit().all():
+        if SEED_TAG not in (t.get("tags") or "").split(", "):
+            continue
+        h = t.get("hash")
+        if not h:
+            continue
+        added = int(t.get("added_on") or 0)
+        until = seed_notice_deadline(db, h, added)
+        if not until:
+            continue
+        try:
+            record = json.loads(db.meta(f"seednotice:{h}") or "{}")
+            reason = record.get("reason") or seed_due_reason(t, SEED_GOOD_GB_DAY if seed_good(db, h) else 0, time.time())
+        except (TypeError, ValueError, AttributeError):
+            reason = ""
+        tid = seed_tid(t)
+        out.append({"hash": h, "title": (db.meta(f"autoseed:{tid}") if tid else None) or t.get("name") or "?",
+                    "reason": reason or "завершення строку роздачі", "until": until,
+                    "kept": bool(adopted_iid(db, h)), "manual_confirmation": True})
+    return sorted(out, key=lambda entry: entry["until"])
 
 
 async def seed_warnings(db) -> list[dict]:
@@ -695,6 +738,7 @@ async def autoseed(db, gid: int) -> list[str]:
                                 and SEED_TAG in (x.get("tags") or "").split(", ")), None)
                 current_reason = seed_due_reason(current, rate, time.time()) if current else ""
                 if not held and notice and time.time() >= notice and current_reason:
+                    # Файли видаляє лише _unseed і лише якщо hash не забрав кінозал (перевірка в базі, не в пам'яті).
                     kept = await _unseed(db, current)
                     db.x("DELETE FROM meta WHERE key=?", (f"seedup:{h}",))
                     log.append(f"🌱 прибрав {current.get('name', '?')[:60]} ({current_reason}, роздали {kino.gb(current.get('uploaded') or 0)})"
@@ -742,20 +786,45 @@ def adopted_iid(db, h: str) -> int | None:
     return r[0]["id"] if r else None
 
 
+ADOPT_FRESH = 600                                    # скільки секунд мітка «переношу» / «прибираю» вважається живою
+
+
+def _marker_fresh(db, key: str) -> bool:
+    try:
+        return time.time() - int(db.meta(key) or 0) < ADOPT_FRESH
+    except ValueError:
+        return False
+
+
+def seed_claimed(db, h: str) -> bool:
+    """Файли роздачі можуть знадобитися кінозалу: є живий запис (або збережена після помилки спроба з торентом)
+    чи прямо зараз триває перенесення (seedadopting — свіжа мітка, її ставить adopt_seed до будь-якого очікування).
+    Застарілий seedhold сюди не входить: після видалення фільму з кінозалу він нічого не тримає."""
+    return bool(adopted_iid(db, h) or _marker_fresh(db, f"seedadopting:{h}")
+                or db.q("SELECT 1 FROM kino_items WHERE hash=? AND state!='removed' "
+                        "AND NOT (state='error' AND seeding=0) LIMIT 1", (h,)))
+
+
 async def _unseed(db, t: dict) -> bool:
     """Зняти з роздавача. Якщо його забрали в кінозал — лише прибрати теги (файли потрібні кінозалу). → лишився в кінозалі?"""
-    seedlog_gone(db, t)
     q = qbit()
     h = t["hash"]
     tid = seed_tid(t)
+    # Двобічне рукостискання через базу (її бачать і бот, і сайт): спершу кажемо «прибираю», потім дивимось, чи не
+    # переносять; adopt_seed робить навпаки — тож хтось із двох обов'язково побачить іншого.
+    db.set_meta(f"seeddel:{h}", str(int(time.time())))
+    try:
+        kept = seed_claimed(db, h)
+        if kept:
+            await q.call("POST", "/torrents/removeTags", data={"hashes": h, "tags": SEED_TAG + (f",tl{tid}" if tid else "")})
+        else:
+            await q.delete(h, files=True)
+    finally:
+        db.x("DELETE FROM meta WHERE key=?", (f"seeddel:{h}",))
+    seedlog_gone(db, t)
     db.x("DELETE FROM meta WHERE key=?", (f"seedhold:{h}",))
     for k in ("seedkeep", "seedwarn", "seednotice"):
         db.x("DELETE FROM meta WHERE key=?", (f"{k}:{h}",))
-    kept = bool(adopted_iid(db, h))
-    if kept:
-        await q.call("POST", "/torrents/removeTags", data={"hashes": h, "tags": SEED_TAG + (f",tl{tid}" if tid else "")})
-    else:
-        await q.delete(h, files=True)
     # Постер роздачі можуть використовувати й інші записи кінозалу.
     poster_used = tid and db.q("SELECT 1 FROM kino_items WHERE poster=? AND state!='removed' LIMIT 1",
                                (f"/kino/seed/poster/{tid}",))
@@ -878,6 +947,20 @@ async def adopt_seed(db, gid: int, uid: int, h: str) -> int:
         raise kino.KinoError("цієї роздачі вже немає — бот міг її прибрати")
     if adopted_iid(db, h):
         raise kino.KinoError("це вже перенесено в кінозал")
+    if _marker_fresh(db, f"seedadopting:{h}"):
+        raise kino.KinoError("цю роздачу вже переносять у кінозал")
+    # Мітка — у базу одразу, до будь-якого await: ручне «Прибрати зараз» і автоприбирання (інший процес)
+    # читають її перед видаленням файлів.
+    db.set_meta(f"seedadopting:{h}", str(int(time.time())))
+    try:
+        if _marker_fresh(db, f"seeddel:{h}"):
+            raise kino.KinoError("цю роздачу саме прибирають")
+        return await _adopt_seed(db, gid, uid, h, t, q)
+    finally:
+        db.x("DELETE FROM meta WHERE key=?", (f"seedadopting:{h}",))
+
+
+async def _adopt_seed(db, gid: int, uid: int, h: str, t: dict, q) -> int:
     tid = seed_tid(t)
     release = (tid and db.meta(f"autoseed:{tid}")) or t.get("name") or "роздача"
     p = kino.parse_release(release)
@@ -908,4 +991,7 @@ async def adopt_seed(db, gid: int, uid: int, h: str) -> int:
     # роздача лишається роздачею (своя сторінка, свій строк) — торент просто має ще й тег запису
     db.set_meta(f"seedhold:{h}", "1")
     await q.call("POST", "/torrents/addTags", data={"hashes": h, "tags": f"k{iid}"})
+    if not any(x.get("hash") == h for x in await q.all()):
+        _err(db, iid, "роздачу прибрали, поки її переносили в кінозал")
+        raise kino.KinoError("роздачу прибрали, поки її переносили в кінозал")
     return iid

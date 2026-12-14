@@ -2387,6 +2387,7 @@ async def kino_manage(request: Request, q: str = ""):
             rels, res_html = [], f'<p class="k-err">Пошук не вдався: {esc(str(e))}</p>'
         async with httpx.AsyncClient() as c:          # озвучки (студії) з опису роздач на Толоці
             await kino.fetch_voices(rels, c, 15)
+        prioritize_uk_dubbing(rels)
         now = time.time()
         for k in [k for k, v in _found.items() if now - v[0] > 3600]:
             _found.pop(k, None)
@@ -2687,7 +2688,7 @@ async def kino_auto_toggle(request: Request, iid: int):
     it = item(iid)
     if form is None or not it or it["kind"] != "series":
         return RedirectResponse(f"/kino/{iid}", status_code=303)
-    items = kino_engine.group_items(core.db, it)
+    items = kino_engine.group_items(core.db, it, states=("ready", "downloading", "processing"))
     gk = kino_engine.group_key(it)
     core.db.x("UPDATE kino_items SET auto_new=0 WHERE guild_id=? AND (grp=? OR (grp IS NULL AND hash=?))",
               (it["guild_id"], gk, gk))
@@ -2734,6 +2735,16 @@ async def search_releases(q: str) -> list:
             and (r.size <= kino_engine.MAX_GB * 2**30 or r.series)]      # великі серіали — вибір серій потім
     rels.sort(key=lambda r: -r.score)
     return rels
+
+
+def prioritize_uk_dubbing(rels: list) -> None:
+    """Першими — доступні роздачі, у яких опис прямо вказує український дубляж."""
+    def key(r):
+        text = " ".join(str(v) for v in (r.voices or [])).lower()
+        ukrainian = any(word in text for word in ("україн", "укр.", "укр ", "ukrainian"))
+        dubbing = any(word in text for word in ("дубляж", "дубльов", "дубльован", "dubbed", "dubbing"))
+        return (0 if r.seeders > 0 and ukrainian and dubbing else 1,)
+    rels.sort(key=key)
 
 
 @app.post("/kino/manage/add")

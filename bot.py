@@ -5662,6 +5662,14 @@ async def kino_remove(iid: int, announce: bool = True) -> None:
         await kino_refresh_msg(iid)
 
 
+def kino_abandon(iid: int, message: str) -> None:
+    """Автоматичне завершення без видалення торента чи завантажених даних."""
+    it = kino_item(iid)
+    if not it:
+        return
+    kino_set(iid, state="error", error=message, auto_new=0, seeding=1 if it["hash"] else 0)
+
+
 async def fetch_torrent(link: str) -> tuple[bytes | None, str | None]:
     """Посилання з Jackett → вміст .torrent (або magnet, якщо Jackett віддає перенаправлення на magnet)."""
     if link.startswith("magnet:"):
@@ -5716,14 +5724,13 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
     except (kino.KinoError, httpx.HTTPError) as e:
         kino_set(iid, state="error", error=str(e)[:300])
         t = await qbit().by_tag(tag) if kino_qbit else None
-        if t:
-            await qbit().delete(t["hash"])
+        if t and t.get("hash"):
+            kino_set(iid, hash=t["hash"], seeding=1)
         return await inter.followup.send(f"❌ {e}", ephemeral=True)
     kino_set(iid, hash=t["hash"])
     lay = kino.layout(files)
     if not lay["videos"]:
-        await kino_remove(iid, announce=False)
-        kino_set(iid, state="error", error="у роздачі немає відео")
+        kino_abandon(iid, "У роздачі немає відео. Роздачу збережено.")
         return await inter.followup.send("❌ У цій роздачі немає відеофайлів.", ephemeral=True)
     if any(kino.RE_4K.search(v["name"]) for v in lay["videos"]):
         db.set_meta(f"allow4k:{iid}", "1")        # у назві роздачі не було, а файли — 4K
@@ -5875,8 +5882,7 @@ class EpisodePick(discord.ui.View):
             kino_set(self.sp.iid, auto_new=1 if self.sp.auto else 0)
             await kino_go(inter, self.sp.iid, files, chosen)
         except (kino.KinoError, httpx.HTTPError) as e:
-            await kino_remove(self.sp.iid, announce=False)
-            kino_set(self.sp.iid, state="error", error=str(e)[:300])
+            kino_abandon(self.sp.iid, str(e)[:300])
             await inter.followup.send(f"❌ {e}", ephemeral=True)
 
 
@@ -6502,6 +6508,7 @@ def kino_have_eps(it) -> set[tuple[int, int]]:
 async def kino_auto_new() -> None:
     """Серіали з «нові серії — качати самі»: сторінку на Толоці оновили (нова назва роздачі) → беремо новий .torrent
     і качаємо лише ті серії, яких у нас ще нема. Новий запис — у тій самій групі (одна картка в каталозі)."""
+    import kino_auto_state
     rows = db.q("SELECT * FROM kino_items WHERE auto_new=1 AND state='ready' AND src IS NOT NULL")
     async with httpx.AsyncClient() as c:
         for it in rows:
@@ -6509,6 +6516,7 @@ async def kino_auto_new() -> None:
             if db.q(f"SELECT 1 FROM kino_items WHERE (grp=? OR hash=?) AND state IN {KINO_ACTIVE}", (grp, grp)):
                 continue                                          # у цьому серіалі вже щось качається
             t = kino.toloka_id(it["src"])
+            title = None
             try:
                 try:
                     info = await kino.worker("POST", "/toloka_info", c, json={"t": t})
@@ -6518,12 +6526,18 @@ async def kino_auto_new() -> None:
                     await kino.search("кіно", c)                  # Jackett перелогіниться на Толоці
                     info = await kino.worker("POST", "/toloka_info", c, json={"t": t})
                 title = info.get("title") or ""
-                if not title or title == it["release"] or KINO_AUTO_SEEN.get(it["id"]) == title:
+                if not title:
+                    kino_auto_state.fail(db, it["id"], it["src"])
                     continue
+                if title == it["release"] or KINO_AUTO_SEEN.get(it["id"]) == title:
+                    kino_auto_state.write(db, it["id"], it["src"], title, "unchanged")
+                    continue
+                kino_auto_state.write(db, it["id"], it["src"], title, "checking")
                 src = await kino_engine.resolve(it["src"], c)
                 h = kino_engine.torrent_info(src["torrent"])["hash"]
                 if any(x["hash"] == h for x in kino_engine.group_items(db, it, ("ready", "downloading", "processing"))):
                     KINO_AUTO_SEEN[it["id"]] = title
+                    kino_auto_state.write(db, it["id"], it["src"], title, "same_torrent")
                     continue
                 have = kino_have_eps(it)
                 last = max(have, default=(0, 0))     # лише ті, що вийшли після останньої нашої (старі сезони,
@@ -6534,7 +6548,10 @@ async def kino_auto_new() -> None:
                         new.add((s_ or 1, e_))
                 if not new:
                     KINO_AUTO_SEEN[it["id"]] = title
+                    kino_auto_state.write(db, it["id"], it["src"], title, "no_new", [])
                     continue
+                eps = [f"S{s_:02d}E{e_:02d}" for s_, e_ in sorted(new)]
+                kino_auto_state.write(db, it["id"], it["src"], title, "found", eps)
                 src["grp"] = grp
                 tm = {"id": it["tmdb_id"], "poster": it["poster"], "overview": it["overview"], "title": it["title"],
                       "year": it["year"], "kind": "series"}
@@ -6547,13 +6564,14 @@ async def kino_auto_new() -> None:
                     pick = json.loads(kino_item(iid)["pick"] or "[]")
                     chosen = [p["index"] for p in pick if p.get("episode") and ((p.get("season") or 1), p["episode"]) in new]
                     if not chosen:
-                        await kino_remove(iid, announce=False)
+                        kino_abandon(iid, "Не знайдено нових серій у списку файлів. Оригінал збережено.")
                         KINO_AUTO_SEEN[it["id"]] = title
                         continue
                     await kino_engine.start(db, iid, chosen, announce=True, auto=True)
                 except kino.NoSpace as e:
+                    kino_auto_state.write(db, it["id"], it["src"], title, "no_space", eps)
                     if iid and kino_item(iid) and kino_item(iid)["state"] in KINO_ACTIVE:
-                        await kino_remove(iid, announce=False)
+                        kino_abandon(iid, "Недостатньо місця для нових серій. Роздачу збережено.")
                     if time.time() - KINO_AUTO_WARNED.get(it["id"], 0) > 86400:
                         KINO_AUTO_WARNED[it["id"]] = time.time()
                         ch = bot.get_channel(it["channel_id"] or 0)
@@ -6567,8 +6585,10 @@ async def kino_auto_new() -> None:
                     continue
                 # перевіряти далі — новий запис (у ньому вже нова назва роздачі)
                 db.x("UPDATE kino_items SET auto_new=0 WHERE id!=? AND (grp=? OR (grp IS NULL AND hash=?))", (iid, grp, grp))
+                kino_auto_state.write(db, iid, it["src"], title, "started", eps)
                 log.info("kino auto: %s — нові серії %s → k%s", it["title"], sorted(new), iid)
             except (kino.KinoError, httpx.HTTPError, ValueError, KeyError) as e:
+                kino_auto_state.fail(db, it["id"], it["src"])
                 log.warning("kino auto %s: %s", it["id"], e)
 
 
@@ -6648,13 +6668,14 @@ async def seed_warn_send(gid: int) -> None:
                        and kino_engine.SEED_TAG in (t.get("tags") or "").split(", ")
                        for t in await kino_engine.qbit().all()):
                 continue
-            await ch.send(f"🌱 **{title}** — планую прибрати з роздачі не раніше ніж через 12 годин, "
+            sent = await ch.send(f"🌱 **{title}** — планую прибрати з роздачі не раніше ніж через 12 годин, "
                           f"якщо нічого не натиснеш. Причина: {w['reason']}. "
                           f"Віддали {kino.gb(w['uploaded'])}. {after}\n\nЩо робимо?", view=v,
                           allowed_mentions=discord.AllowedMentions.none())
             # Лише після успішної доставки. За помилки Discord наступний цикл спробує ще раз.
             db.set_meta(f"seednotice:{w['hash']}", json.dumps(
-                {"added": w["added"], "until": int(time.time()) + kino_engine.SEED_WARN_H * 3600 + 1}))
+                {"added": w["added"], "until": int(time.time()) + kino_engine.SEED_WARN_H * 3600 + 1,
+                 "reason": w["reason"], "message_id": getattr(sent, "id", None)}))
 
 
 @tasks.loop(hours=3)
@@ -6695,7 +6716,7 @@ async def kino_loop():
             asyncio.create_task(kino_recs_weekly())
     # вибір релізу/серій кинули на півдорозі (вікно вибору живе годину) — прибрати, щоб можна було почати знову
     for it in db.q("SELECT id FROM kino_items WHERE state IN ('meta','choosing') AND ts<?", (now_ts() - 75 * 60,)):
-        await kino_remove(it["id"], announce=False)
+        kino_abandon(it["id"], "Час вибору минув. Спробуй додати роздачу ще раз.")
     # почали з сайту — опублікувати картку в кінозалі
     for it in db.q("SELECT id, guild_id FROM kino_items WHERE channel_id=-1"):
         kino_set(it["id"], channel_id=None)
@@ -6771,10 +6792,16 @@ async def kino_loop():
                 if it["seeding"] and it["state"] in ("ready", "error", "removed"):
                     # оригінал роздаємо завжди, поки фільм у кінозалі; зупиняють вручну (/kino/space),
                     # коли треба місце
-                    done = (it["state"] != "ready" and not (it["state"] == "error" and it["stage"] == "failed_processing")) or not t
+                    # Збій або перезапуск не є дозволом видаляти оригінальну роздачу.
+                    # Прибираємо тільки облік вже відсутнього торента.
+                    done = not t
+                    if (t and it["state"] == "error" and it["stage"] != "failed_processing"
+                            and (t.get("progress") or 0) <= 0 and now_ts() - (it["ts"] or 0) > 3600
+                            and not kino_engine.torrent_shared(db, it["hash"], it["id"])):
+                        # Покинута спроба без жодного скачаного байта: торент нічого не зберігає — знімаємо без файлів.
+                        await qbit().delete(it["hash"], files=False)
+                        done = True
                     if done:
-                        if t and not kino_engine.torrent_shared(db, t["hash"], it["id"]):
-                            await qbit().delete(t["hash"], files=True)
                         kino_set(it["id"], seeding=0)
                     elif bot.is_ready() and it["id"] not in KINO_FRESH:   # раз після старту (кеш каналів уже є): картка могла застрягнути на «качається»
                         KINO_FRESH.add(it["id"])
