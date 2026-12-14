@@ -24,6 +24,7 @@ import kino_engine
 import kinofun
 import kinorecs
 import kino_discover
+import kino_posters
 import kinotmdb
 import kinoweb as K
 import web as W
@@ -409,22 +410,72 @@ def _seen_counts() -> dict[int, set]:
     return seen
 
 
+_RE_BRACKETS = re.compile(r"\s*[\(\[][^)\]]*[\)\]]\s*")
+
+
+def series_key(it) -> str:
+    """Назва серіалу без дужок («Неосяжна блакить (Сезон 3)» і «… (Сезон 2)» — один серіал)."""
+    t = re.sub(r"\s+", " ", _RE_BRACKETS.sub(" ", (it["title"] or "")).casefold()).strip(" .-–:,")
+    return t
+
+
+def _title_year(it) -> str | None:
+    m = re.search(r"[\(\[]\s*((?:19|20)\d\d)\s*[\)\]]", it["title"] or "")
+    return m.group(1) if m else None
+
+
+def same_series(known_tmdb: set, known_years: set, it) -> bool:
+    """Чи можна додати запис до картки серіалу: інший TMDB або інший рік у дужках — це інший серіал."""
+    if it["tmdb_id"] and known_tmdb and it["tmdb_id"] not in known_tmdb:
+        return False
+    year = _title_year(it)
+    return not (year and known_years and year not in known_years)
+
+
+def season_of(it) -> int | None:
+    m = re.search(r"(?:сезон|season)\D{0,3}(\d{1,2})|\bS(\d{1,2})\b", it["release"] or "", re.I)
+    return int(m.group(1) or m.group(2)) if m else None
+
+
 def _catalog_groups(gid: int, kind: str | None = None, loading: bool = False) -> list[tuple[dict, list]]:
-    """Фільми з однаковим TMDB — одна картка; серіальні групи не змінюємо."""
+    """Фільми з однаковим TMDB і серіали з однаковою назвою (інші сезони, інші релізи) — одна картка."""
     grouped: list[tuple[dict, list]] = []
     movies: dict[tuple, int] = {}
+    series: dict[tuple, int] = {}
+    series_ids: dict[int, tuple[set, set]] = {}        # індекс картки → відомі TMDB і роки в дужках
     for it, items in _ready_groups(gid, kind, loading):
-        key = (it["guild_id"], it["tmdb_id"]) if it["kind"] == "movie" and it["tmdb_id"] else None
-        if key is None or key not in movies:
-            if key is not None:
-                movies[key] = len(grouped)
-            grouped.append((it, list(items)))
+        if it["kind"] == "movie" and it["tmdb_id"]:
+            key, bag = (it["guild_id"], it["tmdb_id"]), movies
+        elif it["kind"] == "series" and series_key(it):
+            key, bag = (it["guild_id"], series_key(it)), series
         else:
-            index = movies[key]
-            selected, existing = grouped[index]
-            existing.extend(items)
-            if selected["state"] != "ready" and it["state"] == "ready":
-                grouped[index] = (it, existing)
+            key, bag = None, None
+        if key is not None and key in bag and it["kind"] == "series":
+            if not same_series(*series_ids[bag[key]], it):
+                key = None                             # різні серіали з однаковою назвою — не склеюємо
+        if key is None or key not in bag:
+            if key is not None:
+                bag[key] = len(grouped)
+                if it["kind"] == "series":
+                    series_ids[bag[key]] = ({it["tmdb_id"]} - {None}, {_title_year(it)} - {None})
+            grouped.append((it, list(items)))
+            continue
+        index = bag[key]
+        selected, existing = grouped[index]
+        existing.extend(items)
+        if it["kind"] == "series":                     # на картці — найновіший готовий запис; постер беремо з будь-якого
+            ids_, years_ = series_ids[index]
+            ids_.update({it["tmdb_id"]} - {None})
+            years_.update({_title_year(it)} - {None})
+            newer = (season_of(it) or 0, it["id"]) > (season_of(selected) or 0, selected["id"])
+            pick = it if it["state"] == "ready" and (selected["state"] != "ready" or newer) else selected
+            if not (pick["poster"] or "").strip():
+                other = next((x["poster"] for x in existing if (x["poster"] or "").strip()), None)
+                if other:
+                    pick = {**dict(pick), "poster": other}
+            grouped[index] = (pick, existing)
+        elif selected["state"] != "ready" and it["state"] == "ready":
+            grouped[index] = (it, existing)
     return grouped
 
 
@@ -443,7 +494,12 @@ def item_card(it, grp: list, seen: dict, catalog_versions: bool = False) -> str:
     files = [f for x in grp for f in K.meta_of(x).get("files", [])]
     tag = ""
     version_count = len({kino_engine.group_key(x) for x in grp}) if catalog_versions and it["kind"] == "movie" else 1
-    if version_count > 1:
+    parts = len({kino_engine.group_key(x) for x in grp}) if catalog_versions and it["kind"] == "series" else 1
+    if parts > 1:                                      # кілька записів одного серіалу: сезони або різні релізи
+        seasons = {season_of(x) for x in grp}
+        tag = (plural(len(seasons), "сезон", "сезони", "сезонів") if None not in seasons and len(seasons) == parts
+               else plural(parts, "версія", "версії", "версій"))
+    elif version_count > 1:
         tag = plural(version_count, "версія", "версії", "версій")
     elif any("2160" in (K.quality(f) or "") or (f.get("height") or 0) >= 2000 for f in files):
         tag = "4K"
@@ -1063,6 +1119,7 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
     s = s if s in dict(SORTS_SER) else "new"
     t = t if t in dict(KINDS) else "all"
     groups = _catalog_groups(W.guild_id(), None if t == "all" else t, loading=True)
+    kino_posters.kick(K.spawn, core.db)                # записам без постера дошукуємо картинку у фоні
     # Жанри — лише з того, що вже лежить у meta запису (kino_items.meta.genres); у TMDB заради цього не ходимо
     genres = sorted({x for it, _ in groups for x in (K.meta_of(it).get("genres") or []) if isinstance(x, str)})
     g = g if g in genres else ""
@@ -1074,7 +1131,7 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
     elif s == "pop":
         groups.sort(key=lambda g_: -len(set().union(*(seen.get(x["id"], set()) for x in g_[1]))))
     n_mov = len(_catalog_groups(W.guild_id(), "movie"))
-    n_ser = len(_ready_groups(W.guild_id(), "series"))
+    n_ser = len(_catalog_groups(W.guild_id(), "series"))
     sub = f'{plural(n_mov, "фільм", "фільми", "фільмів")} · {plural(n_ser, "серіал", "серіали", "серіалів")}'
     parts = [_head("Каталог", sub, SEARCH_BOX)]
     if on_tv():                                        # «Продовжити» — лише на ТВ; на сайті воно на Афіші
@@ -1773,6 +1830,35 @@ def film_versions(it) -> str:
             '<p>Для спільного перегляду оберіть однакову версію.</p></nav>')
 
 
+def series_parts(it) -> str:
+    """Інші готові записи цього ж серіалу (сезони, релізи) — щоб з однієї картки каталогу дійти до всіх."""
+    if it["kind"] != "series" or not series_key(it):
+        return ""
+    key = series_key(it)
+    own_ids, own_years = {it["tmdb_id"]} - {None}, {_title_year(it)} - {None}
+    rows = [r for r in core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND kind='series' AND state='ready' ORDER BY id",
+                                 (it["guild_id"],))
+            if series_key(r) == key and same_series(own_ids, own_years, r)]
+    by_group = {kino_engine.group_key(it): it}
+    for r in rows:
+        by_group.setdefault(kino_engine.group_key(r), r)
+    parts = sorted(by_group.values(), key=lambda r: (season_of(r) or 99, r["id"]))
+    if len(parts) < 2:
+        return ""
+    seasons = [season_of(r) for r in parts]
+    by_season = None not in seasons and len(set(seasons)) == len(seasons)
+    links = []
+    for n, r in enumerate(parts, 1):
+        label = f"Сезон {season_of(r)}" if by_season else f"Версія {n}"
+        title = f' title="{esc(r["release"])}"' if r["release"] else ""
+        if r["id"] == it["id"]:
+            links.append(f'<span class="kn-version kn-version-current" aria-current="page"{title}>{esc(label)}</span>')
+        else:
+            links.append(f'<a class="kn-version kn-btn kn-ghost" href="/kino/{r["id"]}"{title}>{esc(label)}</a>')
+    return ('<nav class="kn-versions" aria-label="Сезони серіалу"><span class="kn-versions-title">'
+            f'{"Сезони" if by_season else "Інші версії"}</span><div class="kn-version-list">{"".join(links)}</div></nav>')
+
+
 def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: int, sub: list, player: str, ep_html: str,
               eps: str, qual: str, who: str, rate: str, next_card: str, resume: float, color: str, extra: str,
               hold: bool, note: str, next_href: str, every: list) -> str:
@@ -1827,7 +1913,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
             f'<div class="kn-htx">{pill}<h1>{esc(name)}</h1><div class="kn-ffacts">{facts}'
             f'<p class="kn-facts">{" · ".join(sub)}</p></div>'
             + (f'<p class="kn-ov">{esc(it["overview"])}</p>' if it["overview"] else "")
-            + film_versions(it)
+            + film_versions(it) + series_parts(it)
             + f'<div class="kn-acts"><button type="button" class="kn-btn kn-pri" id="knplay">{play_label}</button>{nxt}'
             f'<details class="kn-dots"><summary class="kn-btn kn-ghost kn-round" aria-label="Ще дії">⋯</summary>'
             f'<div class="kn-menu" role="menu">{menu}</div></details></div></div></div>')

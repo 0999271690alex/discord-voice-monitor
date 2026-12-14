@@ -16,8 +16,9 @@ import secrets
 import statistics
 import time
 
+import httpx
 from fastapi import Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 
 import kinonew as N
 import kinoweb as K
@@ -305,13 +306,88 @@ def _fmt(v: float) -> str:
     return f"{v:.1f}".replace(".", ",")
 
 
+# ─── «Хочу налаштувати Tailscale»: бот пише людині в особисті, як це зробити ───
+TS_PREFIX = "https://login.tailscale.com/"
+TS_GAP = 600                                              # не частіше разу на 10 хв на людину
+
+
+def _ts_guide() -> str:
+    link = os.getenv("TAILSCALE_INVITE_URL", "").strip()   # посилання на доступ до сервера — лише в .env, не в коді
+    step1 = (f"Відкрий посилання, увійди через **Google / Microsoft / GitHub** і натисни **Accept**:\n{link}\n"
+             if link.startswith(TS_PREFIX) else
+             f"Попроси посилання на доступ до сервера: <@{W.dirs.owner}>.\n" if W.dirs.owner else
+             "Попроси власника сервера надіслати посилання на доступ.\n")
+    return ("🎬 **Як підключитись до нашого кіно через Tailscale**\n"
+            "Це безкоштовний захищений тунель: через нього відео йде швидко. Налаштувати треба один раз, ~5 хвилин.\n\n"
+            f"**1️⃣ Прийми доступ до сервера**\n{step1}"
+            "⚠️ Запам'ятай, яким акаунтом увійшов: на всіх пристроях входь саме ним.\n\n"
+            "**2️⃣ Телефон**\n"
+            "• iPhone: https://apps.apple.com/app/tailscale/id1470499037\n"
+            "• Android: https://play.google.com/store/apps/details?id=com.tailscale.ipn\n"
+            "Натисни **Log in**, увійди тим самим акаунтом, дозволь VPN-конфігурацію. Угорі має бути **Connected**.\n\n"
+            "**3️⃣ Комп'ютер**\n"
+            "• Windows: https://tailscale.com/download/windows\n"
+            "• Mac: https://tailscale.com/download/mac\n"
+            "Встанови, натисни значок біля годинника → **Log in** → той самий акаунт.\n\n"
+            "**✅ Перевірка:** у списку пристроїв Tailscale має бути **voicestats**.\n"
+            "-# Коли дивишся кіно, Tailscale має бути увімкнений. Exit Node — None. Інший VPN вимкни. "
+            "Потім онови сторінку «Тест швидкості» і перевір ще раз.")
+
+
+async def _send_dm(uid: int, text: str) -> bool:
+    if not core.TOKEN:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=10, headers={"Authorization": f"Bot {core.TOKEN}"}) as c:
+            ch = (await c.post(f"{W.API}/users/@me/channels", json={"recipient_id": str(uid)})).json()
+            if "id" not in ch:
+                return False
+            r = await c.post(f"{W.API}/channels/{ch['id']}/messages",
+                             json={"content": text[:1990], "allowed_mentions": {"parse": []}, "flags": 4})
+            return r.status_code == 200
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
+@app.post("/kino/speed/tailscale")
+async def speed_tailscale(request: Request):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    if await K.post_form(request) is None:
+        return RedirectResponse("/kino/speed", status_code=303)
+    uid, key, now = int(user["id"]), f"tsguide:{int(user['id'])}", time.time()
+    try:
+        last = float(core.db.meta(key) or 0)
+    except ValueError:
+        last = 0.0
+    if now - last < TS_GAP:
+        K.flash(request, "Інструкція вже надіслана — глянь особисті повідомлення в Discord. Нову можна попросити за кілька хвилин.")
+        return RedirectResponse("/kino/speed", status_code=303)
+    core.db.set_meta(key, str(now))
+    if await _send_dm(uid, _ts_guide()):
+        K.flash(request, "Надіслав інструкцію в особисті повідомлення в Discord.")
+    else:
+        core.db.set_meta(key, str(now - TS_GAP + 60))      # DM не вдався — наступна спроба за хвилину, не частіше
+        K.flash(request, "Не вдалося написати в Discord. Дозволь особисті повідомлення від учасників сервера й спробуй ще раз.")
+    return RedirectResponse("/kino/speed", status_code=303)
+
+
 @app.get("/kino/speed", response_class=HTMLResponse)
 async def speed_page(request: Request):
     user, deny = await K.kgate(request)
     if deny:
         return deny
     adm = W.dirs.is_admin(W.guild_id(), user["id"])
-    body = (N._head("Тест швидкості", "скільки даних до тебе доходить за секунду")
+    tok = K.csrf_token(request)
+    ts = ('<section class="kn-sec kn-spd"><h2>Хочеш швидше?</h2>'
+          + ('<p class="kn-hint">Ти вже заходиш через Tailscale — це найшвидший шлях.</p>' if K.via_tailnet(request) else
+             '<p class="kn-hint">Через Tailscale відео йде набагато швидше, ніж через публічний канал. '
+             'Бот напише тобі в Discord, як його налаштувати.</p>'
+             f'<form method="post" action="/kino/speed/tailscale"><input type="hidden" name="csrf" value="{esc(tok)}">'
+             '<button type="submit" class="kn-btn kn-ghost">Хочу налаштувати Tailscale</button></form>')
+          + '</section>')
+    body = (K.take_flash(request) + N._head("Тест швидкості", "скільки даних до тебе доходить за секунду")
             + '<section class="kn-sec kn-spd" id="knsp" data-1080="%d" data-4k="%d">' % (MBPS_1080, MBPS_4K)
             + '<p class="kn-lead">Перевіримо, чи вистачить інтернету на кіно. Тест качає дані близько 8 секунд '
               '(це кілька десятків мегабайтів) — вмикай не на мобільному трафіку.</p>'
@@ -320,6 +396,7 @@ async def speed_page(request: Request):
             + '<p class="kn-spm" id="knspm" role="status">Натисни «Перевірити».</p>'
             + '<p><button type="button" class="kn-btn kn-pri kn-spgo" id="knspgo" data-start>Перевірити</button></p>'
             + '<noscript><p class="muted">Для тесту потрібен JavaScript.</p></noscript></section>'
+            + ts
             + (f'<p class="kn-hint"><a href="/kino/speed/stats">Статистика швидкості ›</a></p>' if adm else "")
             + f'<script src="{W.asset("kinospeed.js")}" defer></script>')
     return K.kpage("Тест швидкості", body, user)
