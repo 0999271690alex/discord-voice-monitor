@@ -257,10 +257,22 @@ function kinoSeekSteps(seekBy) {
   var v = document.getElementById('kv');
   var src = kp.dataset.src, iid = +kp.dataset.iid, n = +kp.dataset.n;
   var dur0 = +kp.dataset.dur, resume = +kp.dataset.resume, me = kp.dataset.me, nextN = kp.dataset.next;
+  // Автоматичний перехід кімнати починає наступну серію спочатку, а не зі збереженої особистої позиції.
+  // Вже зайнята кімната все одно поверне власну позицію при підключенні.
+  try {
+    var pageUrl = new URL(location.href);
+    if (pageUrl.searchParams.get('next_room') === '1') {
+      resume = 0;
+      pageUrl.searchParams.delete('next_room');
+      history.replaceState(history.state, '', pageUrl.pathname + pageUrl.search + pageUrl.hash);
+    }
+  } catch (x) {}
   var over = document.getElementById('kover'), overText = document.getElementById('kovertext');
   var goBtn = document.getElementById('kgo'), toastEl = document.getElementById('ktoast');
   var aSel = document.getElementById('kaudio'), sSel = document.getElementById('ksubs');
   var roomBtn = document.getElementById('kroom'), peersEl = document.getElementById('kpeers');
+  var followsEpisodes = true, followBtn = null;
+  try { followsEpisodes = localStorage.getItem('kino-follow-episodes') !== '0'; } catch (x) {}
   var hls = null;
   var nativeHls = !!v.canPlayType('application/vnd.apple.mpegurl');
 
@@ -372,18 +384,25 @@ function kinoSeekSteps(seekBy) {
   });
 
   // джерело відео
-  if (window.Hls && window.Hls.isSupported()) {
-    hls = new window.Hls({ enableWorker: false, startPosition: resume > 0 ? resume : -1, maxBufferLength: 40,
-                           backBufferLength: 60, capLevelToPlayerSize: false });
-    hls.loadSource(src);
-    hls.attachMedia(v);
-    hls.on(window.Hls.Events.ERROR, function (e, d) {
-      if (!d.fatal) return;
-      if (d.type === window.Hls.ErrorTypes.NETWORK_ERROR) { toast('Мережа гальмує — пробую ще…'); hls.startLoad(); }
-      else if (d.type === window.Hls.ErrorTypes.MEDIA_ERROR) { hls.recoverMediaError(); }
+  // swFail: поки йде перемикання якості, фатальна помилка нового джерела не «лікується», а скасовує перемикання
+  var swFail = null;
+  function startHls(url, startPos) {
+    if (hls) { try { hls.destroy(); } catch (x) {} hls = null; }
+    var h = hls = new window.Hls({ enableWorker: false, startPosition: startPos > 0 ? startPos : -1, maxBufferLength: 40,
+                                   backBufferLength: 60, capLevelToPlayerSize: false });
+    h.loadSource(url);
+    h.attachMedia(v);
+    h.on(window.Hls.Events.ERROR, function (e, d) {
+      if (h !== hls || !d.fatal) return;
+      if (swFail) { swFail('hls'); return; }
+      if (d.type === window.Hls.ErrorTypes.NETWORK_ERROR) { toast('Мережа гальмує — пробую ще…'); h.startLoad(); }
+      else if (d.type === window.Hls.ErrorTypes.MEDIA_ERROR) { h.recoverMediaError(); }
       else { toast('Не вдалося відтворити — спробуй VLC'); }
     });
-    hls.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, function () { pickAudio(); });
+    h.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, function () { pickAudio(); });
+  }
+  if (window.Hls && window.Hls.isSupported()) {
+    startHls(src, resume);
   } else if (nativeHls) {
     v.src = src;
     v.addEventListener('loadedmetadata', function () { if (resume > 0 && !st) v.currentTime = resume; pickAudio(); }, { once: true });
@@ -513,7 +532,7 @@ function kinoSeekSteps(seekBy) {
   var nextHref = kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : '');
   if (nextHref && 'mediaSession' in navigator) {
     try {
-      navigator.mediaSession.setActionHandler('nexttrack', function () { save(true); location.href = nextHref; });
+      navigator.mediaSession.setActionHandler('nexttrack', function () { goEpisode(nextHref); });
     } catch (e) {}
   }
 
@@ -555,6 +574,7 @@ function kinoSeekSteps(seekBy) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     var tag = (e.target || {}).tagName || '';
     if (/INPUT|SELECT|TEXTAREA/.test(tag) || (e.target && e.target.isContentEditable)) return;
+    if (e.target && e.target.closest && e.target.closest('.k-qual')) return;          // меню якості само обробляє стрілки й пробіл
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       e.stopPropagation();                            // обробити до нативних кнопок Chrome
@@ -573,11 +593,28 @@ function kinoSeekSteps(seekBy) {
   }
 
   // наступна серія
+  var autoNextRequested = false, autoNextMoving = false, autoNextTimer = 0;
+  function requestAutoNext(attempt) {
+    if (autoNextMoving || !room || !followsEpisodes || !v.ended) { autoNextRequested = false; return; }
+    send({ t: 'auto_next' });
+    if (attempt >= 6) {
+      autoNextRequested = false;
+      toast('Не вдалося перейти разом. Наступну серію можна вибрати вручну.');
+      return;
+    }
+    autoNextTimer = setTimeout(function () { requestAutoNext(attempt + 1); }, 2500);
+  }
   v.addEventListener('ended', function () {
     if (rateEl) { rateEl.classList.add('k-pulse'); rateEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
     save(true);
     var href = kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : '');
     if (!href) return;
+    if (room && followsEpisodes) {
+      if (autoNextRequested) return;
+      autoNextRequested = true;
+      requestAutoNext(0);
+      return;
+    }
     toast('Наступна серія за 5 секунд…');
     setTimeout(function () { location.href = href; }, 5000);
   });
@@ -586,10 +623,34 @@ function kinoSeekSteps(seekBy) {
   // Сервер — джерело правди: {playing, pos}. Свої дії шлемо туди, чужі — застосовуємо.
   var room = localStorage.getItem('kino-solo') !== '1';
   var ws = null, st = null, rtt = 0, blocked = false, retry = 0, pingTimer = 0, who = [];
+  if (kp.dataset.series === '1' && roomBtn && roomBtn.parentNode) {
+    followBtn = document.createElement('button');
+    followBtn.type = 'button';
+    followBtn.className = 'k-room';
+    followBtn.title = 'Автоматично переходити за іншими учасниками на вибрану ними серію';
+    followBtn.addEventListener('click', function () {
+      followsEpisodes = !followsEpisodes;
+      try { localStorage.setItem('kino-follow-episodes', followsEpisodes ? '1' : '0'); } catch (x) {}
+      refreshFollow();
+      if (room) send({ t: 'follow_episodes', enabled: followsEpisodes });
+    });
+    roomBtn.parentNode.insertBefore(followBtn, roomBtn.nextSibling);
+  }
+  function refreshFollow() {
+    if (!followBtn) return;
+    followBtn.hidden = !room;
+    followBtn.setAttribute('aria-pressed', followsEpisodes ? 'true' : 'false');
+    followBtn.textContent = followsEpisodes ? '✓ Переходити разом' : 'Переходити разом';
+  }
   // Стрибок, який зробив сам плеєр (щоб наздогнати інших), — не дія людини: його не розсилаємо.
   // Поки нове місце довантажується, спільна позиція тікає вперед — тому стрибаємо з запасом
   // і не женемося за нею знову, доки попередній стрибок не доїхав (інакше картинка висне по колу).
   var jumping = false, lastJump = 0, lead = 1, jumpTo = 0;
+  // Перемикання якості (версії файлу): плеєр сам міняє джерело й повертається на те саме місце. Це не дія людини:
+  // у кімнату не шлемо seek/pause/play, підгонка не женеться за кімнатою, поки нове джерело вантажиться.
+  // swUntil — «хвіст» після переходу: запізнілі seeking/seeked/play від самого перемикання теж не людські.
+  var swBusy = false, swUntil = 0;
+  function swQuiet() { return swBusy || performance.now() < swUntil; }
   function jump(t, ahead) {
     if (ahead) {
       lead = performance.now() - lastJump < 15000 ? Math.min(lead * 2, 8) : 1;
@@ -609,6 +670,24 @@ function kinoSeekSteps(seekBy) {
     return st.pos + (st.playing ? (performance.now() - st.recv) / 1000 : 0);
   }
   function send(o) { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(o)); return true; } return false; }
+  function goEpisode(href) {
+    var dest;
+    try { dest = new URL(href, location.href); } catch (x) { return; }
+    var match = dest.origin === location.origin && /^\/kino\/(\d+)$/.exec(dest.pathname);
+    var target = match && Number(match[1]), ep = dest.searchParams.get('n');
+    if (!match || ep === null || !/^\d+$/.test(ep) || (+target === iid && +ep === n)) return;
+    save(true);
+    if (room && send({ t: 'episode_change', iid: +target, n: +ep })) {
+      setTimeout(function () { location.href = dest.pathname + dest.search + dest.hash; }, 150);
+    } else location.href = dest.pathname + dest.search + dest.hash;
+  }
+  document.addEventListener('click', function (ev) {
+    if (ev.defaultPrevented || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+    var a = ev.target.closest && ev.target.closest('a.k-ep2, a.kn-eprow, a.k-nextcard, a#knext');
+    if (!a || kp.dataset.series !== '1') return;
+    ev.preventDefault();
+    goEpisode(a.href);
+  }, true);
   // для нового вигляду (kino2.js): картка кінця серії шле подію всій кімнаті; false — дивишся сам
   window.knRoomSend = function (o) { if (!room || !ws || ws.readyState !== 1) return false; send(o); return true; };
   // Діагностика для сервера: коли плеєр чекав завантаження або стрибав — щоб знайти, звідки підвисання
@@ -619,7 +698,7 @@ function kinoSeekSteps(seekBy) {
     send({ t: 'diag', k: kind, v: Math.round(val * 10) / 10, w: String(why || '').slice(0, 20), pos: Math.round(v.currentTime) });
   }
   var waitFrom = 0;
-  v.addEventListener('waiting', function () { if (!v.seeking && !jumping) waitFrom = performance.now(); });
+  v.addEventListener('waiting', function () { if (!v.seeking && !jumping && !swQuiet()) waitFrom = performance.now(); });
   v.addEventListener('playing', function () {
     if (waitFrom) { var w = (performance.now() - waitFrom) / 1000; waitFrom = 0; if (w > 0.3) diag('stall', w, 'buffer'); }
   });
@@ -654,7 +733,7 @@ function kinoSeekSteps(seekBy) {
   // а плавно доганяємо швидкістю 0,9–1,1×. Стрибок — лише коли далеко або людина сама перемотала / поставила паузу.
   var FAR = 4;
   function apply(why) {
-    if (!st || v.readyState < 1) return;
+    if (!st || v.readyState < 1 || swQuiet()) return;
     var exp = expected();
     var act = why === 'play' || why === 'pause' || why === 'seek' || !st.playing;
     if (Math.abs(v.currentTime - exp) > (act ? 1.0 : FAR)) {
@@ -679,13 +758,14 @@ function kinoSeekSteps(seekBy) {
   var seekingAt = -1e9;
   v.addEventListener('seeking', function () { seekingAt = performance.now(); });
   function movedByUser() {
-    return !jumping && (v.seeking || performance.now() - seekingAt < 800) && Math.abs(v.currentTime - expected()) > 1.5;
+    return !jumping && !swQuiet() && (v.seeking || performance.now() - seekingAt < 800) && Math.abs(v.currentTime - expected()) > 1.5;
   }
   v.addEventListener('play', function () {
-    if (room && st && !st.playing) { if (movedByUser()) local('seek'); local('play'); }
+    if (room && st && !st.playing && !swBusy) { if (movedByUser()) local('seek'); local('play'); }
     over.hidden = true; blocked = false;
   });
   v.addEventListener('pause', function () {
+    if (swBusy) return;                                 // пауза від самого перемикання джерела — не людська
     save(true);
     if (room && st && st.playing && !v.ended) {
       // Смуга Chrome ставить паузу й перемотує майже разом: подія pause приходить, коли currentTime вже НОВИЙ. Без цього
@@ -696,6 +776,7 @@ function kinoSeekSteps(seekBy) {
     }
   });
   v.addEventListener('seeked', function () {
+    if (swQuiet()) { jumping = false; return; }          // повернення на місце після зміни версії — не перемотка людини
     if (jumping) {                                      // це плеєр сам наздоганяв — не людина; але лише якщо місце збігається
       jumping = false;                                  // й стрибок свіжий: інакше це справжня перемотка людини
       if (performance.now() - lastJump < 8000 && Math.abs(v.currentTime - jumpTo) < 2.5) return;
@@ -704,7 +785,7 @@ function kinoSeekSteps(seekBy) {
   });
 
   setInterval(function () {             // підгонка: якщо розійшлись — плавно або стрибком
-    if (!room || !st || v.seeking || v.readyState < 2) return;
+    if (!room || !st || v.seeking || v.readyState < 2 || swQuiet()) return;
     var d = v.currentTime - expected();
     if (st.playing) {
       if (v.paused) { if (!blocked) tryPlay(); return; }
@@ -764,6 +845,22 @@ function kinoSeekSteps(seekBy) {
     if (d.t === 'welcome') { myCid = d.cid; return; }
     if (d.t === 'drop') { if (mineN) mineN--; return; }          // сервер відкинув дію (забагато за 5 с) — відлуння не чекаємо
     if (d.t === 'react') { fly(d.e, d.by === me ? '' : d.name); bump(d.pos); return; }
+    if (d.t === 'auto_next_unsupported') {
+      clearTimeout(autoNextTimer);
+      autoNextRequested = false;
+      toast('Хтось у кімнаті користується старою версією програвача.');
+      return;
+    }
+    if (d.t === 'auto_next' || d.t === 'episode_change') {
+      var targetIid = Number(d.iid), targetN = Number(d.n);
+      if (!room || !followsEpisodes || autoNextMoving || !Number.isSafeInteger(targetIid) || targetIid <= 0 ||
+          !Number.isSafeInteger(targetN) || targetN < 0) return;
+      autoNextMoving = true;
+      clearTimeout(autoNextTimer);
+      save(true);
+      location.href = '/kino/' + targetIid + '?n=' + targetN + (d.t === 'auto_next' ? '&next_room=1' : '');
+      return;
+    }
     if (d.t === 'end') { document.dispatchEvent(new CustomEvent('kn-end', { detail: d })); return; }
     if (d.t !== 'state') return;
     var old = stale(d);
@@ -807,7 +904,8 @@ function kinoSeekSteps(seekBy) {
     s.onopen = function () {
       retry = 0;
       lastMsg = performance.now();
-      send({ t: 'hello', pos: v.currentTime > 1 ? v.currentTime : resume, playing: !!(st && st.playing) });
+      send({ t: 'hello', pos: v.currentTime > 1 ? v.currentTime : resume, playing: !!(st && st.playing),
+        auto_next_v1: true, follow_episodes: followsEpisodes });
       send({ t: 'ping', c: performance.now() });
       clearInterval(pingTimer);
       pingTimer = setInterval(function () {
@@ -835,11 +933,185 @@ function kinoSeekSteps(seekBy) {
     localStorage.setItem('kino-solo', on ? '0' : '1');
     roomBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     roomBtn.textContent = on ? '👥 Разом' : '👤 Сам(-а)';
+    refreshFollow();
     if (on) connect();
     else { st = null; clearTimeout(retryTimer); drop(); v.playbackRate = 1; over.hidden = true; showPeers([]); showHist([]); }
   }
   roomBtn.addEventListener('click', function () { setRoom(!room); });
   setRoom(room);
+
+  // ── Якість: версії одного фільму (файли однакової тривалості). Кнопка є лише коли їх ≥ 2 ──────────────────
+  // Перемикання: запам'ятали місце й «грає/пауза», замінили джерело, повернулись на те саме місце. У кімнату нічого не шлемо.
+  var vers = [], verPrimary = 0, verBox = null, verBtn = null, verMenu = null;
+  function verPick(id) { for (var k = 0; k < vers.length; k++) if (vers[k].iid === id) return vers[k]; return null; }
+  function verShort(x) { return x && x.quality && !/^Якість/.test(x.quality) ? x.quality : ''; }
+  function verRefresh() {
+    var c = verPick(iid), q = verShort(c);
+    verBtn.querySelector('span').textContent = 'Якість' + (q ? ': ' + q : '');
+    verBtn.title = c ? 'Якість відео: ' + c.label : 'Якість відео';
+    var items = verMenu.querySelectorAll('.k-veritem');
+    for (var k = 0; k < items.length; k++) items[k].setAttribute('aria-checked', +items[k].dataset.iid === iid ? 'true' : 'false');
+  }
+  function verOpen(on) {
+    if (!verMenu || verMenu.hidden === !on) return;
+    verMenu.hidden = !on;
+    verBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
+    if (on) {
+      verMenu.classList.remove('k-r');                                        // біля правого краю — розкривається вліво
+      var r = verMenu.getBoundingClientRect();
+      if (r.right > window.innerWidth - 8) verMenu.classList.add('k-r');
+      var cur = verMenu.querySelector('.k-veritem[aria-checked="true"]') || verMenu.querySelector('.k-veritem');
+      if (cur) cur.focus();
+    }
+  }
+  // «Назад» пульта (програма питає window.knBack): відкрите меню — закрити
+  function verHookBack() {
+    var old = window.knBack;
+    if (typeof old !== 'function' || old.kverHooked) return;
+    window.knBack = function () {
+      if (verMenu && !verMenu.hidden) { verOpen(false); verBtn.focus(); return true; }
+      return old.apply(this, arguments);
+    };
+    window.knBack.kverHooked = true;
+  }
+  // Завантажити джерело й дочекатись, що воно стоїть на потрібному місці. cb(true/false)
+  function loadAt(url, pos, wantPlay, cb) {
+    var done = false, t0 = performance.now(), poll = 0;
+    function onNativeErr() { end(false); }
+    function end(ok) {
+      if (done) return;
+      done = true;
+      clearInterval(poll);
+      swFail = null;
+      v.removeEventListener('error', onNativeErr);
+      cb(ok);
+    }
+    swFail = function () { end(false); };
+    if (window.Hls && window.Hls.isSupported()) startHls(url, pos);
+    else {
+      v.addEventListener('error', onNativeErr);
+      v.src = url;
+      v.addEventListener('loadedmetadata', function () { try { if (pos > 0) v.currentTime = pos; } catch (x) {} }, { once: true });
+    }
+    if (wantPlay) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
+    poll = setInterval(function () {
+      if (v.readyState >= (wantPlay ? 3 : 2) && !v.seeking && Math.abs(v.currentTime - pos) < 3) end(true);
+      else if (performance.now() - t0 > 25000) end(false);
+    }, 150);
+  }
+  function switchTo(x, manual) {
+    if (swBusy || !x || x.iid === iid) return;
+    var prev = verPick(iid), oldSrc = src, oldIid = iid;
+    var pos = (v.readyState >= 1 && v.currentTime > 0.5) ? v.currentTime : (resume > 0 ? resume : 0);
+    var wasPlaying = !v.paused && !v.ended;
+    swBusy = true;
+    toast('Перемикаю: ' + (verShort(x) || x.label) + '…');
+    function finish(play) {
+      if (play && v.paused) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
+      setTimeout(function () { swBusy = false; swUntil = performance.now() + 1200; }, play ? 500 : 0);
+    }
+    loadAt(x.src, pos, wasPlaying, function (ok) {
+      if (ok) {
+        src = x.src; iid = x.iid;
+        kp.dataset.iid = String(x.iid); kp.dataset.src = x.src;
+        if (x.dur > 0) dur0 = x.dur;
+        if (manual) { try { localStorage.setItem('kino-ver-' + verPrimary, String(x.iid)); } catch (e) {} }
+        verRefresh();
+        toast('Якість: ' + x.label);
+        finish(wasPlaying);
+        return;
+      }
+      toast('Не вдалося перемкнути — лишаю ' + (prev ? (verShort(prev) || prev.label) : 'попередню') + '…');
+      loadAt(oldSrc, pos, wasPlaying, function (ok2) {
+        iid = oldIid;
+        if (!ok2) toast('Не вдалося відновити відео — онови сторінку');
+        finish(wasPlaying);
+      });
+    });
+  }
+  function verBuild(list) {
+    var ctl = document.querySelector('.k-ctl');
+    if (!ctl || verBox) return;
+    vers = list;
+    verBox = document.createElement('span');
+    verBox.className = 'k-qual';
+    verBox.id = 'kver';
+    verBtn = document.createElement('button');
+    verBtn.type = 'button';
+    verBtn.className = 'k-btn k-verbtn';
+    verBtn.id = 'kverbtn';
+    verBtn.setAttribute('aria-haspopup', 'true');
+    verBtn.setAttribute('aria-expanded', 'false');
+    verBtn.setAttribute('aria-controls', 'kvermenu');
+    verBtn.appendChild(document.createElement('span'));
+    verMenu = document.createElement('div');
+    verMenu.className = 'k-vermenu';
+    verMenu.id = 'kvermenu';
+    verMenu.setAttribute('role', 'menu');
+    verMenu.setAttribute('aria-label', 'Якість відео');
+    verMenu.hidden = true;
+    vers.forEach(function (x) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'k-veritem';
+      b.setAttribute('role', 'menuitemradio');
+      b.setAttribute('aria-checked', 'false');
+      b.dataset.iid = String(x.iid);
+      b.textContent = x.label;
+      verMenu.appendChild(b);
+    });
+    verBox.appendChild(verBtn);
+    verBox.appendChild(verMenu);
+    var before = document.getElementById('kpip');
+    if (before && before.parentNode === ctl) ctl.insertBefore(verBox, before); else ctl.appendChild(verBox);
+    verRefresh();
+    verHookBack();
+    verBtn.addEventListener('click', function () { verHookBack(); verOpen(verMenu.hidden); });
+    verMenu.addEventListener('click', function (ev) {
+      var b = ev.target.closest && ev.target.closest('.k-veritem');
+      if (!b) return;
+      verOpen(false);
+      verBtn.focus();
+      switchTo(verPick(+b.dataset.iid), true);
+    });
+    document.addEventListener('click', function (ev) { if (!verMenu.hidden && !verBox.contains(ev.target)) verOpen(false); });
+    verBox.addEventListener('keydown', function (ev) {
+      var k = ev.key, items = verMenu.querySelectorAll('.k-veritem'), at = Array.prototype.indexOf.call(items, document.activeElement);
+      if (k === 'Escape' || k === 'Esc') {
+        if (verMenu.hidden) return;
+        ev.preventDefault(); ev.stopPropagation(); verOpen(false); verBtn.focus();
+      } else if (k === 'Tab') {
+        verOpen(false);
+      } else if (verMenu.hidden) {
+        return;                                                                // закрите меню — стрілки лишаються навігації сторінки/ТВ
+      } else if (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Home' || k === 'End') {
+        ev.preventDefault(); ev.stopPropagation();
+        var to = k === 'Home' ? 0 : k === 'End' ? items.length - 1 : (at < 0 ? 0 : (at + (k === 'ArrowDown' ? 1 : items.length - 1)) % items.length);
+        items[to].focus();
+      } else if (k === 'ArrowLeft' || k === 'ArrowRight') {
+        ev.stopPropagation();                                                  // не перемотка відео
+      }
+    });
+    var saved = null;
+    try { saved = localStorage.getItem('kino-ver-' + verPrimary); } catch (e) {}
+    var want = saved !== null ? verPick(+saved) : null;
+    if (want && want.iid !== iid) {
+      switchTo(want, false);
+      setTimeout(function () { if (iid !== want.iid) { try { localStorage.removeItem('kino-ver-' + verPrimary); } catch (e) {} } }, 60000);   // не вдалось — не повторювати щоразу
+    }
+  }
+  if (window.fetch) {
+    fetch('/kino/api/versions/' + iid + '/' + n, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || !d.versions || d.versions.length < 2) return;
+        var list = d.versions.filter(function (x) { return x && typeof x.iid === 'number' && typeof x.src === 'string' && x.src.charAt(0) === '/'; });
+        if (list.length < 2) return;
+        verPrimary = +d.primary || list[0].iid;
+        verBuild(list);
+      })
+      .catch(function () {});
+  }
 })();
 
 // 📖 Довідник якості: відкрити розділ, на який вело посилання (#hdr…)

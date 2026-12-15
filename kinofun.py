@@ -135,7 +135,7 @@ async def kino_react(request: Request):
     if len(st) >= 12:
         return JSONResponse({"ok": False}, status_code=429)
     st.append(now)
-    save_react(iid, n, int(uid), pos, e)
+    save_react(K.primary_id(iid, n), n, int(uid), pos, e)      # версії однакової тривалості — один перегляд
     return JSONResponse({"ok": True})
 
 

@@ -288,6 +288,145 @@ def present_names(db, h: str, iid: int) -> set[str]:
     return have
 
 
+# ─── Версії фільму: однакова тривалість → один перегляд (кімната й прогрес спільні) ───────────────
+VERSION_DUR_TOL = 2.0       # с: тривалість версій різниться не більше — це той самий монтаж
+
+
+def _meta(it) -> dict:
+    try:
+        return json.loads(it["meta"] or "{}")
+    except (ValueError, TypeError):
+        return {}
+
+
+def movie_dur(it) -> float:
+    """Тривалість єдиного файлу фільму (с); 0 — невідома або файлів кілька (CD1/CD2): тоді в групу не входить."""
+    files = _meta(it).get("files") or []
+    if len(files) != 1 or not isinstance(files[0], dict):
+        return 0.0
+    try:
+        d = float(files[0].get("duration") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return d if d > 0 else 0.0
+
+
+def movie_n(it) -> int | None:
+    """Номер єдиного файлу фільму (воркер нумерує з 0); None — файлів не один."""
+    files = _meta(it).get("files") or []
+    if len(files) != 1 or not isinstance(files[0], dict):
+        return None
+    try:
+        return int(files[0].get("n") or 0)
+    except (TypeError, ValueError):
+        return None
+
+
+def version_cluster(it, rows) -> list:
+    """Версії одного перегляду, до яких належить it, серед rows (той самий фільм і гільдія).
+    Тривалості сортуються, і сусідні з різницею ≤ VERSION_DUR_TOL — одна група (ланцюжок, тож primary в усіх
+    учасників однаковий). Записи без тривалості в групу не входять. Результат — за id; primary = перший."""
+    if not it or it["kind"] != "movie" or not it["tmdb_id"] or it["state"] != "ready" or not movie_dur(it):
+        return [it] if it else []
+    pool = [(movie_dur(r), r["id"], r) for r in rows
+            if r["id"] != it["id"] and movie_dur(r) and movie_n(r) == movie_n(it)]
+    pool.append((movie_dur(it), it["id"], it))
+    pool.sort(key=lambda x: (x[0], x[1]))
+    clusters, cur = [], [pool[0]]
+    for x in pool[1:]:
+        if x[0] - cur[-1][0] <= VERSION_DUR_TOL:
+            cur.append(x)
+        else:
+            clusters.append(cur)
+            cur = [x]
+    clusters.append(cur)
+    mine = next(c for c in clusters if any(x[1] == it["id"] for x in c))
+    return [x[2] for x in sorted(mine, key=lambda x: x[1])]
+
+
+def version_group(db, it) -> list:
+    """Рядки kino_items — версії одного перегляду (мінімум сам it). Серіали, не готові й без тривалості — лише it."""
+    if not it or it["kind"] != "movie" or not it["tmdb_id"] or it["state"] != "ready" or not movie_dur(it):
+        return [it] if it else []
+    rows = db.q("SELECT * FROM kino_items WHERE guild_id=? AND kind='movie' AND tmdb_id=? AND state='ready' "
+                "ORDER BY id", (it["guild_id"], it["tmdb_id"]))
+    return version_cluster(it, rows)
+
+
+def watch_done(pos, dur) -> bool:
+    """Те саме правило «додивлено», що kinoweb.is_done (≥ 93 % або лишились титри); тест звіряє обидва."""
+    pos, dur = pos or 0, dur or 0
+    return dur > 0 and (pos >= dur * 0.93 or dur - pos <= min(240, dur * 0.15))
+
+
+def watch_sync(db, pid: int, ids: list[int], uid: int | None = None, n: int | None = None,
+               latest_wins: bool = False) -> None:
+    """Звести прогрес групи версій під primary (pid). Рядки під іншими id не чіпаємо (лише копіюємо).
+    Для кожної пари (людина, файл) серед рядків ids:
+      - є «додивлено» — pid-рядок стає додивленим (pos/dur від найсвіжішого додивленого), якщо ще не такий;
+      - нема pid-рядка — створюємо з найсвіжішого;
+      - latest_wins (лише при видаленні версії): pid-рядок не додивлений, а десь свіжіша позиція — беремо її;
+      - інакше pid-рядок лишається як є.
+    seen (біти переглянутих шматків) об'єднується з усіх рядків, ts = найновіший."""
+    if len(ids) < 2 and pid in ids:
+        return
+    allids = list(dict.fromkeys([pid, *ids]))
+    sql = "SELECT * FROM kino_watch WHERE item_id IN (%s)" % ",".join("?" * len(allids))
+    args: list = list(allids)
+    if uid is not None:
+        sql += " AND uid=?"
+        args.append(uid)
+    if n is not None:
+        sql += " AND n=?"
+        args.append(n)
+    by: dict = {}
+    for r in db.q(sql + " ORDER BY ts DESC", tuple(args)):
+        by.setdefault((r["uid"], r["n"]), []).append(r)
+    for (u, k), rows in by.items():
+        own = next((r for r in rows if r["item_id"] == pid), None)
+        done = next((r for r in rows if watch_done(r["pos"], r["dur"])), None)      # найсвіжіший додивлений
+        seen = 0
+        for r in rows:
+            try:
+                seen |= int(r["seen"] or "0", 16)
+            except ValueError:
+                pass
+        seen_s = format(seen, "x") if seen else None
+        ts = max(r["ts"] or 0 for r in rows)
+        if own is None:
+            src = done or rows[0]
+            db.x("INSERT OR IGNORE INTO kino_watch(uid, item_id, n, pos, dur, ts, seen) VALUES(?,?,?,?,?,?,?)",
+                 (u, pid, k, src["pos"], src["dur"], ts if done else src["ts"], seen_s))
+        elif done is not None and not watch_done(own["pos"], own["dur"]):
+            db.x("UPDATE kino_watch SET pos=?, dur=?, ts=?, seen=? WHERE uid=? AND item_id=? AND n=?",
+                 (done["pos"], done["dur"], ts, seen_s, u, pid, k))
+        elif latest_wins and rows[0]["item_id"] != pid and (rows[0]["ts"] or 0) > (own["ts"] or 0):
+            db.x("UPDATE kino_watch SET pos=?, dur=?, ts=?, seen=? WHERE uid=? AND item_id=? AND n=?",
+                 (rows[0]["pos"], rows[0]["dur"], rows[0]["ts"], seen_s, u, pid, k))
+        elif seen_s != (own["seen"] or None) and len(rows) > 1:
+            db.x("UPDATE kino_watch SET seen=? WHERE uid=? AND item_id=? AND n=?", (seen_s, u, pid, k))
+
+
+def watch_handover(db, iid: int) -> None:
+    """Перед видаленням версії: її прогрес переходить до нового primary групи (інакше він зникне з читання).
+    Немає інших версій — нічого не робимо. Викликати ДО зміни стану на 'removed'. Помилка не блокує видалення."""
+    try:
+        rows = db.q("SELECT * FROM kino_items WHERE id=?", (iid,))
+        if not rows:
+            return
+        it = rows[0]
+        group = version_group(db, it)
+        others = [r for r in group if r["id"] != iid]
+        if not others:
+            return
+        rest = version_cluster(others[0], others)           # група без видаленої (ланцюжок міг розірватись)
+        ids = [r["id"] for r in rest]
+        watch_sync(db, min(ids), ids + [iid], latest_wins=True)
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).exception("kino: watch_handover %s", iid)
+
+
 async def remove(db, iid: int) -> None:
     rows = db.q("SELECT * FROM kino_items WHERE id=?", (iid,))
     if not rows:
@@ -300,6 +439,7 @@ async def remove(db, iid: int) -> None:
             await kino.worker("POST", "/delete", c, json={"id": f"k{iid}"})
     except (kino.KinoError, httpx.HTTPError):
         pass
+    watch_handover(db, iid)                      # прогрес версії переходить до нового primary групи
     db.x("UPDATE kino_items SET state='removed', seeding=0 WHERE id=?", (iid,))
 
 

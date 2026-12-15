@@ -222,6 +222,56 @@ def meta_of(it) -> dict:
         return {}
 
 
+# ─── Версії фільму: однакова тривалість → один перегляд (логіка групування — у kino_engine) ───────
+VERSION_DUR_TOL = kino_engine.VERSION_DUR_TOL
+movie_dur = kino_engine.movie_dur
+movie_n = kino_engine.movie_n
+version_cluster = kino_engine.version_cluster
+
+
+def version_group(it) -> list:
+    """Рядки kino_items — версії одного перегляду (мінімум сам it)."""
+    return kino_engine.version_group(core.db, it)
+
+
+def group_ids(iid: int) -> list[int]:
+    """id усіх версій одного перегляду (для читання прогресу); для серіалів і одиночних — [iid]."""
+    try:
+        r = core.db.q("SELECT * FROM kino_items WHERE id=?", (iid,))
+        return [x["id"] for x in version_group(r[0])] if r else [iid]
+    except Exception:  # noqa: BLE001 — збій групування не має ламати перегляд: працюємо як з окремим записом
+        core.log.exception("kino: group_ids %s", iid)
+        return [iid]
+
+
+def primary_id(iid: int, n: int) -> int:
+    """Ключ кімнати й прогресу: найменший id групи версій. Для серій і файлів не єдиного файлу фільму — сам iid."""
+    try:
+        r = core.db.q("SELECT * FROM kino_items WHERE id=?", (iid,))
+        if r and n == movie_n(r[0]):
+            return min(x["id"] for x in version_group(r[0]))
+    except Exception:  # noqa: BLE001 — збій групування не має ламати перегляд
+        core.log.exception("kino: primary_id %s", iid)
+    return iid
+
+
+def watch_latest(uid: int, iid: int, n: int | None = None):
+    """Найсвіжіший рядок kino_watch людини серед усіх версій групи (чужі старі записи лежать під не-primary id)."""
+    ids = group_ids(iid)
+    sql = "SELECT * FROM kino_watch WHERE uid=? AND item_id IN (%s)" % ",".join("?" * len(ids))
+    args: list = [uid, *ids]
+    if n is not None:
+        sql += " AND n=?"
+        args.append(n)
+    r = core.db.q(sql + " ORDER BY ts DESC LIMIT 1", tuple(args))
+    return r[0] if r else None
+
+
+def watch_adopt(uid: int, pid: int, ids: list[int], n: int) -> None:
+    """Перед записом позиції під primary: звести рядки людини по групі (див. kino_engine.watch_sync)."""
+    kino_engine.watch_sync(core.db, pid, ids, uid, n)
+
+
 INTRO_CHECKED: dict[int, float] = {}
 
 
@@ -453,7 +503,14 @@ def watchers(iid: int, n: int | None = None) -> list:
         return core.db.q("SELECT uid, ts, pos, dur, seen FROM kino_watch WHERE item_id=? AND n=? ORDER BY ts DESC",
                          (iid, n))
     by: dict[int, dict] = {}            # фільм на кількох файлах (CD1/CD2) — разом
-    for r in core.db.q("SELECT uid, ts, pos, dur, seen FROM kino_watch WHERE item_id=?", (iid,)):
+    ids = group_ids(iid)                # версії одного перегляду (4K/1080p): за (людина, файл) береться найсвіжіший рядок
+    got_rows = core.db.q("SELECT uid, n, ts, pos, dur, seen FROM kino_watch WHERE item_id IN (%s) ORDER BY ts DESC"
+                         % ",".join("?" * len(ids)), tuple(ids))
+    once: set = set()
+    for r in got_rows:
+        if (r["uid"], r["n"]) in once:
+            continue
+        once.add((r["uid"], r["n"]))
         got = seen_secs(r["seen"]) if r["seen"] else r["pos"]
         w = by.setdefault(r["uid"], {"uid": r["uid"], "ts": 0, "pos": 0, "dur": 0, "seen": None, "got": 0})
         w["ts"], w["dur"], w["got"] = max(w["ts"], r["ts"]), w["dur"] + (r["dur"] or 0), w["got"] + min(got, r["dur"] or 0)
@@ -1132,7 +1189,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 
     player = f"""<div class="k-player" id="kp" data-src="{esc(base)}master.m3u8" data-iid="{iid}" data-n="{n}"
  data-resume="{int(resume)}" data-dur="{int(f.get('duration') or 0)}" data-hevc="{1 if f.get('vcodec') == 'hevc' else 0}"
- data-next="{next_n}" data-next-href="{esc(next_href)}" data-me="{uid}"{intro_attr}>
+ data-next="{next_n}" data-next-href="{esc(next_href)}" data-series="{1 if it['kind'] == 'series' else 0}" data-me="{uid}"{intro_attr}>
 <video id="kv" controls playsinline preload="metadata">{tracks}</video>
 <div class="k-over" id="kover" hidden><div><p id="kovertext"></p><button type="button" id="kgo">▶ Приєднатись</button></div></div>
 <div class="k-toast" id="ktoast" hidden></div>
@@ -1393,7 +1450,11 @@ def next_episode(it, n: int) -> tuple[int, int] | None:
 
 def pick_episode(uid: int, iid: int, files: list, n: int | None) -> tuple[dict, dict, float]:
     """Яку серію грати і з якої секунди. Без n — продовжити те, що дивився останнім (або наступну)."""
-    mine = {r["n"]: r for r in core.db.q("SELECT * FROM kino_watch WHERE uid=? AND item_id=?", (uid, iid))}
+    ids = group_ids(iid)                 # фільм у кількох версіях: прогрес спільний, береться найсвіжіший рядок
+    mine: dict = {}
+    for r in core.db.q("SELECT * FROM kino_watch WHERE uid=? AND item_id IN (%s) ORDER BY ts" % ",".join("?" * len(ids)),
+                       (uid, *ids)):
+        mine[r["n"]] = r                 # ORDER BY ts: останній (найсвіжіший) перекриває
     if n is None:
         last = max(mine.values(), key=lambda r: r["ts"], default=None)
         n = last["n"] if last else files[0]["n"]
@@ -1637,13 +1698,16 @@ async def kino_pos(request: Request):
     if not kino_ok(uid) or not it or not (0 <= pos <= dur <= 6 * 3600) or n < 0:
         return JSONResponse({"ok": False}, status_code=403)
     now = int(time.time())
+    ids = group_ids(iid) if n == movie_n(it) else [iid]
+    pid = min(ids)                       # прогрес фільму в кількох версіях — під найменшим id групи
+    watch_adopt(uid, pid, ids, n)
     # Уже додивився (≥93%) і переглядає знову — прогрес не опускаємо: серія лишається переглянутою.
     kept = (done_sql("kino_watch") + " AND excluded.pos < kino_watch.pos")
     core.db.x("INSERT INTO kino_watch(uid, item_id, n, pos, dur, ts) VALUES(?,?,?,?,?,?) "
               "ON CONFLICT(uid, item_id, n) DO UPDATE SET "
               f"pos=CASE WHEN {kept} THEN kino_watch.pos ELSE excluded.pos END, "
               f"dur=CASE WHEN {kept} THEN kino_watch.dur ELSE excluded.dur END, ts=excluded.ts",
-              (uid, iid, n, round(pos, 1), round(dur, 1), now))
+              (uid, pid, n, round(pos, 1), round(dur, 1), now))
     marks = d.get("seen")
     if isinstance(marks, list) and marks:
         top = int(dur // SEEN_STEP) + 1
@@ -1652,14 +1716,14 @@ async def kino_pos(request: Request):
             if isinstance(b, int) and 0 <= b <= top:
                 add |= 1 << b
         if add:
-            row = core.db.q("SELECT seen FROM kino_watch WHERE uid=? AND item_id=? AND n=?", (uid, iid, n))
+            row = core.db.q("SELECT seen FROM kino_watch WHERE uid=? AND item_id=? AND n=?", (uid, pid, n))
             try:
                 old = int((row[0]["seen"] if row else None) or "0", 16)
             except ValueError:
                 old = 0
             if old | add != old:
                 core.db.x("UPDATE kino_watch SET seen=? WHERE uid=? AND item_id=? AND n=?",
-                          (format(old | add, "x"), uid, iid, n))
+                          (format(old | add, "x"), uid, pid, n))
     core.db.x("UPDATE kino_items SET last_watch=? WHERE id=?", (now, iid))
     return JSONResponse({"ok": True})
 
@@ -1695,6 +1759,40 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
         "outro": round(float(f["outro"]), 1) if f.get("outro") else None,
         "subs": [{"url": base + s["file"], "lang": lang2(s["lang"]), "label": s["label"]} for s in f.get("subs", [])],
     }, headers={"Cache-Control": "no-store"})
+
+
+def version_quality(row) -> str:
+    """Якість версії для підпису: за файлом, а коли метаданих нема — за назвою релізу (як film_versions у kinonew)."""
+    files = meta_of(row).get("files") or []
+    video = files[0] if files and isinstance(files[0], dict) else {}
+    w, h = video.get("width") or 0, video.get("height") or 0
+    if w and h:
+        return "4K" if w > 3000 or h > 1600 else quality(video)
+    parsed = kino.parse_release(row["release"] or "")
+    return "4K" if parsed["too_big_res"] else (f'{parsed["res"]}p' if parsed["res"] else "Якість невідома")
+
+
+@app.get("/kino/api/versions/{iid:int}/{n:int}")
+async def kino_api_versions(request: Request, iid: int, n: int):
+    """Версії одного перегляду (однакова тривалість ±2 с): перемикач якості посеред фільму.
+    Кімната «Разом» і прогрес у них спільні (ключ — primary). Менше двох версій → versions: []."""
+    user, deny = await kgate(request)
+    if deny:
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    it = item(iid)                                   # лише своя гільдія
+    if not it or it["state"] != "ready":
+        return JSONResponse({"error": "not found"}, status_code=404)
+    group = version_group(it) if n == movie_n(it) else [it]
+    out = []
+    if len(group) >= 2:
+        for r in group:
+            q, size = version_quality(r), (kino.gb(r["size"]) if r["size"] else "")
+            base = media_base(user["id"], r["id"], n)
+            out.append({"iid": r["id"], "label": " · ".join(x for x in (q, size) if x), "quality": q, "size": size,
+                        "bytes": r["size"] or 0, "dur": movie_dur(r), "base": base, "src": base + "master.m3u8",
+                        "current": r["id"] == iid})
+    return JSONResponse({"primary": group[0]["id"], "current": iid, "n": n, "versions": out},
+                        headers={"Cache-Control": "no-store"})
 
 
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
@@ -1852,7 +1950,7 @@ async def kino_whoami(request: Request):
 
 
 # ─── Спільний перегляд ──────────────────────────────────────────────────────
-# Кімната = фільм + серія. Сервер тримає «правду»: грає чи пауза, позиція і коли її задали.
+# Кімната = фільм (усі версії однакової тривалості — primary_id) + серія. Сервер тримає «правду»: грає чи пауза, позиція і коли її задали.
 # Будь-хто тисне паузу/старт/перемотку → усі отримують той самий стан і підганяються.
 
 STALE_ACT = 2.0     # с: пауза/старт, що розходяться з кімнатою більше, — позицію відправника не беремо
@@ -1868,6 +1966,10 @@ class Room:
         self.by_cid = 0                      # id З'ЄДНАННЯ автора останньої дії (один uid може бути на ПК, ТВ і в другій вкладці)
         self.seek_at = -1e9                  # monotonic останньої перемотки (для SEEK_HOLD)
         self.peers: dict[WebSocket, int] = {}
+        self.auto_next_peers: set[WebSocket] = set()
+        self.follow_episode_peers: set[WebSocket] = set()
+        self.last_episode_change: tuple | None = None
+        self.pending = 0                       # з'єднання, що ще очікують hello
         self.hist: list[dict] = []        # хто ставив паузу/старт/перемотку — лише цей сеанс, зникає з кімнатою
 
     def now_pos(self) -> float:
@@ -1906,6 +2008,7 @@ class Room:
     def state(self, why: str = "") -> dict:
         uids = list(dict.fromkeys(self.peers.values()))
         return {"t": "state", "playing": self.playing, "pos": round(self.now_pos(), 3), "hold": self.hold(),
+                "viewers": len(self.peers),
                 "by": str(self.by), "cid": self.by_cid,
                 "byName": W.dirs.name(self.by) if self.by else "", "why": why,
                 "who": [{"id": str(u), "name": W.dirs.name(u), "ava": W.dirs.avatar(u, 32)} for u in uids],
@@ -1921,9 +2024,13 @@ class Room:
                 dead.append(ws)
         for ws in dead:
             self.peers.pop(ws, None)
+            self.auto_next_peers.discard(ws)
+            self.follow_episode_peers.discard(ws)
 
 
 rooms: dict[tuple, Room] = {}
+# Тимчасова вказівка почати нову кімнату з нуля після спільного переходу.
+_auto_next_starts: dict[tuple, tuple[float, float, bool]] = {}
 
 # Стан кімнат переживає перезапуск сайту: інакше після кожного оновлення кімната народжувалась
 # заново на паузі — у всіх ставала пауза, а телевізор їхав далі сам.
@@ -1988,7 +2095,8 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
         await ws.close(code=4403)
         return
     await ws.accept()
-    await room_session(ws, uid, (iid, n), live=True)
+    # Версії фільму з однаковою тривалістю (4K/1080p) — одна кімната: ключ = найменший id групи.
+    await room_session(ws, uid, (primary_id(iid, n), n), live=True)
 
 
 @app.websocket("/kino/ws/s/{h}/{i:int}")
@@ -2034,22 +2142,34 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
     """Один глядач у кімнаті: стан грає/пауза/позиція — спільний. live — кінозал (бот, реакції), не роздача."""
     iid, n = key
     room = rooms.setdefault(key, Room())
-    first = not room.peers
+    room.pending += 1
+    waiting_hello = True
     cid = next(_cids)                                    # id цього з'єднання: клієнт упізнає по ньому СВОЄ відлуння
     stamps: list[float] = []
     last_diag = 0.0
     restarting = False
     try:
         hello = await asyncio.wait_for(ws.receive_json(), timeout=15)
+        room.pending -= 1
+        waiting_hello = False
+        first = not room.peers
         if first and hello.get("t") == "hello":
             old = rooms_restore(key)                     # сайт щойно перезапустився — продовжуємо як було
             if old:
                 room.playing, room.pos, room.at, room.by = old["playing"], clamp(old["pos"]), time.monotonic(), old["by"]
                 room.hist = old["hist"]
+                _auto_next_starts.pop(key, None)
             else:
-                room.playing, room.pos, room.at, room.by = (hello.get("playing") is True, clamp(hello.get("pos")),
-                                                            time.monotonic(), 0)
+                reserved = _auto_next_starts.pop(key, None)
+                valid = reserved and reserved[0] > time.monotonic()
+                start = reserved[1] if valid else clamp(hello.get("pos"))
+                playing = reserved[2] if valid else hello.get("playing") is True
+                room.playing, room.pos, room.at, room.by = (playing, start, time.monotonic(), 0)
         room.peers[ws] = uid
+        if hello.get("auto_next_v1") is True:
+            room.auto_next_peers.add(ws)
+            if hello.get("follow_episodes") is True:
+                room.follow_episode_peers.add(ws)
         await ws.send_json({"t": "welcome", "cid": cid})
         await room.broadcast("join")
         rooms_save(force=True)
@@ -2089,7 +2209,48 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 if t in ("play", "pause", "seek"):     # але кажемо плеєру, що дію відкинуто: він чекає її відлуння
                     await ws.send_json({"t": "drop", "a": t, "cid": cid})
                 continue
-            if t in ("play", "pause", "seek"):
+            if t == "follow_episodes":
+                if ws in room.auto_next_peers and d.get("enabled") is True:
+                    room.follow_episode_peers.add(ws)
+                else:
+                    room.follow_episode_peers.discard(ws)
+            elif t == "episode_change" and live:
+                # Ручний перехід дозволений тільки між готовими серіями цього серіалу.
+                to_iid, to_n = d.get("iid"), d.get("n")
+                if (ws not in room.auto_next_peers or type(to_iid) is not int or type(to_n) is not int
+                        or (to_iid, to_n) == (iid, n)):
+                    continue
+                it = item(iid)
+                if not it or it["state"] != "ready" or it["kind"] != "series":
+                    continue
+                if not any(ep["iid"] == to_iid and ep["n"] == to_n for ep in all_episodes(it)):
+                    continue
+                target = item(to_iid)
+                if not target or target["state"] != "ready" or target["kind"] != "series":
+                    continue
+                change = (to_iid, to_n)
+                if room.last_episode_change and room.last_episode_change[:2] == change and now - room.last_episode_change[2] < 5:
+                    continue
+                target_key = (primary_id(to_iid, to_n), to_n)
+                existing = rooms.get(target_key)
+                if (not existing or not existing.peers) and not rooms_restore(target_key):
+                    reserved = _auto_next_starts.get(target_key)
+                    if not reserved or reserved[0] <= now:
+                        files = meta_of(target).get("files") or []
+                        if not any(f.get("n") == to_n for f in files):
+                            continue
+                        _, _, start = pick_episode(uid, to_iid, files, to_n)
+                        _auto_next_starts[target_key] = (now + 60, clamp(start), room.playing)
+                room.last_episode_change = (to_iid, to_n, now)
+                msg = {"t": "episode_change", "iid": to_iid, "n": to_n}
+                for peer in list(room.peers):
+                    if peer is ws or peer not in room.follow_episode_peers:
+                        continue
+                    try:
+                        await peer.send_json(msg)
+                    except Exception:  # noqa: BLE001
+                        pass
+            elif t in ("play", "pause", "seek"):
                 pos = room.act(t, clamp(d.get("pos")), uid, seed=not live, cid=cid)
                 room.hist = (room.hist + [{"t": t, "name": W.dirs.name(uid), "pos": round(pos), "at": int(time.time())}])[-40:]
                 if live:
@@ -2099,16 +2260,63 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 if t != "seek":
                     if live:
                         kinofun.live_update(iid, n, room, force=True)
-            elif t == "end" and d.get("a") == "next":
-                # кнопка «Дивитись наступну серію» (новий вигляд): хтось натиснув — перемикаються всі в кімнаті
-                msg = {"t": "end", "a": d["a"], "by": str(uid), "name": W.dirs.name(uid)}
-                if live:
-                    roomlog(iid, n, uid, "next", room.now_pos())
+            elif t == "auto_next" and live:
+                if ws not in room.follow_episode_peers:
+                    continue
+                # Автоматично переносимо кімнату тільки після справжнього завершення серії.
+                # Тривалість і наступну серію визначає сервер, а не клієнт.
+                it = item(iid)
+                if not it or it["state"] != "ready" or it["kind"] != "series":
+                    continue
+                f = next((f for f in meta_of(it).get("files", []) if f.get("n") == n), None)
+                try:
+                    dur = float((f or {}).get("duration") or 0)
+                except (ValueError, TypeError):
+                    continue
+                if not (0 < dur < 86400) or not room.playing or room.now_pos() < dur - 3:
+                    continue
+                # Після перемотки в кінець не приймаємо автоперехід щонайменше 10 секунд.
+                if now - room.seek_at < 10 or getattr(room, "auto_next_sent", False):
+                    continue
+                nx = next_episode(it, n)
+                if not nx:
+                    continue
+                target = item(nx[0])
+                if not target or target["state"] != "ready" or target["kind"] != "series":
+                    continue
+                target_key = (primary_id(nx[0], nx[1]), nx[1])
+                existing = rooms.get(target_key)
+                if (not existing or not existing.peers) and not rooms_restore(target_key):
+                    cutoff = time.monotonic()
+                    for k, reserved in list(_auto_next_starts.items()):
+                        if reserved[0] <= cutoff:
+                            _auto_next_starts.pop(k, None)
+                    if target_key not in _auto_next_starts:
+                        _auto_next_starts[target_key] = (cutoff + 60, 0.0, True)
+                # Позначаємо до першого await: одночасні повідомлення усіх глядачів дадуть один перехід.
+                room.auto_next_sent = True
+                msg = {"t": "auto_next", "iid": nx[0], "n": nx[1]}
+                roomlog(iid, n, uid, "next", room.now_pos())
                 for peer in list(room.peers):
+                    if peer not in room.follow_episode_peers:
+                        continue
                     try:
                         await peer.send_json(msg)
                     except Exception:  # noqa: BLE001
                         pass
+            elif t == "end" and d.get("a") == "next":
+                # Старий клієнт переходить сам, але не має персонального вибору
+                # інших глядачів. Не надсилаємо їм застарілу команду.
+                if live:
+                    roomlog(iid, n, uid, "next", room.now_pos())
+                else:
+                    # Плеєр роздач використовує окремий протокол; зберігаємо його поведінку.
+                    msg = {"t": "end", "a": "next", "by": str(uid), "name": W.dirs.name(uid)}
+                    for peer in list(room.peers):
+                        try:
+                            await peer.send_json(msg)
+                        except Exception:  # noqa: BLE001
+                            pass
             elif live and t == "react" and d.get("e") in kinofun.REACTS:
                 pos = room.now_pos()
                 kinofun.save_react(iid, n, uid, pos, d["e"])
@@ -2126,7 +2334,11 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
     except (asyncio.TimeoutError, ValueError, KeyError, TypeError, RuntimeError):
         pass
     finally:
+        if waiting_hello:
+            room.pending -= 1
         room.peers.pop(ws, None)
+        room.auto_next_peers.discard(ws)
+        room.follow_episode_peers.discard(ws)
         if live and not restarting:
             try:
                 roomlog(iid, n, uid, "leave", room.now_pos())
@@ -2134,7 +2346,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 pass
         if room.peers:
             await room.broadcast("leave")
-        elif rooms.get(key) is room:
+        elif room.pending == 0 and rooms.get(key) is room:
             rooms.pop(key, None)
             if not restarting:
                 rooms_save(force=True, drop=key)       # усі розійшлись самі — забуваємо

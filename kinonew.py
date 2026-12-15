@@ -408,6 +408,20 @@ def _seen_counts() -> dict[int, set]:
     seen: dict[int, set] = {}
     for r in core.db.q("SELECT DISTINCT item_id, uid FROM kino_watch"):
         seen.setdefault(r["item_id"], set()).add(r["uid"])
+    # Версії фільму однакової тривалості — один перегляд: усі їхні картки показують однакове число,
+    # а людина, що дивилась кілька версій, рахується один раз.
+    movies = core.db.q("SELECT * FROM kino_items WHERE kind='movie' AND state='ready' AND tmdb_id IS NOT NULL")
+    done: set = set()
+    for it in movies:
+        if it["id"] in done:
+            continue
+        grp = kino_engine.version_cluster(it, [r for r in movies if r["guild_id"] == it["guild_id"]
+                                               and r["tmdb_id"] == it["tmdb_id"]])
+        done.update(r["id"] for r in grp)
+        if len(grp) > 1:
+            union = set().union(*(seen.get(r["id"], set()) for r in grp))
+            for r in grp:
+                seen[r["id"]] = set(union)
     return seen
 
 
@@ -588,10 +602,24 @@ def _continue_html(uid: int, kind: str | None = None, *, show_next: bool = False
                      (uid,))
     cards = []                                         # (ts, html)
     shown = set()                                      # серіали, що вже є в «Продовжити» (група записів)
+    movies = set()                                     # (primary групи версій, файл), що вже мають картку
     for w in mine:
         it = K.item(w["item_id"])
         if not it or (kind and (it["kind"] or "movie") != kind) or len(cards) >= 6:
             continue
+        if it["kind"] == "movie":                      # версії однакової тривалості — одна картка, за найсвіжішим рядком групи
+            ids = [r["id"] for r in K.version_group(it)] if K.movie_n(it) == w["n"] else [it["id"]]
+            key = (min(ids), w["n"])                   # (primary, файл): CD1/CD2 багатофайлового фільму не зливаються
+            if key in movies:
+                continue
+            movies.add(key)
+            if len(ids) > 1:
+                got = core.db.q("SELECT * FROM kino_watch WHERE uid=? AND n=? AND item_id IN (%s) ORDER BY ts DESC LIMIT 1"
+                                % ",".join("?" * len(ids)), (uid, w["n"], *ids))
+                if got:
+                    if K.is_done(got[0]["pos"], got[0]["dur"]) or (got[0]["pos"] or 0) <= 60:
+                        continue
+                    w = got[0]
         f = next((x for x in K.meta_of(it).get("files", []) if x["n"] == w["n"]), {})
         ep = K.ep_label(f, w["n"]) + " · " if it["kind"] == "series" else ""
         pct = int(100 * w["pos"] / w["dur"]) if w["dur"] else 0
@@ -1814,7 +1842,8 @@ def calm(body: str, bd: str | None = None) -> str:
 
 
 def film_versions(it) -> str:
-    """Доступні релізи того самого фільму. Кожен зберігає власну кімнату й прогрес."""
+    """Доступні релізи того самого фільму. Версії однакової тривалості (±2 с) діляться кімнатою «Разом» і прогресом
+    (див. kinoweb.version_group); з іншою тривалістю (режисерська тощо) — окремі, кожна зі своєю кімнатою й прогресом."""
     if it["kind"] != "movie" or not it["tmdb_id"]:
         return ""
     rows = core.db.q(
@@ -1956,7 +1985,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
     ep = esc(sub[0]) + " · " if series and sub else ""
     tv = on_tv()
     play_label = (f"▶ Продовжити {ep}з {K.fmt_time(resume)}" if resume > 60 else f"▶ Дивитись разом{' · ' + ep[:-3] if ep else ''}")
-    room = K.rooms.get((iid, n)) if tv else None
+    room = K.rooms.get((K.primary_id(iid, n), n)) if tv else None
     if tv and room is not None and list(room.peers.values()):        # ТВ (макет 05): одна головна дія, підпис — за станом
         play_label = f"▶ Приєднатися · {ep}{K.fmt_time(room.now_pos())}" if not series else             f"▶ Приєднатися · {ep[:-3]}, {K.fmt_time(room.now_pos())}"
     elif tv:
@@ -2007,7 +2036,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
     about = ((f'<p class="kn-lead">{esc(it["overview"])}</p>' if it["overview"] else "")
              + rate + extra + f'<p class="kn-cs">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>')
     qual_h = qual or '<p class="kn-hint">Даних про якість ще нема.</p>'
-    log_html, _ = roomlog_html(iid, n)
+    log_html, _ = roomlog_html(K.primary_id(iid, n), n)
     if tv:                                             # ТВ (правило 12): довгі тексти й списки без дій — один блок із прокруткою
         about = _scrl(_tvtext((f'<p class="kn-lead">{esc(it["overview"])}</p>' if it["overview"] else "")
                               + extra + f'<p class="kn-cs">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>'), "Про фільм")

@@ -5657,6 +5657,7 @@ async def kino_remove(iid: int, announce: bool = True) -> None:
             await kino.worker("POST", "/delete", c, json={"id": f"k{iid}"})
     except (kino.KinoError, httpx.HTTPError) as e:
         log.warning("kino remove %s: %s", iid, e)
+    kino_engine.watch_handover(db, iid)           # прогрес версії переходить до нового primary групи
     kino_set(iid, state="removed", seeding=0)
     if announce:
         await kino_refresh_msg(iid)
