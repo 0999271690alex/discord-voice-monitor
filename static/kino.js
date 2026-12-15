@@ -599,7 +599,11 @@ function kinoSeekSteps(seekBy) {
     send({ t: 'auto_next' });
     if (attempt >= 6) {
       autoNextRequested = false;
-      toast('Не вдалося перейти разом. Наступну серію можна вибрати вручну.');
+      var fb = kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : '');
+      if (fb) {                                          // запасний варіант: сервер відмовив — йдемо самі, як без «разом»
+        toast('Не вдалося перейти разом. Наступна серія за 5 секунд…');
+        setTimeout(function () { if (v.ended && !autoNextMoving) location.href = fb; }, 5000);
+      } else toast('Не вдалося перейти разом. Наступну серію можна вибрати вручну.');
       return;
     }
     autoNextTimer = setTimeout(function () { requestAutoNext(attempt + 1); }, 2500);
