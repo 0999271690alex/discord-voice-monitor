@@ -361,20 +361,35 @@ function kinoSeekSteps(seekBy) {
         else kp.requestFullscreen().catch(function () {});
       };
       fsBtn.addEventListener('click', toggleFs);
-      // Вбудовану кнопку повного екрана браузера НЕ чіпаємо (без неї декому незручно) — вона просто без емодзі.
-      // на весь екран емодзі ховаються, коли мишка спокійна 3 с (як керування плеєра)
-      var idleT = 0;
-      var wake = function () {
-        kp.classList.remove('k-idle');
-        clearTimeout(idleT);
-        if (document.fullscreenElement === kp) idleT = setTimeout(function () { if (!v.paused) kp.classList.add('k-idle'); }, 3000);
-      };
-      ['mousemove', 'pointerdown', 'keydown', 'touchstart'].forEach(function (e) { kp.addEventListener(e, wake, { passive: true }); });
-      document.addEventListener('fullscreenchange', wake);
-      v.addEventListener('pause', wake);
-      v.addEventListener('play', wake);
     }
   }
+  // Повний екран (наша кнопка #kfs АБО вбудована кнопка Chrome на самому відео): коли мишка спокійна 3 с і відео грає,
+  // ховаємо емодзі й саму вбудовану панель Chrome — вона сама ховається не завжди (мишка над нею, пауза мишкою).
+  (function () {
+    var idleT = 0, hadCtl = v.controls, mouseDown = false;
+    function inFs() { return document.fullscreenElement === kp || document.fullscreenElement === v; }
+    document.addEventListener('pointerdown', function () { mouseDown = true; }, true);
+    document.addEventListener('pointerup', function () { mouseDown = false; }, true);
+    document.addEventListener('pointercancel', function () { mouseDown = false; }, true);
+    window.addEventListener('blur', function () { mouseDown = false; });
+    var wake = function () {
+      kp.classList.remove('k-idle');
+      if (hadCtl && !v.controls) v.controls = true;
+      clearTimeout(idleT);
+      if (inFs()) idleT = setTimeout(function () {
+        if (v.paused) return;
+        if (mouseDown) { wake(); return; }       // тягнуть повзунок — не ховати, перевірити знову за 3 с
+        kp.classList.add('k-idle');
+        if (hadCtl) v.controls = false;
+      }, 3000);
+    };
+    ['mousemove', 'pointerdown', 'touchstart'].forEach(function (e) { kp.addEventListener(e, wake, { passive: true }); });
+    document.addEventListener('fullscreenchange', function () { mouseDown = false; wake(); });
+    // клавіші пробіл/k/←/→ глушаться вище в capture-фазі й до kp не доходять — будимо панель тут
+    window.addEventListener('keydown', function () { if (inFs()) wake(); }, true);   // window-capture спрацьовує раніше за будь-які обробники на document
+    v.addEventListener('pause', wake);
+    v.addEventListener('play', wake);
+  })();
   if (heat) heat.parentNode.addEventListener('click', function (ev) {   // клік по карті — туди
     var b = ev.target.closest('[data-t]');
     if (!b) return;
