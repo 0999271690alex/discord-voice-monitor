@@ -792,7 +792,7 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
     groups = _ready_groups(gid)
     seen = _seen_counts()
     parts = [K.take_flash(request), _head("Афіша", "", SEARCH_BOX)]
-    if not K.via_tailnet(request):
+    if not K.fast_path(request):
         parts.append(K.tailnet_note())
     _, is_tv = app_ua(request)
     parts.append(live_html(uid, tv=is_tv))
@@ -1163,6 +1163,8 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
     n_ser = len(_catalog_groups(W.guild_id(), "series"))
     sub = f'{plural(n_mov, "фільм", "фільми", "фільмів")} · {plural(n_ser, "серіал", "серіали", "серіалів")}'
     parts = [_head("Каталог", sub, SEARCH_BOX)]
+    if not K.fast_path(request):
+        parts.append(K.tailnet_note())
     if on_tv():                                        # «Продовжити» — лише на ТВ; на сайті воно на Афіші
         parts.append(_continue_html(user["id"], "series" if t == "series" else None))
     cards = "".join(item_card(x, gr, seen, catalog_versions=True) for x, gr in groups)

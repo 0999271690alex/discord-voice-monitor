@@ -411,7 +411,7 @@ function kinoSeekSteps(seekBy) {
   }
 
   // озвучка й субтитри (запам'ятовуємо вибір для фільму)
-  var aKey = 'kino-a-' + iid, sKey = 'kino-s2-' + iid;   // s2: порядок доріжок змінено (Forced в кінці) — старі збережені номери не підходять
+  var aKey = 'kino-a-' + iid, sKey = 'kino-s3-' + iid;   // s3: порядок доріжок змінено (Forced першим) — старі збережені номери не підходять
   if (aSel.options.length < 2) aSel.parentNode.hidden = true;
   if (sSel.options.length < 2) sSel.parentNode.hidden = true;
   function setAudio(i) {

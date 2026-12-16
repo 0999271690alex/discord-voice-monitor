@@ -159,6 +159,11 @@ def via_tailnet(request: Request | WebSocket) -> bool:
     return any(a in n for n in TAILNET)
 
 
+def fast_path(request: Request | WebSocket) -> bool:
+    """Швидкий шлях до відео: Tailscale напряму або домашня мережа (LAN). Лише публічний Funnel — повільний."""
+    return bool(request.scope.get("lan_client")) or via_tailnet(request)
+
+
 async def kgate(request: Request):
     """→ (user, None) або (None, відповідь). user["id"] — Discord id; user["denied"] — нема доступу до статистики."""
     uid = request.session.get("uid")
@@ -1172,8 +1177,8 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     n = f["n"]
     base = media_base(uid, iid, n)
     absolute = W.WEB_URL + base + "master.m3u8"
-    # Повні субтитри — першими; «Forced»/«Написи» (кілька реплік на весь фільм) — в кінець, щоб не вмикались самі.
-    subs_ordered = sorted(f.get("subs", []), key=lambda s: 1 if RE_SUB_FORCED.search(s.get("label") or "") else 0)
+    # «Forced»/«Написи» (переклад лише іншомовних реплік і написів) — першими: це корисний частковий переклад.
+    subs_ordered = sorted(f.get("subs", []), key=lambda s: 0 if RE_SUB_FORCED.search(s.get("label") or "") else 1)
     tracks = "".join(f'<track kind="subtitles" src="{esc(base + s["file"])}" srclang="{esc(lang2(s["lang"]))}" '
                      f'label="{esc(s["label"])}">' for s in subs_ordered)
     audio_opts = "".join(f'<option value="{a["i"]}">{esc(a["label"])}</option>' for a in audio_tracks(it, f))
@@ -1294,7 +1299,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
                                 f' data-dur="{esc(ndur)}" ', 1)
         # на телефоні бокова колонка опиняється в самому низу — копія одразу під плеєром
         player += '<div class="k-nextm">' + card.replace("@ID@", "") + '</div>'
-    note = "" if via_tailnet(request) else tailnet_note()
+    note = "" if fast_path(request) else tailnet_note()
     extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
     qual = await item_quality(it, f, n)
     hold = (it["hash"] and core.db.meta(f"seedhold:{it['hash']}") == "1")

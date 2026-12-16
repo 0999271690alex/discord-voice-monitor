@@ -660,6 +660,10 @@ html.tv .kn-logo { order: 0; height: 44px; padding: 0 14px 0 4px; margin: 0 14px
 html.tv .kn-logo .kn-k { width: 34px; height: 34px; line-height: 34px; margin-right: 10px; border-radius: 10px; font-size: 19px;
   background: #c6ef5f; color: #151a06; }
 html.tv .kn-logo .kn-l { font-size: 20px; }
+html.tv .kn-logo { flex: none; overflow: visible; }
+html.tv .kn-rin > a[href="/kino/manage"] { min-width: 44px; justify-content: center; }
+.kn-tab, .k-later { min-height: 44px; }
+.kn-back { display: inline-flex; align-items: center; min-height: 44px; }          /* підпис «Кінозал» не обрізається, коли меню тісне */
 html.tv .kn-rin > .kn-i { order: 1; }
 html.tv .kn-rin > a[data-kn=search] { order: 2; margin-left: auto; margin-right: 10px; }
 html.tv .kn-rin > a[href="/kino/manage"] { order: 3; }
@@ -1048,13 +1052,13 @@ html.tv .kn-empty .kn-eact .kn-btn { margin: 0 6px; }
 
 /* ── Рядок керування під плеєром: «Разом», озвучка, субтитри, «Поверх», VLC — однакові за висотою й формою ── */
 .kn-main .k-ctl { gap: 10px; align-items: center; }
-.kn-main .k-ctl .k-room, .kn-main .k-ctl .k-btn { box-sizing: border-box; display: inline-flex; align-items: center; gap: 8px; min-height: 40px;
+.kn-main .k-ctl .k-room, .kn-main .k-ctl .k-btn { box-sizing: border-box; display: inline-flex; align-items: center; gap: 8px; min-height: 44px;
   padding: 0 18px; border-radius: 999px; border: 1px solid transparent; background: rgba(128, 128, 128, .18); color: inherit;
   font: 700 14px/1 var(--font, inherit); white-space: nowrap; cursor: pointer; text-decoration: none; }
 .kn-main .k-ctl .k-room[aria-pressed="true"] { background: rgba(198, 239, 95, .2); border-color: rgba(198, 239, 95, .45); }
 .kn-main .k-ctl .k-room:hover, .kn-main .k-ctl .k-btn:hover { background: rgba(128, 128, 128, .3); }
 .kn-main .k-ctl .k-room[aria-pressed="true"]:hover { background: rgba(198, 239, 95, .3); }
-.kn-main .k-ctl .k-sel select { box-sizing: border-box; min-height: 40px; padding: 0 30px 0 16px; border-radius: 999px;
+.kn-main .k-ctl .k-sel select { box-sizing: border-box; min-height: 44px; min-width: 170px; padding: 0 30px 0 16px; border-radius: 999px;
   border: 1px solid transparent; background-color: rgba(128, 128, 128, .18); font: 600 14px var(--font, inherit); max-width: 220px; }
 .kn-main .k-ctl button:focus-visible, .kn-main .k-ctl a:focus-visible, .kn-main .k-ctl select:focus-visible { outline: 2px solid var(--accent, #c6ef5f); outline-offset: 2px; }
 @media (max-width: 560px) { .kn-main .k-ctl .k-sp { display: none; } .kn-main .k-ctl .k-sel select { max-width: 150px; } }
@@ -1071,7 +1075,7 @@ html.tv .kn-kv:not(.kn-rkv) span { font-size: 22px; overflow-wrap: anywhere; wor
 
 /* Рядок керування: відступ від плеєра (рамка фокуса не впирається в нього) і ширші списки озвучки — назва не обрізається */
 .kn-main .k-ctl { margin-top: 14px; padding: 4px 2px; }
-.kn-main .k-ctl .k-sel select { max-width: 340px; min-width: 150px; text-overflow: ellipsis; }
+.kn-main .k-ctl .k-sel select { max-width: 340px; min-width: 170px; text-overflow: ellipsis; }
 @media (max-width: 560px) { .kn-main .k-ctl .k-sel select { max-width: 150px; } }
 
 /* Поле пошуку в шапці: без смужки під ним */
