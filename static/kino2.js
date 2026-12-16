@@ -21,6 +21,22 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     window.setTimeout(checkCollection, 500);
   }
 
+  // «Частини» франшизи: TMDB відповів не одразу — довантажуємо блок (кеш на сервері, тож зазвичай з 1-го разу).
+  var franchiseNode = document.querySelector('[data-franchise]');
+  if (franchiseNode && window.fetch) {
+    var franchiseId = franchiseNode.getAttribute('data-franchise'), franchiseTries = 0;
+    function checkFranchise() {
+      if (++franchiseTries > 20) return;
+      fetch('/kino/api/franchise/' + encodeURIComponent(franchiseId), { credentials: 'same-origin' })
+        .then(function (r) { if (!r.ok) throw new Error('unavailable'); return r.json(); })
+        .then(function (data) {
+          if (data.html) franchiseNode.innerHTML = data.html;
+          if (data.pending) window.setTimeout(checkFranchise, 1500);
+        }).catch(function () {});
+    }
+    window.setTimeout(checkFranchise, 500);
+  }
+
   // Оцінка може прийти після показу сторінки, якщо OMDb відповідає повільно.
   var imdbNode = document.querySelector('[data-imdb-rating]');
   if (imdbNode && window.fetch) {
@@ -537,6 +553,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
         if (on && focus) t.focus();
       });
       document.querySelectorAll('.kn-pane').forEach(function (p) { p.hidden = p.dataset.pane !== k; });
+      if (window.knScrlRefresh) window.knScrlRefresh();      // блок прокрутки ловить фокус, лише коли є що гортати
     };
     tabs.forEach(function (t, i) {
       t.addEventListener('click', function () { pick(t.dataset.tab); });
@@ -795,6 +812,10 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   // ── блок довгого тексту (.kn-scrl, tabindex=0, фіксована висота): ↓/↑ спершу гортають усередині ──
   function scrlMark(el) {                                  // підказка «є ще вниз / вгору» (тінь у css)
     var max = el.scrollHeight - el.clientHeight;
+    if (el.clientHeight > 0) {                             // видимий блок: фокус лише там, де є що гортати
+      if (max > 2) el.setAttribute('tabindex', '0');
+      else if (document.activeElement !== el) el.removeAttribute('tabindex');
+    }
     el.classList.toggle('kn-sd', el.scrollTop < max - 2);
     el.classList.toggle('kn-su', el.scrollTop > 2);
   }
@@ -804,7 +825,9 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     if (dir === 'U' && el.scrollTop > 2) { el.scrollTop = Math.max(0, el.scrollTop - st); scrlMark(el); return true; }
     return false;
   }
-  each(document.querySelectorAll('.kn-scrl'), scrlMark);
+  function scrlMarkAll() { each(document.querySelectorAll('.kn-scrl'), scrlMark); }
+  window.knScrlRefresh = scrlMarkAll;
+  scrlMarkAll();
 
   function lastTarget() { var l = items(main); return l.length ? l[l.length - 1] : null; }
   function reveal(el) {

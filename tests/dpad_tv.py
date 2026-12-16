@@ -222,7 +222,10 @@ class WS:
                         f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
         buf = b""
         while b"\r\n\r\n" not in buf:
-            buf += self.s.recv(4096)
+            chunk = self.s.recv(4096)
+            if not chunk:                                   # Chrome закрив з'єднання під час рукостискання
+                raise ConnectionError("CDP закрито до відповіді")
+            buf += chunk
         if b" 101 " not in buf.split(b"\r\n")[0]:
             raise RuntimeError("WebSocket: " + buf[:80].decode(errors="replace"))
         self.extra = buf.split(b"\r\n\r\n", 1)[1]
@@ -275,7 +278,10 @@ class CDP:
         self.i += 1
         mid = self.i
         self.ws.send(json.dumps({"id": mid, "method": method, "params": params}))
+        deadline = time.time() + 120                         # потік подій не має тримати виклик вічно
         while True:
+            if time.time() > deadline:
+                raise TimeoutError(f"CDP: {method} без відповіді 120 с")
             m = json.loads(self.ws.recv())
             if m.get("id") == mid:
                 if "error" in m:

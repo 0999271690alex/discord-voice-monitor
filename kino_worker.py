@@ -23,6 +23,7 @@ import re
 import shutil
 import statistics
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
@@ -135,18 +136,56 @@ def label(t: dict, n: int) -> str:
     return (name + (f" · {t['title']}" if t["title"] else ""))[:60]
 
 
-def run_ffmpeg(cmd: list[str], dur: float, st: dict, base: float, share: float) -> None:
-    """ffmpeg з прогресом у st['pct'] (base..base+share)."""
-    p = subprocess.Popen(cmd + ["-progress", "pipe:1", "-nostats", "-loglevel", "error"],
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    for line in p.stdout:
-        if line.startswith("out_time_us=") and dur:
-            try:
-                st["pct"] = round(base + share * min(1.0, int(line.split("=")[1]) / 1e6 / dur), 1)
-            except ValueError:
-                pass
-    err = p.stderr.read()
-    if p.wait():
+def run_ffmpeg(cmd: list[str], dur: float, st: dict, base: float, share: float, transcode: bool = False) -> None:
+    """ffmpeg з прогресом у st['pct'] (base..base+share).
+    stderr іде у тимчасовий файл (повний пайп на 64 КБ підвішував би ffmpeg, а з ним і воркер), а сторож
+    вбиває ffmpeg, якщо прогрес стоїть (STALL) або вичерпано загальний ліміт часу. Для перекодування
+    (AV1/VP9/MPEG-2…) ліміт залежить від тривалості фільму: софтове декодування+x264 буває повільнішим за 1×."""
+    stall = 900                           # і для копіювання: повільний диск / перевірка хешів у qBittorrent
+    limit = max(7200.0, dur * 8) if transcode else max(3600.0, dur * 2)
+    if not dur:
+        limit = 6 * 3600.0                 # ffprobe не дав тривалість — великий запас
+    t0 = time.monotonic()
+    mark = [t0]
+    why: list[str] = []
+    done = threading.Event()
+    with tempfile.TemporaryFile() as errf:
+        p = subprocess.Popen(cmd + ["-progress", "pipe:1", "-nostats", "-loglevel", "error"],
+                             stdout=subprocess.PIPE, stderr=errf, text=True)
+
+        def guard() -> None:
+            while not done.wait(15):
+                now = time.monotonic()
+                if now - t0 > limit:
+                    why.append(f"перевищено ліміт часу {int(limit // 60)} хв")
+                elif now - mark[0] > stall:
+                    why.append(f"немає прогресу {stall // 60} хв")
+                else:
+                    continue
+                p.kill()
+                return
+
+        threading.Thread(target=guard, daemon=True).start()
+        try:
+            for line in p.stdout:
+                if line.startswith("out_time_us="):
+                    mark[0] = time.monotonic()
+                    if dur:
+                        try:
+                            st["pct"] = round(base + share * min(1.0, int(line.split("=")[1]) / 1e6 / dur), 1)
+                        except ValueError:
+                            pass
+            code = p.wait()
+        finally:
+            done.set()
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        errf.seek(0)
+        err = errf.read(1_000_000).decode("utf-8", "replace")
+    if why and code != 0:                  # сторож міг спізнитись: після нормального завершення це не помилка
+        raise RuntimeError("ffmpeg зупинено: " + why[0] + " " + err.strip()[-300:])
+    if code:
         raise RuntimeError("ffmpeg: " + err.strip()[-400:])
 
 
@@ -202,7 +241,8 @@ def convert(item_id: str, rels: list[str]) -> None:
                 "-hls_segment_filename", os.path.join(dst, "s%v_%05d.m4s"),
                 "-var_stream_map", (vmap + " " + amap).strip(), os.path.join(dst, "p%v.m3u8")]
         st.update(state="converting", phase="video")
-        run_ffmpeg(cmd, info["duration"], st, 100 * n / total, 100 / total * 0.9)
+        run_ffmpeg(cmd, info["duration"], st, 100 * n / total, 100 / total * 0.9,
+                   transcode=info["vcodec"] not in ("h264", "hevc"))
         fix_master(dst, [a["lang"] for a in audio], info["width"], info["height"], info["duration"])
         st.update(phase="subtitles")
         subs = []

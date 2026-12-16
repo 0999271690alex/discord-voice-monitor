@@ -1658,7 +1658,8 @@ async def kino_tmdb_page(request: Request, kind: str, tid: int):
     if have:                                           # уже є — на нашу сторінку
         h = have[0]
         return RedirectResponse(f"/kino/{h['id']}" if h["state"] == "ready" else f"/kino/manage/{h['id']}", status_code=303)
-    for grp in K.seed_groups(await seeds()):
+    seed_lst = await seeds()                           # один раз: ще й «Частини» нижче беруть цей самий список
+    for grp in K.seed_groups(seed_lst):
         x = K.seed_main(grp)
         it, _ = K.seed_item(x)
         if it["tmdb_id"] == tid and it["kind"] == kind:
@@ -1740,7 +1741,13 @@ async def kino_tmdb_page(request: Request, kind: str, tid: int):
                       f'alt="" loading="lazy"></span>{badge}</span><span class="kn-cn">{esc(r["title"])}</span>'
                       f'<span class="kn-cs">{r.get("year") or ""}</span></a>')
         sim = f'<section class="kn-sec"><h2>Схоже</h2><div class="kn-grid">{"".join(li)}</div></section>'
-    return K.kpage(basic["title"], hero + get + about + sim, user)
+    fran = ""
+    if not series:                                     # «Частини» (колекція TMDB): «це 1 з 2, далі …», у кожної — «є в кінозалі» або «＋ Додати»
+        parts, fran_pending = await kinotmdb.collection(tid, with_self=True)
+        fran = franchise_block(parts, tid, seed_lst)
+        if fran_pending:
+            fran = f'<div data-franchise="{int(tid)}">{fran}</div>'
+    return K.kpage(basic["title"], hero + get + fran + about + sim, user)
 
 
 @app.get("/kino/api/trels")
@@ -1924,10 +1931,10 @@ def series_parts(it) -> str:
             f'{"Сезони" if by_season else "Інші версії"}</span><div class="kn-version-list">{"".join(links)}</div></nav>')
 
 
-def series_tracking(it) -> str:
+def series_tracking(it, tok: str = "") -> str:
     """Джерело та останній результат автоматичного пошуку серій."""
     alternative = '/kino/manage?' + urlencode({"q": it["title"] or it["release"] or ""})
-    active = next((x for x in reversed(kino_engine.group_items(core.db, it, states=("ready", "downloading", "processing")))
+    active = next((x for x in reversed(kino_engine.group_items(core.db, it, states=kino_auto_state.LIBRARY_STATES))
                    if x["auto_new"]), None)
     if not active:
         return ('<section class="kn-sec"><h2>Нові серії</h2><p class="kn-hint">Автоскачування вимкнено. '
@@ -1935,7 +1942,7 @@ def series_tracking(it) -> str:
                 f'<a class="kn-btn kn-ghost" href="{esc(alternative)}">Пошукати інші роздачі</a></section>')
     src = active["src"] or ""
     tid = kino.toloka_id(src)
-    source = (f'<a href="https://toloka.to/t{tid}" target="_blank" rel="noopener noreferrer">'
+    source = (f'<a class="kn-ext" href="https://toloka.to/t{tid}" target="_blank" rel="noopener noreferrer">'
               f'{esc(active["release"] or "Роздача на Толоці")} ↗</a>') if tid else esc(active["release"] or "Джерело невідоме")
     try:
         voices = json.loads(active["voices"] or "[]")
@@ -1963,15 +1970,28 @@ def series_tracking(it) -> str:
         last += '</p>'
     else:
         last = '<p><b>Остання перевірка:</b> даних поки немає.</p>'
+    gk = kino_engine.group_key(it)
+    tried = kino_auto_state.last_try(core.db, gk)
+    if tried and tried["ts"] > ((check or {}).get("checked_at") or 0):          # спроба за кнопкою без нового результату: не мовчимо
+        when = time.strftime("%d.%m.%Y о %H:%M", time.localtime(tried["ts"]))
+        why = {"skipped": "серіал докачувався, перевірку пропущено", "error": "не вдалося перевірити, спробуй пізніше"}.get(tried["outcome"])
+        if why:
+            last += f'<p><b>Остання спроба:</b> {esc(when)} · {why}</p>'
+    if kino_auto_state.request_pending(core.db, gk):                           # запит із сайту ще не оброблено ботом
+        now_btn = ('<p class="kn-hint" role="status">⏳ Бот перевіряє Толоку. Онови сторінку за хвилину: '
+                   'результат зʼявиться тут, у «Нових серіях».</p>')
+    else:
+        now_btn = (f'<form method="post" action="/kino/{it["id"]}/auto/now" class="kn-f"><input type="hidden" name="csrf" value="{esc(tok)}">'
+                   '<button type="submit" class="kn-btn kn-ghost">Перевірити нові серії зараз</button></form>')
     return (f'<section class="kn-sec"><h2>Нові серії</h2><p>Автоскачування увімкнено · перевірка приблизно раз на 2 години.</p>'
             f'<p><b>Відстежуємо:</b> {source}</p><p><b>Озвучення за описом роздачі:</b> {esc(voice)}</p>'
             f'{last}<p class="kn-hint">Бот стежить за цією роздачею. Інші озвучення автоматично не обираються.</p>'
-            f'<a class="kn-btn kn-ghost" href="{esc(alternative)}">Пошукати інші роздачі</a></section>')
+            f'<div class="kn-autoacts">{now_btn}<a class="kn-btn kn-ghost" href="{esc(alternative)}">Пошукати інші роздачі</a></div></section>')
 
 
 def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: int, sub: list, player: str, ep_html: str,
               eps: str, qual: str, who: str, rate: str, next_card: str, resume: float, color: str, extra: str,
-              hold: bool, note: str, next_href: str, every: list) -> str:
+              hold: bool, note: str, next_href: str, every: list, franchise: str = "") -> str:
     """Банер як у макеті A: ▶ відкриває плеєр на місці банера (сам плеєр і кімната — ті самі, з kinoweb і kino.js);
     під ним вкладки «Серії · Про фільм · Якість · Хто дивився»; другорядне — у «⋯»."""
     iid = it["id"]
@@ -2035,7 +2055,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
     panes = []
     if series or eps:
         tabs.append(("eps", "Серії"))
-        panes.append(("eps", next_card + (_tvtext(ep_html) if tv else ep_html) + eps + (series_tracking(it) if series else "")))
+        panes.append(("eps", next_card + (_tvtext(ep_html) if tv else ep_html) + eps + (series_tracking(it, tok) if series else "")))
     about = ((f'<p class="kn-lead">{esc(it["overview"])}</p>' if it["overview"] else "")
              + rate + extra + f'<p class="kn-cs">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>')
     qual_h = qual or '<p class="kn-hint">Даних про якість ще нема.</p>'
@@ -2058,7 +2078,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
         for k, v in tabs) + '</nav>')
     pane_html = calm("".join(f'<section class="kn-pane" role="tabpanel" id="knpane-{k}" data-pane="{k}" aria-labelledby="kntab-{k}">'
                              f'{v}</section>' for k, v in panes), bd)
-    return f'{K.take_flash(request)}{note}{stage}{tab_html}<div class="kn-panes">{pane_html}</div>{report_dialog(name + (" · " + html.unescape(sub[0]) if series and sub else ""))}'
+    return f'{K.take_flash(request)}{note}{stage}{franchise}{tab_html}<div class="kn-panes">{pane_html}</div>{report_dialog(name + (" · " + html.unescape(sub[0]) if series and sub else ""))}'
 
 
 # ─── Що подивитись (поради) ─────────────────────────────────────────────────
@@ -2503,6 +2523,73 @@ def seed_collection(parts: list[dict], lst: list[dict]) -> str:
         items.append(card(href, item, sub=" · ".join(str(x) for x in (part.get("year"), status) if x)))
     return ('<section class="kn-sec" aria-label="Фільми франшизи"><h2>Інші фільми франшизи</h2>'
             f'<div class="kn-grid">{"".join(items)}</div></section>')
+
+
+def franchise_block(parts: list[dict], cur_tid: int, lst: list[dict] | None = None) -> str:
+    """«Частини» на сторінці фільму: колекція TMDB за виходом, «це 1 з 2, далі …». Кожна частина — або «є в кінозалі»
+    (за нашою базою), або «＋ Додати» (на сторінку /kino/t/…, як у «Схоже»). Один рядок = одне посилання (фокус пультом)."""
+    if len(parts) < 2 or not any(p["id"] == cur_tid for p in parts):
+        return ""
+    ours = {}
+    for row in core.db.q(
+        "SELECT id, tmdb_id, state FROM kino_items WHERE guild_id=? AND COALESCE(kind,'movie')='movie' "
+        "AND state IN ('ready','processing','downloading') AND tmdb_id IS NOT NULL "
+        "ORDER BY state='ready' DESC, id", (W.guild_id(),)
+    ):
+        ours.setdefault(row["tmdb_id"], row)
+    seeded = {}
+    for seed in lst or []:
+        it, _ = K.seed_item(seed)
+        if it["kind"] == "movie" and it["tmdb_id"]:
+            seeded.setdefault(it["tmdb_id"], seed)
+    today = dt.date.today().isoformat()
+    pos = next(i for i, p in enumerate(parts) if p["id"] == cur_tid)
+    nxt = parts[pos + 1] if pos + 1 < len(parts) else None
+    lead = f"Частина {pos + 1} з {len(parts)}." + (f" Далі — «{nxt['title']}»." if nxt else "")
+    if not nxt:
+        lead = f"Частина {pos + 1} з {len(parts)}, остання."
+    rows = []
+    for p in parts:
+        tid = p["id"]
+        poster = (f'<span class="kn-part-pw"><img src="{esc(p["poster"])}" alt="" loading="lazy" decoding="async"></span>'
+                  if p.get("poster") else '<span class="kn-part-pw" aria-hidden="true"></span>')
+        year = str(p["year"]) if p.get("year") else ""
+        row, seed = ours.get(tid), seeded.get(tid)
+        href, cta, label = "", "", ""
+        if tid == cur_tid:
+            status = "ця сторінка"
+        elif row:
+            href = f'/kino/{row["id"]}' if row["state"] == "ready" else f'/kino/manage/{row["id"]}'
+            status = {"ready": "є в кінозалі", "downloading": "качається"}.get(row["state"], "обробляється")
+        elif seed:
+            href = f'/kino/seed/{seed["hash"]}'
+            status = "роздаємо" if seed.get("progress", 0) >= 1 else "качається в роздачу"
+        elif not p.get("date"):
+            status = "дата невідома"
+        elif p["date"] > today:
+            status = "скоро"
+        else:
+            href, status = f"/kino/t/movie/{int(tid)}", ""
+            cta = '<span class="kn-part-add"><span aria-hidden="true">＋</span> Додати</span>'
+            label = f' aria-label="Додати в кінозал: {esc(p["title"])}"'
+        sub = " · ".join(x for x in (year, status) if x)
+        body = (f'{poster}<span class="kn-part-tx"><b>{esc(p["title"])}</b>'
+                f'<small>{esc(sub)}</small></span>{cta}')
+        if tid == cur_tid:
+            rows.append((tid, f'<li><div class="kn-part kn-part-cur">{body}</div></li>'))
+        elif href:
+            rows.append((tid, f'<li><a class="kn-part" href="{esc(href)}"{label}>{body}</a></li>'))
+        else:
+            rows.append((tid, f'<li><div class="kn-part">{body}</div></li>'))
+    if on_tv() and len(rows) > 6:                      # ТВ: пульт не проходить десятки рядків — сусіди поточної + «Показати всі»
+        near = {i for i in (pos - 1, pos, pos + 1) if 0 <= i < len(rows)}
+        shown = "".join(r[1] for i, r in enumerate(rows) if i in near)
+        listing = (f'<ul class="kn-parts">{shown}</ul><details class="kn-fr-all"><summary class="kn-btn kn-ghost">'
+                   f'Показати всі {len(rows)}</summary><ul class="kn-parts">{"".join(r[1] for r in rows)}</ul></details>')
+    else:
+        listing = f'<ul class="kn-parts">{"".join(r[1] for r in rows)}</ul>'
+    return (f'<section class="kn-sec kn-fr"><h2>Частини</h2>'
+            f'<p class="kn-fr-lead">{esc(lead)}</p>{listing}</section>')
 
 
 def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: dict | None, sub: str, until: str, good: bool,

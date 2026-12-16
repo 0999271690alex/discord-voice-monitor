@@ -25,7 +25,7 @@ class WorkerStagesTests(unittest.TestCase):
                 states.append(worker.jobs[item]["phase"])
                 return info
 
-            def ffmpeg(*_):
+            def ffmpeg(*_, **__):
                 states.append(worker.jobs[item]["phase"])
 
             def subtitles(*_):

@@ -31,6 +31,7 @@ import fun
 import cs
 import freegames
 import kino
+import kino_auto_state
 import kino_engine
 import srvmon
 import kinorecs
@@ -5349,7 +5350,7 @@ KINO_CHANNEL_NAME = "🎬кінозал"
 KINO_ROLE_NAME = "🍿 Кіноклуб"
 KINO_COLOR = 0xC6EF5F
 KINO_MAX_GB = kino_engine.MAX_GB   # одна роздача не більша (env KINO_MAX_GB)
-KINO_ACTIVE = ("meta", "choosing", "downloading", "processing")
+KINO_ACTIVE = kino_auto_state.BUSY_STATES
 KINO_SHOWN: dict[int, tuple[float, float]] = {}   # id → (відсоток, коли востаннє оновили картку)
 kino_qbit: kino.Qbit | None = None
 
@@ -5380,6 +5381,19 @@ def kino_item(iid: int) -> sqlite3.Row | None:
 
 def kino_set(iid: int, **kw) -> None:
     db.x(f"UPDATE kino_items SET {', '.join(k + '=?' for k in kw)} WHERE id=?", (*kw.values(), iid))
+
+
+def kino_new_eps(it: sqlite3.Row) -> str:
+    """«S02E05, S02E06» для запису, який бот завів сам, коли на Толоці вийшли нові серії (grp ставить лише kino_auto_new)."""
+    if it["kind"] != "series" or not it["grp"]:
+        return ""
+    try:
+        files = json.loads(it["files"] or "[]")
+    except ValueError:
+        return ""
+    eps = sorted({(f.get("season") or 1, f["episode"]) for f in files if isinstance(f, dict) and f.get("episode")})
+    shown = [f"S{s_:02d}E{e_:02d}" for s_, e_ in eps]
+    return ", ".join(shown[:6]) + (f" і ще {len(shown) - 6}" if len(shown) > 6 else "")
 
 
 def kino_bar(p: float, n: int = 16) -> str:
@@ -5416,6 +5430,9 @@ def kino_embed(it: sqlite3.Row) -> discord.Embed:
     elif st == "removed":
         e.color = 0x9D978B
         e.description = "🗑️ Видалено (звільняли місце або видалили вручну)."
+    fresh = kino_new_eps(it) if st in ("downloading", "processing", "ready") else ""
+    if fresh and e.description:
+        e.description += f"\n-# 🆕 Нові серії: {fresh}"
     if it["release"]:
         e.set_footer(text=it["release"][:200])
     return e
@@ -6324,15 +6341,26 @@ def kino_have_eps(it) -> set[tuple[int, int]]:
     return have
 
 
-async def kino_auto_new() -> None:
+def kino_auto_requests() -> dict[str, str]:
+    """Запити з сайту («Перевірити нові серії зараз»), яких бот ще не обробив: група серіалу → значення ключа."""
+    prefix = kino_auto_state.REQUEST_PREFIX
+    n = len(prefix)
+    return {r["key"][n:]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE substr(key, 1, ?)=?", (n, prefix))}
+
+
+async def kino_auto_new(force: dict[str, str] | None = None) -> None:
     """Серіали з «нові серії — качати самі»: сторінку на Толоці оновили (нова назва роздачі) → беремо новий .torrent
-    і качаємо лише ті серії, яких у нас ще нема. Новий запис — у тій самій групі (одна картка в каталозі)."""
-    import kino_auto_state
+    і качаємо лише ті серії, яких у нас ще нема. Новий запис — у тій самій групі (одна картка в каталозі).
+    force — запит з сайту («Перевірити нові серії зараз»): лише ці групи, і назву роздачі не порівнюємо, а дивимось у сам .torrent."""
     rows = db.q("SELECT * FROM kino_items WHERE auto_new=1 AND state='ready' AND src IS NOT NULL")
     async with httpx.AsyncClient() as c:
         for it in rows:
             grp = kino_engine.group_key(it)
+            if force is not None and grp not in force:
+                continue
             if db.q(f"SELECT 1 FROM kino_items WHERE (grp=? OR hash=?) AND state IN {KINO_ACTIVE}", (grp, grp)):
+                if force is not None:
+                    kino_auto_state.mark_try(db, grp, "skipped")  # сайт покаже, що запит не загубився
                 continue                                          # у цьому серіалі вже щось качається
             t = kino.toloka_id(it["src"])
             title = None
@@ -6348,7 +6376,7 @@ async def kino_auto_new() -> None:
                 if not title:
                     kino_auto_state.fail(db, it["id"], it["src"])
                     continue
-                if title == it["release"] or KINO_AUTO_SEEN.get(it["id"]) == title:
+                if force is None and (title == it["release"] or KINO_AUTO_SEEN.get(it["id"]) == title):
                     kino_auto_state.write(db, it["id"], it["src"], title, "unchanged")
                     continue
                 kino_auto_state.write(db, it["id"], it["src"], title, "checking")
@@ -6411,12 +6439,21 @@ async def kino_auto_new() -> None:
                 log.warning("kino auto %s: %s", it["id"], e)
 
 
-async def kino_auto_run() -> None:
+async def kino_auto_run(force: dict[str, str] | None = None) -> None:
     KINO_AUTO["busy"] = True
+    started, failed = int(time.time()), False
     try:
-        await kino_auto_new()
+        await kino_auto_new(force)
+    except Exception:
+        failed = True
+        log.exception("kino auto")
     finally:
         KINO_AUTO["busy"] = False
+        for grp, val in (force or {}).items():      # запит виконано (або не вдалось — результат у kino_auto_checks)
+            tried = kino_auto_state.last_try(db, grp)
+            if not tried or tried["ts"] < started:  # час спроби потрібен сайту для паузи між перевірками, і коли вона невдала
+                kino_auto_state.mark_try(db, grp, "error" if failed else "done")
+            db.x("DELETE FROM meta WHERE key=? AND value=?", (kino_auto_state.REQUEST_PREFIX + grp, val))
 
 
 SEED_BTNS = {"keep3": ("Лишити на 3 дні", discord.ButtonStyle.primary),
@@ -6525,7 +6562,10 @@ async def kino_loop():
     """Прогрес завантажень, передача у воркер, готовність, роздача й прибирання оригіналів."""
     if not kino.configured():
         return
-    if not KINO_AUTO["busy"] and time.monotonic() - KINO_AUTO["last"] > KINO_AUTO_EVERY and bot.is_ready():
+    if not KINO_AUTO["busy"] and bot.is_ready() and (asked := kino_auto_requests()):
+        KINO_AUTO["busy"] = True                            # «Перевірити нові серії зараз» з сайту: перевіряємо лише ці серіали
+        asyncio.create_task(kino_auto_run(asked))
+    elif not KINO_AUTO["busy"] and time.monotonic() - KINO_AUTO["last"] > KINO_AUTO_EVERY and bot.is_ready():
         KINO_AUTO["last"] = time.monotonic()
         asyncio.create_task(kino_auto_run())                # нові серії — у фоні, щоб не гальмувати прогрес
     nowk = dt.datetime.now(TZ)
@@ -6587,8 +6627,12 @@ async def kino_loop():
                                          for x in f.get("skipped_audio") or []})
                             note = (f"\n-# 🔇 Без доріжок: {', '.join(sk)} — їх звук довелось би перестискати, "
                                     "а українська й так у порядку.") if sk else ""
+                            fresh = kino_new_eps(it)
                             try:      # нема доступу до каналу — не валимо весь цикл кінозалу
-                                await ch.send(f"<@{it['added_by']}> 🎬 **{it['title']}** готовий!{note}",
+                                one = bool(fresh) and ", " not in fresh and " і ще" not in fresh
+                                await ch.send(f"<@{it['added_by']}> 🎬 **{it['title']}** — "
+                                              + ((f"нова серія ({fresh}) готова!" if one else f"нові серії ({fresh}) готові!")
+                                                 if fresh else "готовий!") + note,
                                               reference=ch.get_partial_message(it["msg_id"]) if it["msg_id"] else None,
                                               mention_author=False)
                             except discord.HTTPException as e:

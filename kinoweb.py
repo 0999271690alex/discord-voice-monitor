@@ -25,6 +25,7 @@ from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 import kino
+import kino_auto_state
 import kino_engine
 import web as W
 from web import app, core, esc
@@ -122,6 +123,7 @@ def can_delete(uid: int, it=None) -> bool:
     return bool(it) and it["added_by"] == uid and it["state"] not in ("ready", "removed")
 
 
+NO_AUTO = "🍿 З роллю Кінолох автоскачування нових серій недоступне."
 NO_DELETE = "🍿 З роллю Кінолох видаляти не можна — попроси когось із кіноклубу."
 
 
@@ -804,6 +806,17 @@ async def seed_collection_api(request: Request, h: str):
                         headers={"Cache-Control": "no-store"})
 
 
+@app.get("/kino/api/franchise/{tid:int}")
+async def franchise_api(request: Request, tid: int):
+    """Довантаження блоку «Частини», коли TMDB відповів не одразу (сторінка фільму й сторінка з TMDB)."""
+    user, deny = await kgate(request)
+    if deny or tid <= 0:
+        return JSONResponse({"pending": False}, status_code=403 if deny else 400)
+    parts, pending = await kinotmdb.collection(tid, with_self=True)
+    return JSONResponse({"html": kinonew.franchise_block(parts, tid, _seed_cache.get("list")), "pending": pending},
+                        headers={"Cache-Control": "no-store"})
+
+
 async def seed_quality(x: dict) -> str:
     """Якість роздачі: ffprobe найбільшого відео, коли воно вже скачане; до того — з назви релізу."""
     pr = {}
@@ -1303,9 +1316,16 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
     qual = await item_quality(it, f, n)
     hold = (it["hash"] and core.db.meta(f"seedhold:{it['hash']}") == "1")
+    fran = ""
+    if it["kind"] == "movie" and it["tmdb_id"]:           # «Частини»: колекція TMDB (кеш 12 год); повільний TMDB — довантажимо з JS
+        parts, fran_pending = await kinotmdb.collection(int(it["tmdb_id"]), with_self=True)
+        fran = kinonew.franchise_block(parts, int(it["tmdb_id"]), _seed_cache.get("list"))
+        if fran_pending:
+            fran = f'<div data-franchise="{int(it["tmdb_id"])}">{fran}</div>'
     body = kinonew.film_page(request, it, name=name, tm=tm, f=f, n=n, sub=sub, player=player, ep_html=ep_html,
                              eps=eps, qual=qual, who=who, rate=rate, next_card=card0, resume=resume,
-                             color=color, extra=extra, hold=bool(hold), note=note, next_href=next_href, every=every)
+                             color=color, extra=extra, hold=bool(hold), note=note, next_href=next_href, every=every,
+                             franchise=fran)
     return kpage(name, body, user, player=True)
 
 
@@ -2942,13 +2962,13 @@ async def kino_auto_toggle(request: Request, iid: int):
     if deny:
         return deny
     if kino_limited(user["id"]):
-        flash(request, "🍿 З роллю Кінолох автоскачування нових серій недоступне.")
+        flash(request, NO_AUTO)
         return RedirectResponse(f"/kino/{iid}", status_code=303)
     form = await post_form(request)
     it = item(iid)
     if form is None or not it or it["kind"] != "series":
         return RedirectResponse(f"/kino/{iid}", status_code=303)
-    items = kino_engine.group_items(core.db, it, states=("ready", "downloading", "processing"))
+    items = kino_engine.group_items(core.db, it, states=kino_auto_state.LIBRARY_STATES)
     gk = kino_engine.group_key(it)
     core.db.x("UPDATE kino_items SET auto_new=0 WHERE guild_id=? AND (grp=? OR (grp IS NULL AND hash=?))",
               (it["guild_id"], gk, gk))
@@ -2969,6 +2989,49 @@ async def kino_auto_toggle(request: Request, iid: int):
             flash(request, "🔁 Готово: нові серії бот докачає сам (перевіряє раз на 2 години).")
     else:
         flash(request, "Автоскачування нових серій вимкнено.")
+    return RedirectResponse(f"/kino/{iid}", status_code=303)
+
+
+@app.post("/kino/{iid:int}/auto/now")
+async def kino_auto_now(request: Request, iid: int):
+    """«Перевірити нові серії зараз»: лишає боту запит (мета-ключ, бот читає його в kino_loop раз на 15 с) —
+    та сама перевірка, що раз на 2 години (kino_auto_new у bot.py), але без очікування."""
+    user, deny = await kgate(request)
+    if deny:
+        return deny
+    if kino_limited(user["id"]):
+        flash(request, NO_AUTO)
+        return RedirectResponse(f"/kino/{iid}", status_code=303)
+    form = await post_form(request)
+    if form is None:
+        flash(request, "Сторінка застаріла. Онови її й натисни ще раз.")
+        return RedirectResponse(f"/kino/{iid}", status_code=303)
+    it = item(iid)
+    if not it or it["kind"] != "series":
+        return RedirectResponse(f"/kino/{iid}", status_code=303)
+    group = kino_engine.group_items(core.db, it, states=kino_auto_state.LIBRARY_STATES)
+    gk = kino_engine.group_key(it)
+    key = kino_auto_state.REQUEST_PREFIX + gk
+    active = next((x for x in reversed(group) if x["auto_new"]), None)
+    if not active:
+        flash(request, "Спершу увімкни «Нові серії — качати самі» в меню «⋯».")
+    elif not active["src"]:
+        flash(request, "Для цього серіалу нема роздачі на Толоці, тож нових серій шукати ніде. "
+                       "Знайди роздачу через «Пошукати інші роздачі».")
+    elif kino_auto_state.request_pending(core.db, gk):
+        flash(request, "Запит уже надіслано: бот перевіряє Толоку. Онови сторінку за хвилину.")
+    elif any(x["state"] in kino_auto_state.BUSY_STATES        # group_items без збігів віддає сам запис — стан звіряємо ще раз
+             for x in kino_engine.group_items(core.db, it, states=kino_auto_state.BUSY_STATES)):
+        flash(request, "Цей серіал зараз докачується. Натисни ще раз, коли закінчиться.")
+    else:
+        last = kino_auto_state.read(core.db, active["id"], active["src"])
+        tried = kino_auto_state.last_try(core.db, gk)
+        recent = max((last["checked_at"] or 0) if last and last["status"] != "error" else 0, tried["ts"] if tried else 0)
+        if time.time() - recent < kino_auto_state.COOLDOWN_S:
+            flash(request, "Щойно вже перевіряли. Спробуй за пару хвилин.")
+        else:
+            core.db.set_meta(key, int(time.time()))
+            flash(request, "Запит надіслано: бот перевіряє Толоку. Результат буде в блоці «Нові серії» на вкладці «Серії».")
     return RedirectResponse(f"/kino/{iid}", status_code=303)
 
 

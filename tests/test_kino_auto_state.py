@@ -1,5 +1,6 @@
 """Історія перевірки прив'язана до конкретного запису й джерела."""
 import sqlite3
+import time
 import unittest
 import ast
 from pathlib import Path
@@ -11,6 +12,14 @@ class DB:
     def __init__(self):
         self.c = sqlite3.connect(":memory:", isolation_level=None)
         self.c.row_factory = sqlite3.Row
+        self.c.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+
+    def meta(self, key):
+        rows = self.q("SELECT value FROM meta WHERE key=?", (key,))
+        return rows[0]["value"] if rows else None
+
+    def set_meta(self, key, value):
+        self.x("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", (key, str(value)))
 
     def x(self, sql, args=()):
         return self.c.execute(sql, args)
@@ -39,6 +48,19 @@ class CheckStateTests(unittest.TestCase):
                          ("error", old["checked_at"], old["release_title"]))
         kino_auto_state.fail(db, 2, "https://toloka.to/t3")
         self.assertEqual(kino_auto_state.read(db, 2, "https://toloka.to/t3")["checked_at"], 0)
+
+    def test_request_and_try_marks(self):
+        db = DB()
+        self.assertFalse(kino_auto_state.request_pending(db, "g"))
+        db.set_meta(kino_auto_state.REQUEST_PREFIX + "g", int(time.time()))
+        self.assertTrue(kino_auto_state.request_pending(db, "g"))
+        db.set_meta(kino_auto_state.REQUEST_PREFIX + "g", int(time.time()) - kino_auto_state.REQUEST_STALE_S - 1)
+        self.assertFalse(kino_auto_state.request_pending(db, "g"))      # старий запит — загублений
+        self.assertIsNone(kino_auto_state.last_try(db, "g"))
+        kino_auto_state.mark_try(db, "g", "error")
+        self.assertEqual(kino_auto_state.last_try(db, "g")["outcome"], "error")
+        db.set_meta(kino_auto_state.TRY_PREFIX + "g", "не json")
+        self.assertIsNone(kino_auto_state.last_try(db, "g"))
 
     def test_abandoned_download_retains_torrent(self):
         tree = ast.parse((Path(__file__).resolve().parents[1] / "bot.py").read_text(encoding="utf-8"))

@@ -968,10 +968,12 @@ html.tv .kn-menu .kn-mi { display: block; min-height: 48px; line-height: 48px; p
   text-align: left; width: 100%; box-sizing: border-box; font-family: inherit; cursor: pointer; }
 html.tv .kn-menu .kn-mi:focus, html.tv .kn-menu .k-btn:focus { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); box-shadow: inset 0 0 0 3px var(--accent, #c6ef5f); }
 html.tv .kn-menu .k-btn { width: 100%; box-sizing: border-box; text-align: left; min-height: 48px; font-size: 17px; background: none; border: 0; color: inherit; }
-html.tv .kn-tabs { margin: 0 48px 14px; padding: 0; border-bottom: 2px solid var(--line, #2e2b27); display: -webkit-flex; display: flex; overflow: hidden; }
+html.tv .kn-tabs { margin: 0 0 14px; padding: 0; border-bottom: 2px solid var(--line, #2e2b27); display: -webkit-flex; display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+html.tv .kn-tabs::-webkit-scrollbar { display: none; }
+html.tv .kn-fr + .kn-tabs { margin-top: 24px; }
 html.tv .kn-tab { height: 50px; padding: 0 18px; margin: 0 4px -2px 0; border-radius: 12px 12px 0 0; font-size: 17px; white-space: nowrap; }
 html.tv .kn-tab:focus { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); box-shadow: var(--kn-ring); border-radius: 12px; border-bottom-color: transparent; outline: 0; }
-html.tv .kn-panes { padding: 4px 48px 24px; }
+html.tv .kn-panes { padding: 4px 0 24px; }
 html.tv .kn-pane { max-width: none; }
 html.tv .kn-pane .kn-scrl { max-height: 196px; }
 html.tv .kn-epsec h2 { margin: 0 0 10px; font-size: 20px; }
@@ -988,7 +990,7 @@ html.tv .kn-ept { -webkit-flex: 1; flex: 1; min-width: 0; font-size: 16px; color
 html.tv .kn-eprow.kn-cur .kn-epn { color: var(--accent, #c6ef5f); }
 html.tv .kn-main .k-nextcard { display: block; }
 html.tv .kn-main .k-nextcard:focus { box-shadow: var(--kn-ring); background: var(--surface-3, #2e2b27); outline: 0; }
-html.tv .kn-vars { padding: 0 48px; }
+html.tv .kn-vars { padding: 0; }
 html.tv .kn-pill { display: inline-block; margin-bottom: 8px; padding: 4px 12px; border-radius: 14px; font-size: 14px; font-weight: 700;
   background: rgba(198, 239, 95, .16); color: var(--accent, #c6ef5f); }
 
@@ -1357,3 +1359,52 @@ html.tv .kn-spgo:focus { background: #fff; color: #10130a; transform: scale(1.04
   .kn-manage-list .k-item > .k-acts { flex: 1 1 100%; }
   .kn-manage-list .k-item .k-btn { flex: 1; }
 }
+
+/* ── «Частини» франшизи: рядок = постер + назва/статус (+ «＋ Додати»); один рядок — одне посилання. Без grid/gap/aspect-ratio (старі WebView) ── */
+.kn-fr-lead { margin: -4px 0 14px; font-size: 16px; color: var(--text-2); line-height: 1.5; }
+.kn-parts { list-style: none; margin: 0; padding: 0; max-width: 760px; }
+.kn-parts li { margin: 0 0 8px; }
+.kn-part { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; box-sizing: border-box; min-height: 64px; padding: 8px 14px 8px 8px;
+  border-radius: 14px; background: var(--surface, #1c1b18); border: 1px solid var(--line, #2e2b27); color: var(--text); text-decoration: none; }
+a.kn-part:hover, a.kn-part:focus-visible { background: var(--kn-hover); border-color: var(--text-3); outline: 0; }
+a.kn-part:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.kn-part-cur { border-color: var(--accent); }
+.kn-part-pw { -webkit-flex: none; flex: none; display: block; width: 40px; height: 60px; margin-right: 14px; border-radius: 6px; overflow: hidden; background: var(--surface-3, #2e2b27); }
+.kn-part-pw img { display: block; width: 40px; height: 60px; object-fit: cover; }
+.kn-part-tx { -webkit-flex: 1; flex: 1; min-width: 0; }
+.kn-part-tx b { display: block; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; word-wrap: break-word; }
+.kn-part-tx small { display: block; margin-top: 2px; font-size: 14px; color: var(--text-3); }
+.kn-part-cur .kn-part-tx small { color: var(--accent); }
+.kn-part-add { -webkit-flex: none; flex: none; margin-left: 12px; padding: 0 16px; line-height: 44px; border-radius: 999px; font-size: 15px; font-weight: 700;
+  background: rgba(128, 128, 128, .2); color: var(--text); white-space: nowrap; }
+body.kn-light .kn-part-add { background: rgba(0, 0, 0, .08); }
+@media (max-width: 480px) {
+  .kn-part-tx b { white-space: normal; }
+  .kn-part-add { padding: 0 12px; font-size: 14px; }
+}
+html.tv .kn-fr { padding-top: 0; }
+html.tv .kn-fr-lead { font-size: 18px; margin-bottom: 12px; }
+html.tv .kn-part { min-height: 72px; border-width: 2px; }
+html.tv a.kn-part:focus { background: var(--surface-3, #2e2b27); box-shadow: var(--kn-ring); border-color: transparent; }
+html.tv .kn-part-tx b { font-size: 18px; }
+html.tv .kn-part-tx small { font-size: 16px; }
+html.tv .kn-part-pw, html.tv .kn-part-pw img { width: 48px; height: 72px; }
+html.tv a.kn-part:focus .kn-part-add { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); }
+
+/* «Нові серії»: «Докачати наступні серії зараз» + «Пошукати інші роздачі» в один рядок, на вузькому екрані — стовпчиком */
+.kn-autoacts { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-align-items: center; align-items: center; margin: 8px -4px 0; }
+.kn-autoacts > * { margin: 4px; }
+.kn-autoacts .kn-hint { margin: 4px; }
+@media (max-width: 480px) { .kn-autoacts .kn-btn { white-space: normal; height: auto; min-height: 44px; padding-top: 8px; padding-bottom: 8px; } }
+
+/* посилання назовні («TMDB ↗», роздача на Толоці): ціль не нижча за 44 px */
+.k-ext a, a.kn-ext { display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; min-height: 44px; }
+html.tv .k-ext a, html.tv a.kn-ext { min-height: 48px; }
+/* підказка під заголовком секції — рівно по лівому краю заголовка */
+.kn-sec > .kn-hint { margin-left: 0; margin-right: 0; }
+/* ТВ: «Показати всі N» у «Частинах» — одна ціль для пульта */
+.kn-fr-all { margin-top: 12px; }
+.kn-fr-all > summary { list-style: none; cursor: pointer; }
+.kn-fr-all > summary::-webkit-details-marker { display: none; }
+.kn-fr-all[open] > summary { margin-bottom: 12px; }
+.kn-fr-all[open] > ul { margin-top: 0; }

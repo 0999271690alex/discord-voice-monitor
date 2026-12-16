@@ -55,7 +55,7 @@ class SeedCollectionTests(unittest.TestCase):
             async def cached(key, ttl, loader):
                 return await loader(None)
             env = {"asyncio": asyncio, "kino": SimpleNamespace(TMDB_TOKEN="set"), "_get": get,
-                   "_cached": cached, "TTL_SEASON": 1, "_collection_tasks": {},
+                   "_cached": cached, "TTL_SEASON": 1, "TTL_COLLECTION": 1, "_collection_tasks": {},
                    "_year": lambda x: int(x[:4]) if x else None, "IMG": "https://image.tmdb.org/t/p/",
                    "httpx": SimpleNamespace(HTTPError=RuntimeError)}
             load = function("kinotmdb.py", "collection", env)
@@ -79,7 +79,7 @@ class SeedCollectionTests(unittest.TestCase):
                     cache[key] = await loader(None)
                 return cache[key]
             env = {"asyncio": asyncio, "kino": SimpleNamespace(TMDB_TOKEN="set"), "_get": get,
-                   "_cached": cached, "TTL_SEASON": 1, "_collection_tasks": {},
+                   "_cached": cached, "TTL_SEASON": 1, "TTL_COLLECTION": 1, "_collection_tasks": {},
                    "_year": lambda x: int(x[:4]) if x else None, "IMG": "https://image.tmdb.org/t/p/",
                    "httpx": SimpleNamespace(HTTPError=RuntimeError)}
             load = function("kinotmdb.py", "collection", env)

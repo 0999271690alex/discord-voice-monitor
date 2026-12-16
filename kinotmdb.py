@@ -27,6 +27,7 @@ IMG = "https://image.tmdb.org/t/p/"
 TTL_INFO = 2 * 86400          # дата наступної серії змінюється — оновлюємо раз на дві доби
 TTL_SEASON = 7 * 86400
 TTL_IMDB = 7 * 86400
+TTL_COLLECTION = 12 * 3600    # частини франшизи: нові анонси підтягуються двічі на добу
 OMDB_DAILY_LIMIT = 800
 _omdb_lock = asyncio.Lock()
 _omdb_connections = asyncio.Semaphore(16)
@@ -217,8 +218,9 @@ async def person(tid: int) -> dict | None:
     return await _cached(f"person:{tid}:2", TTL_SEASON, lambda c: _fetch_person(c, tid))
 
 
-async def collection(tid: int) -> tuple[list[dict], bool]:
-    """Інші фільми з колекції TMDB; повільний сервіс не затримує сторінку."""
+async def collection(tid: int, with_self: bool = False) -> tuple[list[dict], bool]:
+    """Фільми з колекції TMDB за датою виходу (за замовчуванням — без самого tid; with_self — усі частини).
+    Повільний сервіс не затримує сторінку."""
     if not kino.TMDB_TOKEN or not isinstance(tid, int) or tid <= 0:
         return [], False
 
@@ -250,8 +252,8 @@ async def collection(tid: int) -> tuple[list[dict], bool]:
                               "poster": IMG + "w342" + poster if isinstance(poster, str) and poster.startswith("/") else None})
             parts.sort(key=lambda part: (part["date"] or "9999", part["id"]))
             return {"parts": parts}
-        data = await _cached(f"collection:{cid}", TTL_SEASON, collection_data)
-        return [part for part in (data or {}).get("parts", []) if part.get("id") != tid]
+        data = await _cached(f"collection:{cid}", TTL_COLLECTION, collection_data)
+        return list((data or {}).get("parts", []))
 
     task = _collection_tasks.get(tid)
     if task is None:
@@ -263,7 +265,8 @@ async def collection(tid: int) -> tuple[list[dict], bool]:
                 finished.exception()
         task.add_done_callback(done)
     try:
-        return await asyncio.wait_for(asyncio.shield(task), 2.0), False
+        parts = await asyncio.wait_for(asyncio.shield(task), 2.0)
+        return (parts if with_self else [p for p in parts if p.get("id") != tid]), False
     except asyncio.TimeoutError:
         return [], True
     except (httpx.HTTPError, ValueError, TypeError, KeyError):

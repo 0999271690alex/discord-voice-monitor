@@ -41,3 +41,34 @@ def fail(db, item_id, source):
          "checked_at=CASE WHEN source=excluded.source THEN checked_at ELSE 0 END, "
          "episodes=CASE WHEN source=excluded.source THEN episodes ELSE NULL END, "
          "source=excluded.source, status='error'", (item_id, source, ""))
+
+
+# --- запит «Перевірити нові серії зараз» з сайту до бота (спільні константи) ---
+REQUEST_PREFIX = "kino_auto_now:"        # meta-ключ + група серіалу; значення — час запиту (с)
+TRY_PREFIX = "kino_auto_try:"            # meta-ключ + група: остання спроба бота, навіть невдала чи пропущена
+REQUEST_STALE_S = 600                    # запит старший за це вважаємо загубленим
+COOLDOWN_S = 120                         # не частіше, ніж раз на 2 хв на серіал (кожна перевірка тягне .torrent з Толоки)
+LIBRARY_STATES = ("ready", "downloading", "processing")           # записи серіалу, які рахуємо за один серіал
+BUSY_STATES = ("meta", "choosing", "downloading", "processing")   # серіал зараз докачується / ще не підготований
+
+
+def request_pending(db, grp: str) -> bool:
+    """Запит із сайту ще не оброблено ботом (і не загублений)."""
+    asked = db.meta(REQUEST_PREFIX + grp)
+    return bool(asked and asked.isdigit() and time.time() - int(asked) < REQUEST_STALE_S)
+
+
+def mark_try(db, grp: str, outcome: str) -> None:
+    """outcome: done | skipped | error."""
+    db.set_meta(TRY_PREFIX + grp, json.dumps({"ts": int(time.time()), "outcome": outcome}))
+
+
+def last_try(db, grp: str):
+    raw = db.meta(TRY_PREFIX + grp)
+    try:
+        data = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("ts"), int):
+        return data
+    return None
