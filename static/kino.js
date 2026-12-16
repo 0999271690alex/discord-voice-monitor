@@ -366,7 +366,7 @@ function kinoSeekSteps(seekBy) {
   // Повний екран (наша кнопка #kfs АБО вбудована кнопка Chrome на самому відео): коли мишка спокійна 3 с і відео грає,
   // ховаємо емодзі й саму вбудовану панель Chrome — вона сама ховається не завжди (мишка над нею, пауза мишкою).
   (function () {
-    var idleT = 0, hadCtl = v.controls, mouseDown = false;
+    var idleT = 0, hadCtl = v.controls, mouseDown = false, hidAt = 0, lx = -1, ly = -1;
     function inFs() { return document.fullscreenElement === kp || document.fullscreenElement === v; }
     document.addEventListener('pointerdown', function () { mouseDown = true; }, true);
     document.addEventListener('pointerup', function () { mouseDown = false; }, true);
@@ -379,11 +379,19 @@ function kinoSeekSteps(seekBy) {
       if (inFs()) idleT = setTimeout(function () {
         if (v.paused) return;
         if (mouseDown) { wake(); return; }       // тягнуть повзунок — не ховати, перевірити знову за 3 с
+        hidAt = Date.now();
         kp.classList.add('k-idle');
         if (hadCtl) v.controls = false;
       }, 3000);
     };
-    ['mousemove', 'pointerdown', 'touchstart'].forEach(function (e) { kp.addEventListener(e, wake, { passive: true }); });
+    // після ховання Chrome сам шле «фальшиву» mousemove (змінилась розмітка) — без цього панель блимала: ховалась і одразу поверталась
+    kp.addEventListener('mousemove', function (e) {
+      if (e.clientX === lx && e.clientY === ly) return;
+      lx = e.clientX; ly = e.clientY;
+      if (Date.now() - hidAt < 250) return;
+      wake();
+    }, { passive: true });
+    ['pointerdown', 'touchstart'].forEach(function (e) { kp.addEventListener(e, wake, { passive: true }); });
     document.addEventListener('fullscreenchange', function () { mouseDown = false; wake(); });
     // клавіші пробіл/k/←/→ глушаться вище в capture-фазі й до kp не доходять — будимо панель тут
     window.addEventListener('keydown', function () { if (inFs()) wake(); }, true);   // window-capture спрацьовує раніше за будь-які обробники на document
