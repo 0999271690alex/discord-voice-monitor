@@ -58,7 +58,7 @@ section + section, .card + section, section + .card { margin-top: 18px; }
   border-radius: 999px; padding: 6px 14px; font-size: 14px; pointer-events: none; max-width: 90%; text-align: center; }
 .k-ctl { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .k-sp { flex: 1; }
-.k-room { background: var(--k-s2); color: var(--k-t2); border: 1px solid var(--k-line2); padding: 8px 14px; }
+.k-room { background: var(--k-s2); color: var(--k-t2); border: 1px solid var(--k-line2); padding: 8px 14px; min-height: 44px; }
 .k-room[aria-pressed="true"] { background: var(--k-soft); color: var(--k-accent); border-color: rgba(198, 239, 95, .45); }
 .k-peers { display: flex; gap: 4px; align-items: center; }
 .k-peers img { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--k-accent); }

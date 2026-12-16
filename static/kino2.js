@@ -596,19 +596,6 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   nb.classList.add('kn-nextbtn');
   nb.textContent = 'Дивитись наступну серію ➜';
   if (nb.dataset.label) nb.title = nb.dataset.label + (nb.dataset.name ? ' · ' + nb.dataset.name : '');
-  var leaving = false;
-  nb.addEventListener('click', function () {
-    if (!leaving && window.knRoomSend) window.knRoomSend({ t: 'end', a: 'next' });
-    leaving = true;
-  });
-  document.addEventListener('kn-end', function (e) {
-    var d = e.detail || {};
-    if (d.by === kp.dataset.me || d.a !== 'next' || leaving) return;
-    leaving = true;
-    nb.hidden = false;
-    nb.textContent = (d.name || 'Хтось') + ' вмикає наступну серію…';
-    setTimeout(function () { nb.click(); }, 600);
-  });
   v.addEventListener('ended', function () { nb.hidden = false; });   // кінець серії — кнопка лишається
 })();
 

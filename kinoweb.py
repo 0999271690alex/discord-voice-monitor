@@ -1413,7 +1413,7 @@ def audio_tracks(it, f: dict) -> list[dict]:
 RE_HLS_NAME = re.compile(r'NAME="audio_(\d+)"')
 
 
-def master_named(it, f: dict, text: str) -> str:
+def master_named(it, f: dict, text: str, folder: str = "") -> str:
     """master.m3u8 з назвами доріжок замість «audio_1» — їх показує програма на телевізорі й VLC."""
     names = {a["i"]: a["label"] for a in audio_tracks(it, f)}
     def sub(m):
@@ -1422,10 +1422,38 @@ def master_named(it, f: dict, text: str) -> str:
     # CODECS прибираємо: ffmpeg інколи пише для 10-бітного H.265 рядок, якого браузер не впізнає («hvc1.2.4.L120.B01»),
     # і hls.js відмовляється навіть пробувати — відео не запускається. Без CODECS плеєр перевіряє саме відео (як «Єдина»).
     text = RE_HLS_CODECS.sub("", text)
+    # ffmpeg при -c:v copy з MKV без тегу бітрейту пише BANDWIDTH лише звуку (176000 на 4K). hls.js тоді рахує буфер
+    # 8*60 МБ/176 кбіт ≈ 600 с і в швидкій мережі впирається в ліміт буфера браузера (bufferFullError) — підвисання.
+    real = real_bandwidth(folder, f.get("duration")) if folder else 0
+    if real:
+        text = RE_HLS_BW.sub(lambda m: m.group(1) + str(real) if int(m.group(2)) < real // 2 else m.group(0), text)
     return RE_HLS_NAME.sub(sub, text)
 
 
 RE_HLS_CODECS = re.compile(r',CODECS="[^"]*"')
+RE_HLS_BW = re.compile(r'(#EXT-X-STREAM-INF:(?:[^\n]*?,)?BANDWIDTH=)(\d+)')
+_real_bw: dict[str, tuple[float, int]] = {}
+
+
+def real_bandwidth(folder: str, duration) -> int:
+    """Справжній бітрейт відео з розміру шматків s0_* (+20 %, як fix_master у воркері). Кеш за mtime p0.m3u8."""
+    try:
+        dur = float(duration or 0)
+        mt = os.path.getmtime(os.path.join(folder, "p0.m3u8"))
+    except (OSError, TypeError, ValueError):
+        return 0
+    if dur <= 0:
+        return 0
+    hit = _real_bw.get(folder)
+    if hit and hit[0] == mt:
+        return hit[1]
+    try:
+        size = sum(e.stat().st_size for e in os.scandir(folder) if e.name.startswith("s0_"))
+    except OSError:
+        return 0
+    bw = int(size * 8 / dur * 1.2) if size else 0
+    _real_bw[folder] = (mt, bw)
+    return bw
 
 
 def all_episodes(it) -> list[dict]:
@@ -1632,7 +1660,7 @@ async def kino_media(tok: str, iid: int, n: int, name: str):
         f = next((x for x in meta_of(it).get("files", []) if x.get("n") == n), None)
         if f:
             with open(path, encoding="utf-8") as fh:
-                text = master_named(it, f, fh.read())
+                text = master_named(it, f, fh.read(), os.path.dirname(path))
             return Response(text, media_type=MEDIA_TYPES[ext], headers={"Cache-Control": "private, no-cache"})
     cache = "private, max-age=86400" if ext in (".m4s", ".mp4") else "private, no-cache"
     return FileResponse(path, media_type=MEDIA_TYPES[ext], headers={"Cache-Control": cache})
@@ -1969,6 +1997,7 @@ class Room:
         self.auto_next_peers: set[WebSocket] = set()
         self.follow_episode_peers: set[WebSocket] = set()
         self.last_episode_change: tuple | None = None
+        self.auto_next_at = -1e9
         self.pending = 0                       # з'єднання, що ще очікують hello
         self.hist: list[dict] = []        # хто ставив паузу/старт/перемотку — лише цей сеанс, зникає з кімнатою
 
@@ -2211,7 +2240,14 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 continue
             if t == "follow_episodes":
                 if ws in room.auto_next_peers and d.get("enabled") is True:
+                    was = ws in room.follow_episode_peers
                     room.follow_episode_peers.add(ws)
+                    lc = room.last_episode_change          # кімната вже пішла далі, поки людина була «сама» — наздоганяємо
+                    if not was and lc and lc[:2] != (iid, n) and now - lc[2] < 1800:
+                        try:
+                            await ws.send_json({"t": "episode_change", "iid": lc[0], "n": lc[1]})
+                        except Exception:  # noqa: BLE001
+                            pass
                 else:
                     room.follow_episode_peers.discard(ws)
             elif t == "episode_change" and live:
@@ -2276,7 +2312,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 if not (0 < dur < 86400) or not room.playing or room.now_pos() < dur - 3:
                     continue
                 # Після перемотки в кінець не приймаємо автоперехід щонайменше 10 секунд.
-                if now - room.seek_at < 10 or getattr(room, "auto_next_sent", False):
+                if now - room.seek_at < 10 or now - getattr(room, "auto_next_at", -1e9) < 10:
                     continue
                 nx = next_episode(it, n)
                 if not nx:
@@ -2294,7 +2330,8 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                     if target_key not in _auto_next_starts:
                         _auto_next_starts[target_key] = (cutoff + 60, 0.0, True)
                 # Позначаємо до першого await: одночасні повідомлення усіх глядачів дадуть один перехід.
-                room.auto_next_sent = True
+                room.auto_next_at = now          # лише повтор <10 с відкидаємо; хтось на старій серії не блокує кімнату назавжди
+                room.last_episode_change = (nx[0], nx[1], now)
                 msg = {"t": "auto_next", "iid": nx[0], "n": nx[1]}
                 roomlog(iid, n, uid, "next", room.now_pos())
                 for peer in list(room.peers):

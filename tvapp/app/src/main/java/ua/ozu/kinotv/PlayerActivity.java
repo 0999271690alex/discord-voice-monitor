@@ -79,6 +79,8 @@ public class PlayerActivity extends Activity {
     private int wsGen, retry;
     private boolean closed, firstState;
     private boolean open;                  // з'єднання відкрилось і «hello» вже пішов — можна пінгувати
+    private boolean followEpisodes, isSeries;
+    private Button followButton;
     private Room st;                       // останній відомий стан кімнати
     private long rttMs, ignoreUntil, lastSave;
     private final Set<String> who = new HashSet<>();
@@ -109,6 +111,7 @@ public class PlayerActivity extends Activity {
         iid = getIntent().getIntExtra(EXTRA_IID, 0);
         seed = getIntent().getStringExtra(EXTRA_SEED);
         int want = getIntent().getIntExtra(EXTRA_N, -1);
+        followEpisodes = getPreferences(MODE_PRIVATE).getBoolean("follow_episodes", true);
 
         view = new PlayerView(this);
         view.setKeepContentOnPlayerReset(true);
@@ -138,8 +141,22 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
         mp.setMargins(m, dp(24), dp(24), m);
         root.addView(mute, mp);
+        followButton = overlayButton();
+        followButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        followButton.setContentDescription("Переходити разом");
+        updateFollowButton();
+        followButton.setOnClickListener(v -> {
+            followEpisodes = !followEpisodes;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("follow_episodes", followEpisodes).apply();
+            updateFollowButton();
+            send(obj("t", "follow_episodes", "enabled", followEpisodes));
+        });
+        FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        fp.setMargins(dp(24), dp(24), m, m);
+        root.addView(followButton, fp);
         view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) vis -> {
             mute.setVisibility(vis == View.VISIBLE && !ffFirst ? View.VISIBLE : View.GONE);
+            followButton.setVisibility(vis == View.VISIBLE && seed == null && isSeries ? View.VISIBLE : View.GONE);
             if (vis == View.VISIBLE) shownAt = SystemClock.elapsedRealtime();
             else focusSkip();                                    // панель сховалась — фокус на кнопку поверх відео
         });
@@ -159,6 +176,10 @@ public class PlayerActivity extends Activity {
     // (FFmpeg) у самій програмі. Кнопка «🔇 Нема звуку?» — коли пристрій каже «вмію», а звуку нема: тоді лише FFmpeg.
     private Button mute;
     private boolean ffFirst;
+
+    private void updateFollowButton() {
+        followButton.setText("Переходити разом: " + (followEpisodes ? "увімкнено" : "вимкнено"));
+    }
 
     private void makePlayer() {
         androidx.media3.exoplayer.DefaultRenderersFactory rf = new androidx.media3.exoplayer.DefaultRenderersFactory(this)
@@ -208,7 +229,7 @@ public class PlayerActivity extends Activity {
     private int skipMode;                  // 0 — схована, 1 — заставка, 2 — наступна серія
     private double[] intro;                // [від, до] у секундах або null
     private double outro;                  // початок титрів, 0 — невідомо
-    private boolean introDismissed, nextDismissed, switching;
+    private boolean introDismissed, nextDismissed, switching, sharedNext, roomShared, autoNextRejected;
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -258,12 +279,41 @@ public class PlayerActivity extends Activity {
 
     private void goNext() {
         if (nextN == null || switching || closed) return;
+        if (seed == null && open)
+            send(obj("t", "episode_change", "iid", nextIid, "n", nextN));
+        switchEpisode(nextIid, nextN, false);
+    }
+
+    private void switchEpisode(int targetIid, int targetN, boolean together) {
+        if (switching || closed || (seed == null && targetIid <= 0) || targetN < 0) return;
+        savePos(true);                                           // до switching: savePos при switching виходить і не зберігає
         switching = true;
+        sharedNext = together;
         showSkip(0);
-        savePos(true);
         closeWs();
-        loadIid = nextIid;                                       // iid міняємо лише в start(), коли нове відео вже встановлене
-        load(nextN);
+        loadIid = targetIid;                                     // iid міняємо лише в start(), коли нове відео вже встановлене
+        load(targetN);
+    }
+
+    private void requestSharedNext(int wasIid, int wasN, int remaining) {
+        if (closed || switching || autoNextRejected || iid != wasIid || n != wasN
+                || player.getPlaybackState() != Player.STATE_ENDED)
+            return;
+        if (remaining == 0 || !followEpisodes || !roomShared) {
+            if (nextN == null) {
+                toast("Не вдалося перейти разом. Обери наступну серію вручну.");
+                return;
+            }
+            toast("Не вдалося перейти разом. Наступна серія за 5 секунд…");   // запасний варіант, як без «разом»
+            h.postDelayed(() -> {
+                if (!closed && !switching && iid == wasIid && n == wasN && nextN != null
+                        && player.getPlaybackState() == Player.STATE_ENDED)
+                    switchEpisode(nextIid, nextN, false);
+            }, 5000);
+            return;
+        }
+        if (open) send(obj("t", "auto_next"));
+        h.postDelayed(() -> requestSharedNext(wasIid, wasN, remaining - 1), 1000);
     }
 
     private void showSkip(int mode) {
@@ -346,6 +396,11 @@ public class PlayerActivity extends Activity {
             if ("login".equals(err)) { expired(); return; }
             if (reloading) { backoff(err); return; }             // оновлювали посилання, а мережа впала — пробуємо ще
             android.util.Log.w("KinoTV", "load failed: " + err);   // технічна причина — лише в журнал
+            if (sharedNext) {                                    // перехід почав інший глядач — не викидаємо з плеєра
+                sharedNext = false; switching = false; loadIid = 0;
+                Toast.makeText(getApplicationContext(), "Не вдалося перейти разом. Обери серію вручну.", Toast.LENGTH_LONG).show();
+                return;
+            }
             Toast.makeText(getApplicationContext(),
                     "Не вдалося відкрити серію. Перевір інтернет і Tailscale та спробуй ще раз.", Toast.LENGTH_LONG).show();
             finish();
@@ -361,6 +416,7 @@ public class PlayerActivity extends Activity {
             nextN = j.isNull("next") ? null : j.getInt("next");
             nextIid = j.isNull("next_iid") ? iid : j.getInt("next_iid");
             resume = j.optDouble("resume", 0);
+            if (sharedNext) { resume = 0; sharedNext = false; }
             dur0 = j.optDouble("dur", 0);
             JSONArray ia = j.optJSONArray("intro");
             intro = ia != null && ia.length() == 2 && ia.getDouble(1) > ia.getDouble(0)
@@ -375,6 +431,8 @@ public class PlayerActivity extends Activity {
             if (problem) hideProblem();
             String title = j.getString("title");
             String ep = j.optString("episode", "");
+            isSeries = nextN != null || !ep.isEmpty();
+            followButton.setVisibility(view.isControllerFullyVisible() && seed == null && isSeries ? View.VISIBLE : View.GONE);
 
             List<MediaItem.SubtitleConfiguration> subs = new ArrayList<>();
             JSONArray sa = j.optJSONArray("subs");
@@ -404,6 +462,7 @@ public class PlayerActivity extends Activity {
 
             st = null;
             firstState = true;
+            roomShared = false;
             who.clear();
             names.clear();
             closeWs();                                           // двічі start() (повтор load) — без зайвого з'єднання
@@ -457,9 +516,18 @@ public class PlayerActivity extends Activity {
             if (state == Player.STATE_ENDED) {
                 savePos(true);
                 if (nextN != null && !switching) {
+                    if (seed == null && roomShared && followEpisodes) {
+                        autoNextRejected = false;
+                        toast("Чекаю, чи перейдуть разом…");
+                        requestSharedNext(iid, n, 5);
+                        return;
+                    }
                     toast("Наступна серія за 5 секунд…");
                     int was = n, wasIid = iid;
-                    h.postDelayed(() -> { if (n == was && iid == wasIid) goNext(); }, 5000);
+                    h.postDelayed(() -> {
+                        if (n == was && iid == wasIid && nextN != null)
+                            switchEpisode(nextIid, nextN, false);
+                    }, 5000);
                 }
             }
         }
@@ -609,7 +677,8 @@ public class PlayerActivity extends Activity {
                     if (gen != wsGen) return;
                     retry = 0;
                     open = true;
-                    send(obj("t", "hello", "pos", pos() > 1 ? pos() : resume));
+                    send(obj("t", "hello", "pos", pos() > 1 ? pos() : resume,
+                            "auto_next_v1", true, "follow_episodes", followEpisodes));
                     h.removeCallbacks(pinger);
                     if (bg) return;                              // у фоні не пінгуємо — повернемось, тоді й почнемо
                     ping();
@@ -679,6 +748,7 @@ public class PlayerActivity extends Activity {
     private void closeWs() {
         keepAt = null;                                           // оновлення посилання, якщо було, вже не актуальне
         reloading = false;
+        roomShared = false;
         wsGen++;
         if (ws != null) ws.close(1000, "bye");
         ws = null;
@@ -708,6 +778,25 @@ public class PlayerActivity extends Activity {
             return;
         }
         String t = d.optString("t");
+        if ("episode_change".equals(t)) {
+            if (seed == null && followEpisodes)
+                switchEpisode(d.optInt("iid", 0), d.optInt("n", -1), true);
+            return;
+        }
+        if ("auto_next_unsupported".equals(t)) {
+            if (!autoNextRejected)
+                toast("Не всі пристрої підтримують спільний перехід. Обери серію вручну.");
+            autoNextRejected = true;
+            return;
+        }
+        if ("auto_next".equals(t)) {
+            int targetIid = d.optInt("iid", 0), targetN = d.optInt("n", -1);
+            if (seed == null && followEpisodes && nextN != null && targetIid == nextIid
+                    && targetN == nextN && !switching && !closed) {
+                switchEpisode(targetIid, targetN, true);
+            }
+            return;
+        }
         if ("pong".equals(t)) {
             rttMs = SystemClock.elapsedRealtime() - d.optLong("c");
             return;
@@ -750,6 +839,7 @@ public class PlayerActivity extends Activity {
         }
         who.clear();
         who.addAll(now);
+        roomShared = d.optInt("viewers", now.size()) > 1;
         names.clear();
         names.putAll(nowNames);
 
