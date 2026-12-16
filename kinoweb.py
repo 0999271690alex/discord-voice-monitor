@@ -1172,11 +1172,13 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     n = f["n"]
     base = media_base(uid, iid, n)
     absolute = W.WEB_URL + base + "master.m3u8"
+    # Повні субтитри — першими; «Forced»/«Написи» (кілька реплік на весь фільм) — в кінець, щоб не вмикались самі.
+    subs_ordered = sorted(f.get("subs", []), key=lambda s: 1 if RE_SUB_FORCED.search(s.get("label") or "") else 0)
     tracks = "".join(f'<track kind="subtitles" src="{esc(base + s["file"])}" srclang="{esc(lang2(s["lang"]))}" '
-                     f'label="{esc(s["label"])}">' for s in f.get("subs", []))
+                     f'label="{esc(s["label"])}">' for s in subs_ordered)
     audio_opts = "".join(f'<option value="{a["i"]}">{esc(a["label"])}</option>' for a in audio_tracks(it, f))
     sub_opts = '<option value="-1">Без субтитрів</option>' + "".join(
-        f'<option value="{i}">{esc(s["label"])}</option>' for i, s in enumerate(f.get("subs", [])))
+        f'<option value="{i}">{esc(s["label"])}</option>' for i, s in enumerate(subs_ordered))
     sk = ", ".join(f'{x["label"]} ({(x.get("codec") or "?").upper()})' for x in f.get("skipped_audio") or [])
     skipped_note = (f'<p class="muted small k-skip">🔇 Не додано: {esc(sk)} — щоб браузер це грав, звук треба '
                     'перестиснути, а українська доріжка й так у порядку.</p>') if sk else ""
@@ -1430,6 +1432,7 @@ def master_named(it, f: dict, text: str, folder: str = "") -> str:
     return RE_HLS_NAME.sub(sub, text)
 
 
+RE_SUB_FORCED = re.compile(r"forced|написи|signs|примусов", re.I)
 RE_HLS_CODECS = re.compile(r',CODECS="[^"]*"')
 RE_HLS_BW = re.compile(r'(#EXT-X-STREAM-INF:(?:[^\n]*?,)?BANDWIDTH=)(\d+)')
 _real_bw: dict[str, tuple[float, int]] = {}

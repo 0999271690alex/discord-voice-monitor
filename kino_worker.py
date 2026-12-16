@@ -244,14 +244,36 @@ def fix_master(dst: str, langs: list, width, height, duration) -> bool:
     """ffmpeg з однією звуковою доріжкою пише master.m3u8 без рядка про відео (#EXT-X-STREAM-INF) —
     плеєр тоді вічно крутиться. Дописуємо master самі. → чи довелось виправляти."""
     path = os.path.join(dst, "master.m3u8")
+    text = ""
     try:
         with open(path, encoding="utf-8") as f:
-            if "#EXT-X-STREAM-INF" in f.read():
-                return False
+            text = f.read()
     except OSError:
         pass
     if not os.path.exists(os.path.join(dst, "p0.m3u8")):
         return False
+    if "#EXT-X-STREAM-INF" in text:
+        # ffmpeg з кількома доріжками пише бітрейт лише звуку (~176 кбіт/с) — hls.js тоді хоче 600 с буфера
+        # і впирається в ліміт Chrome (ривок). Підставляємо справжній, якщо записаний менший за половину.
+        m0 = re.search(r"#EXT-X-STREAM-INF:(?:[^\n]*?,)?BANDWIDTH=(\d+)", text)
+        try:
+            dur = float(duration or 0)
+        except (TypeError, ValueError):
+            dur = 0
+        if not m0 or int(m0.group(1)) >= 400000 or dur <= 0:    # підозріло малий лише такий; без тривалості не рахуємо
+            return False
+        vsize = sum(e.stat().st_size for e in os.scandir(dst) if e.name.startswith("s0_"))
+        bw = max(64000, int(vsize * 8 / dur * 1.2))
+        def _bw(m):
+            return m.group(1) + str(bw) if int(m.group(2)) < bw // 2 else m.group(0)
+        new = re.sub(r"(#EXT-X-STREAM-INF:(?:[^\n]*?,)?BANDWIDTH=)(\d+)", _bw, text)
+        if new == text:
+            return False
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new)
+        os.replace(tmp, path)
+        return True
     vsize = sum(e.stat().st_size for e in os.scandir(dst) if e.name.startswith("s0_"))
     bw = max(64000, int(vsize * 8 / max(float(duration or 0), 1) * 1.2))
     pas = sorted((int(m.group(1)) for m in (re.fullmatch(r"pa(\d+)\.m3u8", e.name) for e in os.scandir(dst)) if m))
