@@ -365,8 +365,10 @@ function kinoSeekSteps(seekBy) {
   }
   // Повний екран (наша кнопка #kfs АБО вбудована кнопка Chrome на самому відео): коли мишка спокійна 3 с і відео грає,
   // ховаємо емодзі й саму вбудовану панель Chrome — вона сама ховається не завжди (мишка над нею, пауза мишкою).
+  // Панель ховає CSS (.k-idle → video::-webkit-media-controls), а НЕ v.controls=false: коли на весь екран саме відео,
+  // Chrome усе одно показує панель, а зміна атрибута лише будить її — вона ховалась сама і за 0,5 с поверталась назавжди.
   (function () {
-    var idleT = 0, hadCtl = v.controls, mouseDown = false, hidAt = 0, lx = -1, ly = -1;
+    var idleT = 0, mouseDown = false, hidAt = 0, lx = -1, ly = -1;
     function inFs() { return document.fullscreenElement === kp || document.fullscreenElement === v; }
     document.addEventListener('pointerdown', function () { mouseDown = true; }, true);
     document.addEventListener('pointerup', function () { mouseDown = false; }, true);
@@ -374,17 +376,15 @@ function kinoSeekSteps(seekBy) {
     window.addEventListener('blur', function () { mouseDown = false; });
     var wake = function () {
       kp.classList.remove('k-idle');
-      if (hadCtl && !v.controls) v.controls = true;
       clearTimeout(idleT);
       if (inFs()) idleT = setTimeout(function () {
         if (v.paused) return;
         if (mouseDown) { wake(); return; }       // тягнуть повзунок — не ховати, перевірити знову за 3 с
         hidAt = Date.now();
         kp.classList.add('k-idle');
-        if (hadCtl) v.controls = false;
       }, 3000);
     };
-    // після ховання Chrome сам шле «фальшиву» mousemove (змінилась розмітка) — без цього панель блимала: ховалась і одразу поверталась
+    // після ховання Chrome може слати «фальшиву» mousemove з тими самими координатами (змінилась розмітка) — її ігноруємо
     kp.addEventListener('mousemove', function (e) {
       if (e.clientX === lx && e.clientY === ly) return;
       lx = e.clientX; ly = e.clientY;

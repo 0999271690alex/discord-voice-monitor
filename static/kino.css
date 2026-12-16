@@ -222,6 +222,10 @@ button:disabled { opacity: .6; cursor: progress; }
 /* на весь екран: емодзі — напівпрозора «пігулка» по центру над шкалою перемотки; ховається разом з керуванням */
 
 .k-player:fullscreen.k-idle { cursor: none; }
+/* k-idle ставить kino.js лише на весь екран (і наш #kp, і саме відео кнопкою Chrome): ховаємо вбудовану панель і курсор.
+   Саме CSS, не v.controls=false — для відео на весь екран Chrome панель від атрибута не ховає, а лише показує знову. */
+.k-player.k-idle video { cursor: none; }
+.k-player.k-idle video::-webkit-media-controls { display: none !important; }
 .k-player:fullscreen .k-skipintro { bottom: 150px; right: 32px; }
 
  
