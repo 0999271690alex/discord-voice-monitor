@@ -923,7 +923,15 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   each(document.querySelectorAll('details.kn-more, details.kn-dots'), function (d) {
     d.addEventListener('toggle', function () {
       var a = document.activeElement;
-      if (d.open) { var f = items(d.querySelector('.kn-box, .kn-menu'))[0]; if (f) focusEl(f); }
+      if (d.open) {
+        var its = items(d.querySelector('.kn-box, .kn-menu')), f = its[0];
+        if (d.classList.contains('kn-dots')) {            // «⋯»: початковий фокус — на безпечному пункті (посилання), а не на «Прибрати з Улюбленого»
+          for (var i = 0; i < its.length; i++) {
+            if (its[i].tagName === 'A' && !(its[i].classList && its[i].classList.contains('kn-danger'))) { f = its[i]; break; }
+          }
+        }
+        if (f) focusEl(f);
+      }
       else if (d.contains(a) || a === body) focusEl(d.querySelector('summary'));
     });
   });

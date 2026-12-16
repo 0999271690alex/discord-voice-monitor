@@ -659,6 +659,7 @@ html.tv .kn-hr, html.tv .kn-arr { display: none; }
 html.tv .kn-logo { order: 0; height: 44px; padding: 0 14px 0 4px; margin: 0 14px 0 0; border-radius: 999px; gap: 0; }
 html.tv .kn-logo .kn-k { width: 34px; height: 34px; line-height: 34px; margin-right: 10px; border-radius: 10px; font-size: 19px;
   background: #c6ef5f; color: #151a06; }
+html.tv .kn-plainlogo { margin-bottom: 20px; }
 html.tv .kn-plainlogo > span:not(.kn-k) { display: none; }   /* те саме на сторінках без меню (вхід) */
 html.tv .kn-logo .kn-l { display: none; }                    /* на ТВ у шапці лише знак «К», без підпису: меню вміщується */
 html.tv .kn-logo { padding-right: 4px; }
