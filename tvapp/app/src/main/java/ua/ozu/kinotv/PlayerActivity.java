@@ -390,9 +390,14 @@ public class PlayerActivity extends Activity {
                 : "/kino/api/play/" + (loadIid != 0 ? loadIid : iid) + (which != null ? "?n=" + which : "");
     }
 
+    private int loadSeq;                   // номер останнього запиту load(): відповідь старішого запиту ігноруємо
+
     private void load(Integer which) {
-        Net.getJson(apiPath(which), jj -> Net.lanize(jj, () -> start(jj)), err -> {
-            if (closed) return;
+        // Відповідь на старіший запит (оновлення посилання, повтор після помилки) могла прийти вже після
+        // переходу на іншу серію: тоді start() ставив стару серію під новим iid, а savePos писав її позицію в нову.
+        final int seq = ++loadSeq;
+        Net.getJson(apiPath(which), jj -> Net.lanize(jj, () -> { if (seq == loadSeq) start(jj); }), err -> {
+            if (closed || seq != loadSeq) return;
             if ("login".equals(err)) { expired(); return; }
             if (reloading) { backoff(err); return; }             // оновлювали посилання, а мережа впала — пробуємо ще
             android.util.Log.w("KinoTV", "load failed: " + err);   // технічна причина — лише в журнал
@@ -1054,10 +1059,12 @@ public class PlayerActivity extends Activity {
     private final Runnable retryPrep = () -> { if (!closed && !this.problem) retryNow(); };
 
     private void retryNow() {
+        if (switching) return;                                   // іде перехід на іншу серію — його load() уже летить
         if (reloading) load(n); else player.prepare();
     }
 
     private void failed(PlaybackException e) {
+        if (switching) return;                                   // помилка старої серії, яку ось-ось замінимо
         int c = e.errorCode;
         if (isCodecError(c)) {
             Format f = e instanceof ExoPlaybackException && ((ExoPlaybackException) e).type == ExoPlaybackException.TYPE_RENDERER
