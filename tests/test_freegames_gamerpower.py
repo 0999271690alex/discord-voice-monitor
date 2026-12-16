@@ -93,6 +93,8 @@ class GamerPowerTests(unittest.TestCase):
         tree = ast.parse(source.read_text(encoding="utf-8"))
         poll = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "free_poll")
         poll.decorator_list = []
+        helpers = [node for node in tree.body if getattr(node, "name", None) == "free_send"
+                   or (isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("FREE_PER_MSG", "FREE_MSGS_MAX"))]
         data = {}
 
         class DB:
@@ -128,7 +130,7 @@ class GamerPowerTests(unittest.TestCase):
                      "discord": types.SimpleNamespace(HTTPException=SendError,
                          AllowedMentions=types.SimpleNamespace(none=lambda: None)),
                      "free_embed": lambda games, title: games}
-        exec(compile(ast.Module(body=[poll], type_ignores=[]), str(source), "exec"), namespace)
+        exec(compile(ast.Module(body=helpers + [poll], type_ignores=[]), str(source), "exec"), namespace)
         asyncio.run(namespace["free_poll"]())
         self.assertEqual(json.loads(data["free_posted:1"]), {"g1": 100})
         self.assertEqual(json.loads(data["free_posted:2"]), {})

@@ -408,7 +408,7 @@ def quality_card(info: dict, release: str = "", size: int = 0, dur: float = 0, n
     if aud:
         lis = []
         for i, a in enumerate(aud):
-            name = a.get("label") or a.get("title") or a.get("lang") or f"Доріжка {i + 1}"
+            name = ua_track(a.get("label") or a.get("title") or a.get("lang") or f"Доріжка {i + 1}")
             lang = {"ukr": "🇺🇦 ", "uk": "🇺🇦 ", "eng": "🇬🇧 ", "en": "🇬🇧 "}.get(a.get("lang") or "", "")
             tech = " · ".join(x for x in (_acodec(a) if a.get("codec") else "", _ch(a.get("channels"))) if x)
             ok = "" if not a.get("codec") else (" ✓ браузер грає" if a["codec"] in ("aac", "mp3")
@@ -1422,10 +1422,18 @@ async def kino_season_delete(request: Request, iid: int, s: int):
     return RedirectResponse(f"/kino/{other['iid']}?n={other['n']}" if other else "/kino", status_code=303)
 
 
+RE_RU_AUDIO = re.compile(r"\bАудио\b", re.I)
+
+
+def ua_track(name: str) -> str:
+    """Підпис доріжки з тегів файлу буває російським («Аудио 1») — на сайті скрізь «Звук»."""
+    return RE_RU_AUDIO.sub(lambda m: "Звук" if m.group(0)[0].isupper() else "звук", name or "")
+
+
 def audio_tracks(it, f: dict) -> list[dict]:
     """Доріжки серії з назвами студій: якщо у файлі доріжка без назви («Українська»), беремо студію з опису роздачі
     на Толоці (voices — по порядку доріжок). Лише коли кількість доріжок збігається і жодну не викинули."""
-    audio = [dict(a) for a in f.get("audio") or []]
+    audio = [dict(a, label=ua_track(a.get("label"))) for a in f.get("audio") or []]
     try:
         voices = json.loads(it["voices"] or "[]") if "voices" in it.keys() else []
     except ValueError:
@@ -1557,9 +1565,9 @@ async def pause_seeding(downloads: bool = False) -> int:
     q = kino_engine.qbit()
     states = UP_STATES + (DL_STATES if downloads else ())
     hs = [t["hash"] for t in await q.all() if (t.get("state") or "") in states]
-    await q.pause_many(hs)
     had = json.loads(core.db.meta(AUTO_KEY) or "[]")
-    core.db.set_meta(AUTO_KEY, json.dumps(sorted(set(had) | set(hs))))
+    core.db.set_meta(AUTO_KEY, json.dumps(sorted(set(had) | set(hs))))   # спершу запамʼятати: якщо відповідь qBittorrent загубиться, resume усе одно знає, що відновлювати
+    await q.pause_many(hs)
     return len(hs)
 
 
@@ -1621,6 +1629,43 @@ def watching_ping() -> None:
         _thr["task"] = asyncio.get_running_loop().create_task(_throttle_loop())
 
 
+PAUSE_RETRY = (20, 60, 180)                          # с до наступної спроби, якщо qBittorrent не відповів на паузу
+
+
+async def _auto_pause_step(deep: dict, busy: bool) -> None:
+    """Автопауза роздач при перевантаженому диску. Прапорці deep["up"]/deep["dl"] — лише після ВДАЛОЇ паузи;
+    збій (qBittorrent на мить мовчить) → повтор через PAUSE_RETRY зі зростанням, лічильник скидається при успіху."""
+    now = time.monotonic()
+    try:
+        if busy and core.db.meta(HOLD_KEY) != "1" and now >= deep.get("retry_at", 0):
+            try:
+                if _dw["run"] >= 2 and not deep.get("up"):
+                    n = await pause_seeding()
+                    deep["up"] = True
+                    deep["fails"] = 0
+                    core.log.warning("kino: диск не встигає (%s замірів) — зупинено %s торентів віддачі", _dw["run"], n)
+                    day = f"seedpause:{dt.datetime.now(core.TZ):%Y-%m-%d}"
+                    core.db.set_meta(day, str(int(core.db.meta(day) or 0) + 1))
+                elif _dw["run"] >= 8 and deep.get("up") and not deep.get("dl"):
+                    n = await pause_seeding(downloads=True)
+                    deep["dl"] = True
+                    deep["fails"] = 0
+                    core.log.warning("kino: диск досі не встигає — зупинено ще %s торентів", n)
+            except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+                deep["fails"] = deep.get("fails", 0) + 1
+                wait = PAUSE_RETRY[min(deep["fails"], len(PAUSE_RETRY)) - 1]
+                deep["retry_at"] = now + wait
+                core.log.warning("kino auto-pause: %s (спроба %s, повтор через %s с)", e, deep["fails"], wait)
+        if not busy and core.db.meta(HOLD_KEY) != "1" and core.db.meta(AUTO_KEY) not in ("", "[]", None):
+            n = await resume_seeding()
+            deep.clear()
+            core.log.warning("kino: ніхто не дивиться — відновлено %s торентів", n)
+        elif not busy:
+            deep.clear()                                   # сеанс перегляду скінчився: наступний збій знову почне з 20 с
+    except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+        core.log.warning("kino auto-pause: %s", e)
+
+
 async def _throttle_loop() -> None:
     q = kino_engine.qbit()
     ds = None
@@ -1629,24 +1674,7 @@ async def _throttle_loop() -> None:
         busy = time.monotonic() - _thr["last"] < 90 or any(r.peers for r in rooms.values())
         if busy:
             ds = disk_watch(ds)
-        try:                                             # диск не встигає — зупиняємо віддачу, а за ще 2 хв і докачування
-            if busy and core.db.meta(HOLD_KEY) != "1":
-                if _dw["run"] >= 2 and not deep.get("up"):
-                    deep["up"] = True
-                    n = await pause_seeding()
-                    core.log.warning("kino: диск не встигає (%s замірів) — зупинено %s торентів віддачі", _dw["run"], n)
-                    day = f"seedpause:{dt.datetime.now(core.TZ):%Y-%m-%d}"
-                    core.db.set_meta(day, str(int(core.db.meta(day) or 0) + 1))
-                elif _dw["run"] >= 8 and deep.get("up") and not deep.get("dl"):
-                    deep["dl"] = True
-                    n = await pause_seeding(downloads=True)
-                    core.log.warning("kino: диск досі не встигає — зупинено ще %s торентів", n)
-            if not busy and core.db.meta(HOLD_KEY) != "1" and core.db.meta(AUTO_KEY) not in ("", "[]", None):
-                n = await resume_seeding()
-                deep.clear()
-                core.log.warning("kino: ніхто не дивиться — відновлено %s торентів", n)
-        except (kino.KinoError, httpx.HTTPError, ValueError) as e:
-            core.log.warning("kino auto-pause: %s", e)
+        await _auto_pause_step(deep, busy)               # диск не встигає — зупиняємо віддачу, а за ще 2 хв і докачування
         ours = core.db.meta("qbit_throttle") == "1"      # ліміт увімкнули саме ми (не людина вручну)
         try:
             on = (await q.call("GET", "/transfer/speedLimitsMode")).text.strip() == "1"
@@ -2413,8 +2441,10 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
             except Exception:  # noqa: BLE001 — журнал не важливіший за вихід із кімнати
                 pass
         if room.peers:
-            await room.broadcast("leave")
-        elif room.pending == 0 and rooms.get(key) is room:
+            await room.broadcast("leave")              # мертвих отримувачів broadcast теж виписує з кімнати
+        # Перевіряємо ПІСЛЯ broadcast: він міг виписати останніх (мертвих) — інакше порожня кімната лишалась би в реєстрі.
+        # pending: хтось уже чекає hello на цьому ж об'єкті — кімнату не прибираємо з-під нього.
+        if not room.peers and room.pending == 0 and rooms.get(key) is room:
             rooms.pop(key, None)
             if not restarting:
                 rooms_save(force=True, drop=key)       # усі розійшлись самі — забуваємо
@@ -2829,7 +2859,8 @@ async def kino_torrents(request: Request):
             ts = await q.all()
         except (kino.KinoError, httpx.HTTPError, ValueError) as e:
             s, ts = None, []
-            parts.append(f'<p class="k-err">qBittorrent не відповів: {esc(str(e))}</p>')
+            core.log.warning("kino torrents: qBittorrent не відповів: %s", e)
+            parts.append('<p class="k-err">qBittorrent зараз не відповідає. Спробуй за кілька хвилин.</p>')
         try:
             tl = await kino.worker("GET", "/toloka_me", c)
         except (kino.KinoError, httpx.HTTPError) as e:
@@ -2845,8 +2876,8 @@ async def kino_torrents(request: Request):
                 + f' · {conns} з\'єднань')
         parts.append(
             '<section class="kt-hero" aria-label="Скачано і роздано"><div class="kt-big">'
-            f'<span class="kt-lbl">Співвідношення</span><b class="k-ratio {cls}">{f"{ratio:.2f}".replace(".", ",")}</b>'
-            '<span class="kt-cap">роздано / скачано за весь час</span></div>'
+            f'<span class="kt-lbl">Співвідношення qBittorrent (за весь час)</span><b class="k-ratio {cls}">{f"{ratio:.2f}".replace(".", ",")}</b>'
+            '<span class="kt-cap">роздано / скачано, лічильник qBittorrent</span></div>'
             '<div class="kt-split"><div class="kt-sides"><span><b>Роздали</b> '
             f'{kino.gb(ul)}</span><span><b>Скачали</b> {kino.gb(dl)}</span></div>'
             f'<div class="kt-two" aria-hidden="true"><i class="kt-u w{up_pct}"></i></div>'
@@ -2862,8 +2893,12 @@ async def kino_torrents(request: Request):
                          'якщо він впаде надто низько, акаунт можуть обмежити. Допомагає тримати скачане на роздачі '
                          'і відкрити порт для qBittorrent (зараз до нас майже ніхто не може підключитись).</div>')
     if "error" in tl:
-        why = "сесія на Толоці злетіла — перезайди в Jackett" if tl["error"] == "login" else tl["error"]
-        parts.append(f'<section class="card"><h2>Акаунт на Толоці</h2><p class="muted">Не вдалося взяти рейтинг: {esc(why)}</p></section>')
+        if tl["error"] == "login":
+            why = "Сесія на Толоці злетіла — перезайди в Jackett."
+        else:
+            core.log.warning("kino torrents: рейтинг Толоки не взято: %s", tl["error"])
+            why = "Толока зараз не відповідає. Спробуй за кілька хвилин."
+        parts.append(f'<section class="card"><h2>Акаунт на Толоці</h2><p class="muted">{esc(why)}</p></section>')
     else:
         rt = (tl.get("ratio") or "").split("(")[0].strip().replace(".", ",")
         try:
@@ -2879,7 +2914,7 @@ async def kino_torrents(request: Request):
         extra = tl["ratio"].split("(", 1)[1].rstrip(")") if "(" in tl.get("ratio", "") else ""
         parts.append(
             '<section class="kt-tol"><h2>Акаунт кіноклубу на Толоці</h2>'
-            f'<div class="kt-rt"><b>{esc(rt)}</b><span>рейтинг: (роздано + бонус) / скачано'
+            f'<div class="kt-rt"><b>{esc(rt)}</b><span>Рейтинг на Толоці: (роздано + бонус) / скачано'
             + (f' · {esc(extra)}' if extra else "") + f'</span></div>{scale_bar}'
             '<dl class="kt-nums">'
             f'<div><dt>Роздано</dt><dd>{esc(ua_size(tl["up"]))}<small>сьогодні {esc(ua_size(tl.get("up_today") or "—"))}</small></dd></div>'

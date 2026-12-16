@@ -149,6 +149,25 @@ def problems(h: dict | None, db) -> list[tuple[str, str]]:
     return out
 
 
+def watching_recently(db, secs: int = 600) -> bool:
+    """Хтось дивився за останні secs секунд: кінозал (kino_watch) або роздача (meta seedwatch:{hash}, її пише сайт
+    раз на ~15 с, поки йде перегляд, — у kino_watch роздачі не потрапляють)."""
+    now_ = time.time()
+    try:
+        if now_ - (db.q("SELECT MAX(ts) t FROM kino_watch")[0]["t"] or 0) <= secs:
+            return True
+        for r in db.q("SELECT value FROM meta WHERE key LIKE 'seedwatch:%'"):
+            try:
+                if any(now_ - (v.get("ts") or 0) <= secs for v in json.loads(r["value"] or "{}").values()):
+                    return True
+            except (ValueError, AttributeError, TypeError):
+                continue
+    except Exception as e:  # noqa: BLE001 — не знаємо, чи дивляться: безпечніше вважати, що так
+        print("srvmon watching:", e)
+        return True
+    return False
+
+
 @tasks.loop(minutes=10)
 async def alert_loop():
     db = _ctx["db"]
@@ -174,8 +193,7 @@ async def alert_loop():
             seen.pop(k, None)
             sent.pop(k, None)
     try:                                     # сайт могли перезапустити, поки роздачі стояли на автопаузі — відновити
-        stale = _ctx["db"].q("SELECT MAX(ts) t FROM kino_watch")
-        quiet = time.time() - (stale[0]["t"] or 0) > 600
+        quiet = not watching_recently(db)
         if quiet and db.meta("seed_hold") != "1" and db.meta("seed_paused") not in (None, "", "[]"):
             hs = json.loads(db.meta("seed_paused") or "[]")
             await _ctx["eng"].qbit().resume_many(hs)

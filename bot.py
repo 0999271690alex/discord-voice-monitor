@@ -4854,6 +4854,28 @@ def free_embed(games: list[dict], title: str) -> discord.Embed:
     return e
 
 
+FREE_PER_MSG = 10       # скільки ігор в одному повідомленні (free_embed показує не більше 10)
+FREE_MSGS_MAX = 3       # скільки повідомлень за один цикл: решта піде в наступному (не заливаємо канал при скиданні стану)
+
+
+async def free_send(channel, fresh: list[dict], posted: dict, now: int) -> int:
+    """Надіслати нові безкоштовні ігри пачками й позначити опублікованими лише те, що реально відправлено.
+    Збій — зупиняємось: решта (і невдала пачка) піде в наступному циклі. Повертає кількість позначених ігор."""
+    done = 0
+    for i in range(0, min(len(fresh), FREE_PER_MSG * FREE_MSGS_MAX), FREE_PER_MSG):
+        chunk = fresh[i:i + FREE_PER_MSG]
+        try:
+            await channel.send(embed=free_embed(chunk, "🎁 Роздають безкоштовно"),
+                               allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as e:
+            log.warning("free games send failed: %s", e)
+            break
+        for g in chunk:
+            posted[g["id"]] = now
+        done += len(chunk)
+    return done
+
+
 @tasks.loop(seconds=FREE_EVERY)
 async def free_poll():
     if not FREE_ON:
@@ -4868,7 +4890,7 @@ async def free_poll():
         key = f"free_posted:{guild.id}"
         saved = db.meta(key)
         posted = json.loads(saved) if saved is not None else old_posted.copy()
-        fresh = [g for g in games if g["now"] and g["id"] not in posted][:10]
+        fresh = [g for g in games if g["now"] and g["id"] not in posted]
         if fresh:
             s = db.settings(guild.id)
             channel = next((ch for ch in (bot.get_channel(i) for i in ((s["free_channel"], s["summary_channel"], s["log_channel"]) if s else ()) if i)
@@ -4876,13 +4898,10 @@ async def free_poll():
             if not channel:
                 continue
             try:
-                await channel.send(embed=free_embed(fresh, "🎁 Роздають безкоштовно"),
-                                   allowed_mentions=discord.AllowedMentions.none())
-            except discord.HTTPException as e:
-                log.warning("free games send failed: %s", e)
-            else:
-                for g in fresh:
-                    posted[g["id"]] = now
+                await free_send(channel, fresh, posted, now)
+            finally:       # навіть якщо збій не HTTPException (мережа, таймаут): вже надіслане не повторюємо через 3 год
+                db.set_meta(key, json.dumps({k: v for k, v in posted.items() if now - v < 90 * DAY}))
+            continue
         posted = {k: v for k, v in posted.items() if now - v < 90 * DAY}
         db.set_meta(key, json.dumps(posted))
 
