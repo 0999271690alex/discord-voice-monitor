@@ -191,7 +191,7 @@ def shell_plain(body: str) -> str:
     """ТВ, сторінки без меню (вхід): лише вміст і екранна клавіатура — смуги меню нема (єдиний виняток із правила меню вгорі)."""
     if on_tv():
         return f'<div class="kn kn-plain"><div class="kn-main">{body}</div></div>' + tv_sov()
-    logo = '<a class="kn-plainlogo" href="/kino"><span class="kn-k">К</span><span>Кінозал</span></a>'
+    logo = '<a class="kn-plainlogo" href="/kino" aria-label="Кінозал"><span class="kn-k">К</span><span>Кінозал</span></a>'
     return f'<div class="kn kn-plain"><div class="kn-main">{logo}{body}</div></div>'
 
 

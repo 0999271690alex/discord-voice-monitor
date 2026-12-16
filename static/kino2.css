@@ -659,9 +659,9 @@ html.tv .kn-hr, html.tv .kn-arr { display: none; }
 html.tv .kn-logo { order: 0; height: 44px; padding: 0 14px 0 4px; margin: 0 14px 0 0; border-radius: 999px; gap: 0; }
 html.tv .kn-logo .kn-k { width: 34px; height: 34px; line-height: 34px; margin-right: 10px; border-radius: 10px; font-size: 19px;
   background: #c6ef5f; color: #151a06; }
-html.tv .kn-logo .kn-l { font-size: 20px; }
-html.tv .kn-logo { flex: none; overflow: visible; }
-html.tv .kn-rin > a[href="/kino/manage"] { min-width: 44px; justify-content: center; }
+html.tv .kn-plainlogo > span:not(.kn-k) { display: none; }   /* те саме на сторінках без меню (вхід) */
+html.tv .kn-logo .kn-l { display: none; }                    /* на ТВ у шапці лише знак «К», без підпису: меню вміщується */
+html.tv .kn-logo { padding-right: 4px; }
 .kn-tab, .k-later { min-height: 44px; }
 .kn-back { display: inline-flex; align-items: center; min-height: 44px; }          /* підпис «Кінозал» не обрізається, коли меню тісне */
 html.tv .kn-rin > .kn-i { order: 1; }
@@ -959,6 +959,10 @@ html.tv .kn-back { display: none; }
 html.tv .kn-acts { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; margin-top: 16px; position: relative; }
 html.tv .kn-acts > * { margin-right: 10px; }
 html.tv .kn-menu { bottom: auto; top: 62px; left: 0; width: 360px; z-index: 30; }
+/* ⋯ у герої внизу екрана: меню вниз вилазить за екран і пункти не вибрати — на ТВ відкриваємо вгору */
+html.tv .kn-dots > .kn-menu { top: auto; bottom: 62px; max-height: 270px; overflow-y: auto; }
+/* фільм/серіал: меню справа від ⋯, щоб не закривати заголовок (сторінка роздачі — вгору, там вони не перетинаються) */
+html.tv .kn-stage:not(.kn-seedst) .kn-dots > .kn-menu { left: calc(100% + 12px); right: auto; top: auto; bottom: 0; }   /* герой на ТВ має overflow:hidden — не вище за вільне місце над кнопкою */
 html.tv .kn-menu .kn-mi { display: block; min-height: 48px; line-height: 48px; padding: 0 18px; font-size: 17px; border: 0; background: none; color: inherit;
   text-align: left; width: 100%; box-sizing: border-box; font-family: inherit; cursor: pointer; }
 html.tv .kn-menu .kn-mi:focus, html.tv .kn-menu .k-btn:focus { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); box-shadow: inset 0 0 0 3px var(--accent, #c6ef5f); }
