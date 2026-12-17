@@ -1782,6 +1782,12 @@ async def kino_pos(request: Request):
     if not kino_ok(uid) or not it or not (0 <= pos <= dur <= 6 * 3600) or n < 0:
         return JSONResponse({"ok": False}, status_code=403)
     now = int(time.time())
+    dg = d.get("dg")                     # соло: подія зависання їде разом із позицією (окремого ендпоінта нема)
+    if isinstance(dg, dict) and time.monotonic() - _diag_last_http.get(uid, -1e9) > 4:
+        if len(_diag_last_http) > 500:
+            _diag_last_http.clear()
+        if diag_log(uid, iid, n, request.headers.get("user-agent", ""), dg):
+            _diag_last_http[uid] = time.monotonic()
     ids = group_ids(iid) if n == movie_n(it) else [iid]
     pid = min(ids)                       # прогрес фільму в кількох версіях — під найменшим id групи
     watch_adopt(uid, pid, ids, n)
@@ -2228,6 +2234,69 @@ def roomlog(iid: int, n: int, uid: int, t: str, pos: float) -> None:
 _cids = itertools.count(1)
 
 
+_DIAG_KINDS = ("stall", "jump", "nosound", "seek")
+_DIAG_NUM = r"[0-9]{1,6}(?:\.[0-9])?"
+_DIAG_BUF = re.compile(rf"{_DIAG_NUM}-{_DIAG_NUM}(?:\|{_DIAG_NUM}-{_DIAG_NUM}){{0,5}}")
+_DIAG_FRAMES = re.compile(r"[0-9]{1,9}/[0-9]{1,9}")
+_DIAG_HLS = re.compile(r"[A-Za-z0-9/:.\-]{1,24}")
+_DIAG_WHY = re.compile(r"[A-Za-z0-9_\-]{0,20}")
+_diag_last_http: dict[int, float] = {}
+
+
+def diag_num(x, lo: float = -99999.0, hi: float = 99999.0) -> float:
+    """Число з клієнта: bool, NaN і не-числа дають 0."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or x != x:
+        return 0.0
+    try:
+        return max(lo, min(float(x), hi))
+    except OverflowError:                              # величезне ціле (10**400) не вміщується в float
+        return 0.0
+
+
+def diag_text(d) -> str | None:
+    """Хвіст рядка журналу «kino diag» з даних плеєра. Усе, що не число чи не з білого списку символів, відкидається
+    (ні \\n, ні керівних символів у журнал не потрапить); довжина ≤ 200. None — тип невідомий."""
+    if not isinstance(d, dict) or d.get("k") not in _DIAG_KINDS:
+        return None
+    k = d["k"]
+    w = d.get("w")
+    why = w if isinstance(w, str) and _DIAG_WHY.fullmatch(w) else ""
+    secs, pos = diag_num(d.get("v")), int(diag_num(d.get("pos"), 0, 86400))
+    if k in ("stall", "seek") and "b" in d:           # подія зависання: з буфером і кадрами
+        buf = d.get("b")
+        buf = buf if isinstance(buf, str) and _DIAG_BUF.fullmatch(buf) else "?"
+        out = f"{k} {max(0.0, secs):.1f}с на {pos}с буфер {buf} край={'так' if d.get('e') in (1, True) else 'ні'}"
+        fr = d.get("f")
+        if isinstance(fr, str) and _DIAG_FRAMES.fullmatch(fr):
+            out += f" кадри {fr}"
+        hl = d.get("h")
+        if isinstance(hl, str) and _DIAG_HLS.fullmatch(hl):
+            out += f" hls {hl}"
+        rs, ns = d.get("rs"), d.get("ns")
+        if type(rs) is int and 0 <= rs <= 4 and type(ns) is int and 0 <= ns <= 3:
+            out += f" rs={rs} ns={ns}"
+        if why:
+            out += f" ({why})"
+        return out[:200]
+    return f"{k} {secs:+.1f}с ({why}) на {pos}с"[:200]
+
+
+def diag_log(uid: int, iid, n, ua: str, d) -> bool:
+    """Одна діагностика плеєра → журнал і лічильники для щоденного звіту. True — записано."""
+    tail = diag_text(d)
+    if tail is None:
+        return False
+    day = f"{dt.datetime.now(core.TZ):%Y-%m-%d}"
+    kinds = [d["k"]] + (["seedweb"] if str(d.get("w") or "").startswith("seedweb") else [])
+    for kind in kinds:                                 # лічильники для щоденного звіту
+        dkey = f"diag:{day}:{kind}"
+        core.db.set_meta(dkey, int(core.db.meta(dkey) or 0) + 1)
+    dev = "ТВ" if "kinotv" in ua.lower() or "okhttp" in ua.lower() else ("телефон" if "Mobile" in ua else "ПК")
+    nick = re.sub(r"[\x00-\x1f\x7f\u2028\u2029]", " ", str(W.dirs.name(uid)))[:32]     # нік — теж у журнал: без переносів рядка
+    core.log.warning("kino diag k%s/%s %s %s %s", iid, n, nick, dev, tail)
+    return True
+
+
 async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
     """Один глядач у кімнаті: стан грає/пауза/позиція — спільний. live — кінозал (бот, реакції), не роздача."""
     iid, n = key
@@ -2279,20 +2348,8 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 continue
             now = time.monotonic()
             if t == "diag":                            # плеєр каже: чекав завантаження / стрибав — у журнал
-                if now - last_diag > 1.5 and d.get("k") in ("stall", "jump", "nosound"):
+                if now - last_diag > 1.5 and diag_log(uid, iid, n, ws.headers.get("user-agent", ""), d):
                     last_diag = now
-                    day = f"{dt.datetime.now(core.TZ):%Y-%m-%d}"
-                    kinds = [d["k"]] + (["seedweb"] if str(d.get("w") or "").startswith("seedweb") else [])
-                    for kind in kinds:                         # лічильники для щоденного звіту
-                        dkey = f"diag:{day}:{kind}"
-                        core.db.set_meta(dkey, int(core.db.meta(dkey) or 0) + 1)
-                    ua = ws.headers.get("user-agent", "")
-                    dev = "ТВ" if "kinotv" in ua.lower() or "okhttp" in ua.lower() else (
-                        "телефон" if "Mobile" in ua else "ПК")
-                    val = d.get("v") if isinstance(d.get("v"), (int, float)) else 0
-                    core.log.warning("kino diag k%s/%s %s %s %s %+.1fс (%s) на %sс", iid, n, W.dirs.name(uid), dev,
-                                  d["k"], max(-99999.0, min(float(val), 99999.0)), str(d.get("w") or "")[:20],
-                                  int(clamp(d.get("pos"))))
                 continue
             stamps = [s for s in stamps if now - s < 5] + [now]
             if len(stamps) > 20:                       # хтось клацає як скажений — ігноруємо

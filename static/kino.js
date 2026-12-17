@@ -423,6 +423,9 @@ function kinoSeekSteps(seekBy) {
       else { toast('Не вдалося відтворити — спробуй VLC'); }
     });
     h.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, function () { pickAudio(); });
+    h.on(window.Hls.Events.FRAG_LOADED, function (e, d) {      // для діагностики зависань: останній завантажений фрагмент
+      if (d && d.frag && h === hls && typeof d.frag.sn === 'number') lastFrag = 'F' + d.frag.sn;
+    });
   }
   if (window.Hls && window.Hls.isSupported()) {
     startHls(src, resume);
@@ -724,11 +727,67 @@ function kinoSeekSteps(seekBy) {
     lastDiag = performance.now();
     send({ t: 'diag', k: kind, v: Math.round(val * 10) / 10, w: String(why || '').slice(0, 20), pos: Math.round(v.currentTime) });
   }
-  var waitFrom = 0;
-  v.addEventListener('waiting', function () { if (!v.seeking && !jumping && !swQuiet()) waitFrom = performance.now(); });
-  v.addEventListener('playing', function () {
-    if (waitFrom) { var w = (performance.now() - waitFrom) / 1000; waitFrom = 0; if (w > 0.3) diag('stall', w, 'buffer'); }
+  // Зависання (waiting → playing) довше 1 с: у журнал сервера з картиною буфера — «стоїть там, де кінчається скачане».
+  // seek — зависання після перемотки (людина чи кімната), stall — саме посеред перегляду. Початкове завантаження
+  // (до першого playing) і перемикання якості не рахуємо. Не частіше 1 разу на 5 с і 20 разів за перегляд.
+  var stFrom = 0, stSeek = false, stSnap = null, stSent = 0, stLast = -1e9, started = false, lastFrag = '';
+  function bufInfo() {
+    var parts = [], edge = 0, ct = v.currentTime || 0, b = v.buffered;
+    try {
+      for (var i = 0; i < b.length && i < 6; i++) {
+        var s = b.start(i), e = b.end(i);
+        parts.push(Math.round(s) + '-' + Math.round(e));
+        if (ct >= s - 0.1 && ct <= e + 0.1 && e - ct <= 0.5) edge = 1;
+      }
+    } catch (x) {}
+    return { b: parts.join('|') || '0-0', e: edge };
+  }
+  function stallSnap() {
+    var s = bufInfo(), q = null;
+    try { q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null; } catch (x) {}
+    s.f = q ? (q.droppedVideoFrames | 0) + '/' + (q.totalVideoFrames | 0) : '';
+    s.pos = Math.round(v.currentTime || 0);
+    s.rs = v.readyState; s.ns = v.networkState;
+    var h = '';
+    if (hls) { try { h = 'L' + hls.currentLevel + (lastFrag ? '/' + lastFrag : ''); } catch (x) {} }
+    s.h = h;
+    return s;
+  }
+  function stallSend(secs, kind, s) {
+    var now = performance.now();
+    if (stSent >= 20 || now - stLast < 5000) return;
+    stSent++; stLast = now;
+    var o = { k: kind, v: Math.round(secs * 10) / 10, w: 'buffer', pos: s.pos, b: s.b, e: s.e, rs: s.rs, ns: s.ns };
+    if (s.f) o.f = s.f;
+    if (s.h && /^[A-Za-z0-9\/:.\-]{1,24}$/.test(s.h)) o.h = s.h;
+    if (room && ws && ws.readyState === 1) { o.t = 'diag'; send(o); return; }
+    if (room) return;
+    var d = isFinite(v.duration) && v.duration > 0 ? v.duration : dur0;
+    if (!d || v.currentTime < 2) return;
+    try {
+      fetch('/kino/api/pos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+        body: JSON.stringify({ iid: iid, n: n, pos: Math.min(v.currentTime, d), dur: d, dg: o }) }).catch(function () {});
+    } catch (x) {}
+  }
+  v.addEventListener('waiting', function () {
+    if (!started || stFrom || swQuiet() || document.hidden) return;     // у фоновій вкладці не міряємо
+    stFrom = performance.now();
+    stSeek = !!(v.seeking || jumping);
+    stSnap = stallSnap();
   });
+  v.addEventListener('seeking', function () { if (stFrom) stSeek = true; });
+  v.addEventListener('playing', function () {
+    var first = !started;
+    started = true;
+    if (!stFrom || first) { stFrom = 0; return; }
+    var w = (performance.now() - stFrom) / 1000, kind = stSeek ? 'seek' : 'stall', s = stSnap;
+    stFrom = 0; stSnap = null;
+    if (w > 1.0 && s && !document.hidden && !swQuiet()) stallSend(w, kind, s);
+  });
+  function stallDrop() { stFrom = 0; stSnap = null; }
+  v.addEventListener('pause', stallDrop);
+  v.addEventListener('ended', stallDrop);
+  v.addEventListener('emptied', function () { stallDrop(); started = false; });
   function local(type) {               // своя дія: одразу оновлюємо стан, щоб не «відскакувало»
     if (!room || !st) return;
     st = { playing: type === 'play' ? true : type === 'pause' ? false : st.playing, pos: v.currentTime, recv: performance.now() };
