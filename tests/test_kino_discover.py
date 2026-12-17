@@ -40,12 +40,13 @@ class DiscoverTests(unittest.TestCase):
             spec.loader.exec_module(module)
             sections = asyncio.run(module.collections(123))
         self.assertEqual(db.args, (123,))
-        self.assertEqual(len(sections), 8)
-        self.assertIsNone(sections[2]["items"])
-        movie = sections[0]["items"]
+        by = {s["key"]: s for s in sections}
+        self.assertEqual(len(sections), 11)
+        self.assertIsNone(by["top"]["items"])
+        movie = by["new"]["items"]
         self.assertEqual(len(movie), 1)
         self.assertEqual((movie[0]["iid"], movie[0]["state"], movie[0]["year"]), (10, "ready", 2024))
-        series = sections[6]["items"][0]
+        series = by["series"]["items"][0]
         self.assertEqual((series["kind"], series["iid"], series["year"]), ("series", None, 2023))
 
     def test_selection_uses_ukrainian_release_and_vote_thresholds(self):

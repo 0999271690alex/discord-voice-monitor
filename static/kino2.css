@@ -98,6 +98,12 @@ body.kn-light .kn-ghost { background: rgba(0, 0, 0, .08); }
   color: var(--bg); font-size: 13px; font-weight: 400; line-height: 1.5; padding: 12px 14px; border-radius: 10px;
   box-shadow: 0 8px 30px rgba(0, 0, 0, .4); text-align: left; letter-spacing: 0; text-transform: none; }
 .kn-q:hover [role=tooltip], .kn-q:focus [role=tooltip] { display: block; }
+/* сайт: ціль «?» = 44×44 (сам елемент), кружок 24 px малюється зсередини; зовнішні відступи компенсують розмір */
+html:not(.tv) .kn-q { width: 44px; height: 44px; border: 0; margin: -10px -10px -10px -4px; }
+html:not(.tv) .kn-q::before { content: ""; position: absolute; top: 50%; left: 50%; width: 24px; height: 24px; margin: -12px 0 0 -12px;
+  border: 1px solid currentColor; border-radius: 50%; box-sizing: border-box; }
+html:not(.tv) .kn-q:focus-visible { outline: none; }
+html:not(.tv) .kn-q:focus-visible::before { outline: 3px solid var(--accent); outline-offset: 3px; }
 
 /* ── секції й картки ── */
 .kn-sec { margin-top: 36px; }
@@ -324,6 +330,7 @@ html.app .kn-seedst .k-seed1 { display: none; }
 .kn-danger { color: #ff9b8f; }
 .kn-menu .k-del { margin: 0; border-top: 1px solid var(--line); padding-top: 4px; }
 .kn-later { padding: 2px 0; }
+html:not(.tv) .kn-menu .k-later, html:not(.tv) .kn-menu .k-btn { min-height: 44px; }
 .kn-later form { margin: 0; }
 .kn-later button { width: 100%; text-align: left; background: none; border: 0; color: inherit; font: inherit; font-size: 15px;
   min-height: 44px; padding: 0 12px; border-radius: 10px; cursor: pointer; }
@@ -1408,3 +1415,115 @@ html.tv .k-ext a, html.tv a.kn-ext { min-height: 48px; }
 .kn-fr-all > summary::-webkit-details-marker { display: none; }
 .kn-fr-all[open] > summary { margin-bottom: 12px; }
 .kn-fr-all[open] > ul { margin-top: 0; }
+
+/* ═══ Добірки, сторінка фільму, сторінка з TMDB: спокійніший вигляд (методика unslop).
+   Лише сайт: усе, що змінює розкладку, — під html:not(.tv); на ТВ діють попередні правила. ═══ */
+.kn-cs { font-variant-numeric: tabular-nums; }
+.kn-cs .kn-star, .kn-cs .kn-wait { color: var(--text-2); }
+/* «квиток» — лише для «є в кінозалі» (можна дивитись зараз); вирізи з боків */
+.kn-stub { position: absolute; left: 8px; bottom: 8px; z-index: 1; display: inline-flex; align-items: center; height: 24px; padding: 0 10px;
+  border-radius: 4px; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 600; line-height: 1;
+  -webkit-mask: radial-gradient(circle 4px at 0 50%, #0000 97%, #000) left / 51% 100% no-repeat,
+                radial-gradient(circle 4px at 100% 50%, #0000 97%, #000) right / 51% 100% no-repeat;
+          mask: radial-gradient(circle 4px at 0 50%, #0000 97%, #000) left / 51% 100% no-repeat,
+                radial-gradient(circle 4px at 100% 50%, #0000 97%, #000) right / 51% 100% no-repeat; }
+/* розділювачі груп між блоками рядків */
+.kn-grp { display: flex; align-items: center; gap: 12px; margin: 48px 0 -16px; color: var(--text-3); font-size: 13px; }
+.kn-grp::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.kn-pill { color: rgba(255, 255, 255, .85); font-weight: 500; }
+.kn-lt-short { display: none; }
+.kn-fcard { margin: 0; }
+html:not(.tv) .kn-u .kn-s2 { margin-top: 40px; }
+html:not(.tv) .kn-u .kn-s2 h2 { font-size: 20px; font-weight: 600; margin: 0 0 12px; }
+html:not(.tv) .kn-u .kn-grp + .kn-s2 { margin-top: 40px; }
+.kn-sh2 { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 12px; }
+html:not(.tv) .kn-u .kn-s2 .kn-sh2 h2, html:not(.tv) .kn-u .kn-sh2 h2 { margin: 0; }
+.kn-sh2 .kn-cs { font-size: 13px; }
+/* рядки карток і акторів: гортаються, згасають справа, картки прилипають */
+html:not(.tv) .kn-rowx { gap: 16px; padding-bottom: 8px; scroll-snap-type: x proximity; scroll-padding-inline-end: 48px; }
+/* кільце фокуса першої картки не обрізається зверху й зліва: відступ усередині, мінус зовні */
+html:not(.tv) .kn-rowx { padding-top: 6px; padding-left: 6px; margin-top: -6px; margin-left: -6px; scroll-padding-inline-start: 6px; }
+html:not(.tv) .kn-rowx > .kn-card, html:not(.tv) .kn-cast.kn-rowx > li { scroll-snap-align: start; }
+html:not(.tv) .kn-rowx.kn-more-r { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); }
+/* актори: коло 76 px, рядок із гортанням, без фото — ініціали */
+html:not(.tv) .kn-cast { flex-wrap: nowrap; overflow-x: auto; gap: 16px; padding-bottom: 8px; }
+html:not(.tv) .kn-cast li { flex: none; }
+html:not(.tv) .kn-cast b { display: block; min-height: 2.4em; }   /* імена в 1–2 рядки: ролі нижче стоять рівно */
+.kn-cast b { font-weight: 500; }
+.kn-cast .kn-ceps { color: var(--text-3); }
+.kn-noface { font-family: var(--font, sans-serif); font-size: 22px; font-weight: 500; color: var(--text-2); }
+.kn-more2 { margin-top: 4px; color: var(--text-2); font-size: 14px; }
+/* банер: рік поруч із назвою, два рядки під нею */
+.kn-yr { font-family: var(--font, sans-serif); font-weight: 400; font-size: .5em; color: rgba(255, 255, 255, .7); margin-left: 12px; vertical-align: .35em; }
+.kn-ffacts .kn-meta2 { font-size: 14px; color: rgba(255, 255, 255, .7); margin: 0; }
+.kn-ffacts .kn-meta2 a { color: inherit; }
+.kn-ffacts .kn-meta2 a:hover { text-decoration: underline; }
+.kn-ffacts .kn-meta2 a.kn-ext { margin: -10px 0; }
+/* «Про фільм»: зліва опис і гасло, справа картка фактів */
+.kn-about { display: grid; grid-template-columns: minmax(0, 640px) minmax(240px, 320px); gap: 24px 48px; align-items: start; }
+.kn-about.one { grid-template-columns: minmax(0, 560px); gap: 16px; }
+.kn-panes .kn-about .kn-lead { margin: 0; font-size: 16px; }
+.kn-about .kn-quote { margin: 16px 0 0; color: var(--text-2); font-size: 16px; }
+.kn-about > div > .kn-quote:first-child { margin-top: 0; }
+.kn-pane > .kn-about { margin-bottom: 40px; }
+.kn-fcard { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-size: 14px; padding: 16px 20px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+.kn-fcard dt { color: var(--text-3); }
+.kn-fcard dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+html:not(.tv) .kn-pane > section.kn-s2 { max-width: none; }
+/* оцінка 1–10: одна смуга з поділками, лайм лише на вибраній цифрі */
+html:not(.tv) .kn-panes .k-rbtns { display: flex; gap: 0; height: 46px; box-sizing: border-box; max-width: 640px; margin: 4px 0 8px;
+  border: 1px solid var(--line-2); border-radius: 10px; overflow: hidden; }
+html:not(.tv) .kn-panes .k-rbtns button { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 0; border: 0; border-left: 1px solid var(--line);
+  border-radius: 0; background: none; color: var(--text-2); font: inherit; font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums;
+  transition: background-color .15s var(--ease), color .15s var(--ease); }
+html:not(.tv) .kn-panes .k-rbtns button:first-child { border-left: 0; }
+html:not(.tv) .kn-panes .k-rbtns button:hover { background: var(--surface-2); color: var(--text); border-color: var(--line); }
+html:not(.tv) .kn-panes .k-rbtns button.on { background: none; color: var(--text-2); border-color: var(--line); }
+html:not(.tv) .kn-panes .k-rbtns button.on:hover { background: var(--surface-2); color: var(--text); }
+html:not(.tv) .kn-panes .k-rbtns button[aria-pressed="true"], html:not(.tv) .kn-panes .k-rbtns button[aria-pressed="true"]:hover {
+  background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+html:not(.tv) .kn-panes .k-rbtns button:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+/* сторінка з TMDB: роздачі — список із тонкими лініями; лайм лише на рекомендованій */
+.kn-best { color: var(--accent); font-weight: 600; }
+html:not(.tv) .kn-rlist { display: block; max-width: 980px; margin: 0; padding: 0; list-style: none; }
+html:not(.tv) .kn-rlist > .k-rel { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 16px 0;
+  border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; }
+html:not(.tv) .kn-rlist > .k-rel:first-child { border-top: 0; }
+html:not(.tv) .kn-rlist .k-rel > div:first-child { display: grid; gap: 4px; min-width: 0; }
+html:not(.tv) .kn-rlist .k-rel b { font-weight: 600; overflow-wrap: anywhere; }
+html:not(.tv) .kn-rlist .k-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+html:not(.tv) .kn-rlist .k-acts form { margin: 0; }
+html:not(.tv) .kn-rlist .k-rel button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 18px;
+  border: 0; border-radius: 999px; background: rgba(128, 128, 128, .2); color: inherit; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+html:not(.tv) .kn-rlist .k-rel button:hover { background: rgba(128, 128, 128, .32); }
+html:not(.tv) .kn-rlist .kn-bestrel .k-get button { background: var(--accent); color: var(--accent-ink); }
+html:not(.tv) .kn-rlist .kn-bestrel .k-get button:hover { filter: brightness(1.06); }
+html:not(.tv) .kn-rlist .k-rel button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+html:not(.tv) .kn-rlist .k-rel svg { flex: none; }
+@media (max-width: 760px) {
+  html:not(.tv) .kn-u .kn-s2 h2 { font-size: 18px; }
+  html:not(.tv) .kn-grp { margin-top: 40px; }
+  .kn-about { grid-template-columns: 1fr; }
+  html:not(.tv) .kn-rlist > .k-rel { grid-template-columns: 1fr; }
+  html:not(.tv) .kn-panes .k-rbtns button { font-size: 14px; }
+}
+/* телефон: оцінка сіткою 5×2 — цілі не менше 44×44 */
+@media (max-width: 480px) {
+  html:not(.tv) .kn-panes .k-rbtns { display: grid; grid-template-columns: repeat(5, 1fr); height: auto; max-width: none; }
+  html:not(.tv) .kn-panes .k-rbtns button { min-height: 48px; font-size: 16px; }
+  html:not(.tv) .kn-panes .k-rbtns button:nth-child(5n+1) { border-left: 0; }
+  html:not(.tv) .kn-panes .k-rbtns button:nth-child(n+6) { border-top: 1px solid var(--line); }
+}
+/* телефон: три кнопки банера з TMDB — в один рядок; «Подивитись пізніше» коротко */
+@media (max-width: 640px) {
+  html:not(.tv) .kn-hero .kn-acts { flex-wrap: nowrap; }
+  .kn-hero .kn-acts .kn-btn { padding: 0 12px; gap: 6px; font-size: 14px; }
+  .kn-hero .kn-acts .kn-f { min-width: 0; }
+  .kn-lt-long { display: none; }
+  .kn-lt-short { display: inline; }
+}
+@media (prefers-reduced-motion: reduce) { html:not(.tv) .kn-panes .k-rbtns button { transition: none; } }
+html:not(.tv) .kn-panes.kn-u .card > h2 { font-family: var(--display, serif); font-size: 20px; font-weight: 600; margin: 0 0 12px; }
+@media (max-width: 760px) { html:not(.tv) .kn-panes.kn-u .card > h2 { font-size: 18px; } }

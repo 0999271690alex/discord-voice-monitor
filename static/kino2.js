@@ -272,10 +272,43 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     });
   }
 
+  // ── рядки, що гортаються (добірки, актори, «Схоже»): згасання справа, поки є що гортати ──
+  var rowsX = document.querySelectorAll('.kn-rowx');
+  if (rowsX.length) {
+    var fadeRow = function (el) {
+      el.classList.toggle('kn-more-r', el.scrollWidth - el.clientWidth - el.scrollLeft > 1);
+    };
+    rowsX.forEach(function (el) {
+      el.addEventListener('scroll', function () { fadeRow(el); }, { passive: true });
+      fadeRow(el);
+    });
+    var fadeAll = function () { rowsX.forEach(fadeRow); };
+    window.knFadeRows = fadeAll;                       // вкладки (інший блок) перераховують згасання після показу
+    window.addEventListener('resize', fadeAll);
+    window.addEventListener('load', fadeAll);          // шрифти й картинки довантажились — ширини змінились
+  }
+
+  // ── оцінка 1–10: після перемальовування блоку (kino.js) фокус повертається на ту саму цифру ──
+  var rateBox = document.getElementById('krate');
+  if (rateBox && window.MutationObserver) {
+    var rateWant = null, rateAt = 0;
+    rateBox.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('button[data-s]') : null;
+      if (b) { rateWant = b.getAttribute('data-s'); rateAt = Date.now(); }
+    }, true);
+    new MutationObserver(function () {
+      if (rateWant === null) return;
+      var want = rateWant; rateWant = null;
+      if (Date.now() - rateAt > 8000) return;
+      var nb = rateBox.querySelector('button[data-s="' + want + '"]');
+      if (nb) nb.focus();
+    }).observe(rateBox, { childList: true });
+  }
+
   // ── варіанти з Толоки на сторінці з TMDB ──
   var rels = document.getElementById('knrels');
   if (rels) {
-    var u = '/kino/api/trels?q=' + encodeURIComponent(rels.dataset.q) + (rels.dataset.y ? '&y=' + rels.dataset.y : '');
+    var u = '/kino/api/trels?q=' + encodeURIComponent(rels.dataset.q) + (rels.dataset.y ? '&y=' + rels.dataset.y : '') + '&s=1';
     fetch(u, { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
       .then(function (j) { rels.innerHTML = j.html || ''; })
@@ -553,6 +586,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
         if (on && focus) t.focus();
       });
       document.querySelectorAll('.kn-pane').forEach(function (p) { p.hidden = p.dataset.pane !== k; });
+      if (window.knFadeRows) window.knFadeRows();         // ряд у щойно показаній вкладці: раніше мав scrollWidth 0
       if (window.knScrlRefresh) window.knScrlRefresh();      // блок прокрутки ловить фокус, лише коли є що гортати
     };
     tabs.forEach(function (t, i) {

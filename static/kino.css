@@ -418,21 +418,59 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
 .k-seeddrop .k-x { width: 100%; }
 .k-qhelp { margin-left: auto; font-weight: 400; font-size: .75rem; color: var(--k-t3); }
 
-/* 📖 довідник якості */
-.kg-toc { columns: 2 220px; margin: 8px 0 0; }
-.kg-toc li { margin: 3px 0; }
-.kg-sec > summary { cursor: pointer; list-style: none; }
+/* Довідка /kino/quality (kinoguide.py). Каркас: «Коротко» → групи → розділи; на ПК зміст збоку, усе розгорнуто (kino.js). */
+.kg-lede { margin: 8px 0 0; color: var(--k-t2); font-size: 16px; }
+.head.kn-lh:has(+ .kg-doc) { border-bottom: 0; }
+.kg-doc { margin-top: 32px; }
+.kg-text { max-width: 680px; font-size: 16px; line-height: 1.6; }
+.kg-nav, .kg-chips { display: none; }
+.kg-nb { white-space: nowrap; }
+.kg-nav ol { list-style: none; margin: 0; padding: 0; }
+.kg-nav a { display: block; padding: 6px 12px; border-left: 2px solid var(--k-line); color: var(--k-t2); font-size: 14px;
+  line-height: 1.4; text-decoration: none; }
+.kg-nav a:hover { color: inherit; }
+.kg-nav a[aria-current] { color: inherit; border-left-color: var(--k-accent); }
+.kg-nav a:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 2px; border-radius: 4px; }
+.kg-ng { margin: 20px 0 6px; color: var(--k-t3); font-size: 13px; }
+.kg-ng:first-child { margin-top: 0; }
+
+/* «Коротко» — єдина картка на сторінці: відповідь, по яку найчастіше приходять */
+.kg-short { padding: 20px 24px; background: var(--k-s1); border: 1px solid var(--k-line); border-radius: 14px; }
+.kg-short h2 { margin: 0 0 8px; font: 600 18px/1.3 var(--font, inherit); }
+.kg-short ul { margin: 0; padding-left: 20px; }
+.kg-short li { margin: 4px 0; }
+
+/* групи: тихий підпис із лінією */
+.kg-grp { display: flex; align-items: center; gap: 12px; margin: 48px 0 8px; color: var(--k-t3); font: 400 13px/1.3 var(--font, inherit); }
+.kg-grp::after { content: ""; flex: 1; height: 1px; background: var(--k-line); }
+
+/* розділ: рядок акордеона 48 px зі стрілкою праворуч, заголовок 17 px / 600 */
+.kg-sec { border-bottom: 1px solid var(--k-line); scroll-margin-top: 12px; }
+.kg-sec > summary { display: flex; align-items: center; min-height: 48px; padding: 4px 0; cursor: pointer; list-style: none; }
 .kg-sec > summary::-webkit-details-marker { display: none; }
-.kg-sec > summary h2 { display: inline; }
-.kg-sec > summary::before { content: "▸ "; color: var(--k-t3); }
-.kg-sec[open] > summary::before { content: "▾ "; }
-.kg-sec > summary:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 4px; border-radius: 6px; }
-.kg-sec p, .kg-sec ul { line-height: 1.55; }
-.kg-t { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: .92em; display: block; overflow-x: auto; }
-.kg-t th, .kg-t td { padding: 6px 10px; border-bottom: 1px solid var(--k-line2); text-align: left; vertical-align: top; }
-.kg-t th { color: var(--k-t2); font-weight: 600; }
-.kg-res { position: relative; aspect-ratio: 16 / 9; max-width: 520px; margin: 12px 0; }
-.kg-res i { position: absolute; left: 0; bottom: 0; border: 2px solid var(--k-accent); border-radius: 4px;
+.kg-sec > summary::after { content: ""; flex: none; width: 8px; height: 8px; margin: 0 6px 0 auto; border: solid var(--k-t3);
+  border-width: 0 2px 2px 0; transform: rotate(45deg) translateY(-2px); transition: transform .15s; }
+.kg-sec[open] > summary::after { transform: rotate(-135deg) translateY(-2px); }
+.kg-sec > summary:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 2px; border-radius: 6px; }
+.kg-sec h3 { margin: 0; font: 600 17px/1.35 var(--font, inherit); }
+.kg-b { padding: 4px 0 24px; }
+.kg-b p, .kg-b ul { margin: 0 0 12px; }
+.kg-b li { margin: 4px 0; }
+.kg-b ul { padding-left: 20px; }
+
+/* таблиці: цифри рівно, заголовки тихі */
+.kg-t { border-collapse: collapse; width: 100%; margin: 12px 0 16px; font-size: 15px; font-variant-numeric: tabular-nums; }
+.kg-t th, .kg-t td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--k-line); text-align: left; vertical-align: top; }
+.kg-t thead th, .kg-t:not(.kg-dev) tr:first-child th { color: var(--k-t3); font-weight: 500; font-size: 13px; }
+.kg-t tbody th { font-weight: 500; }
+.kg-t small { display: block; color: var(--k-t3); font-size: 13px; line-height: 1.35; }
+.kg-y { color: inherit; }
+.kg-n { color: var(--k-t3); }
+.kg-m { color: var(--k-t2); }
+
+/* схема роздільностей і кольорова розмітка назви релізу — лишаються */
+.kg-res { position: relative; aspect-ratio: 16 / 9; max-width: 440px; margin: 12px 0; }
+.kg-res i { position: absolute; left: 0; bottom: 0; border: 1px solid var(--k-accent); border-radius: 4px;
   font-style: normal; font-size: .75rem; padding: 2px 5px; color: var(--k-t2); background: var(--k-soft); }
 .kg-res .r4 { width: 100%; height: 100%; } .kg-res .r3 { width: 67%; height: 67%; }
 .kg-res .r2 { width: 50%; height: 50%; } .kg-res .r1 { width: 33%; height: 33%; } .kg-res .r0 { width: 19%; height: 19%; }
@@ -446,9 +484,48 @@ h2 .muted.small { font-weight: 400; margin-left: 8px; }
 .kg-name .c5, .kg-legend .c5 { background: rgba(240, 90, 120, .28); }
 .kg-name .c6, .kg-legend .c6 { background: rgba(80, 190, 120, .28); }
 .kg-name .c7, .kg-legend .c7 { background: rgba(60, 190, 200, .28); }
-.kg-gl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; }
-.kg-gl dt { font-weight: 700; } .kg-gl dd { margin: 0; }
-@media (min-width: 1280px) { .kg-sec { font-size: 1.05rem; } }
+.kg-gl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.kg-gl dt { font-weight: 600; } .kg-gl dd { margin: 0; }
+
+/* ПК (не ТВ): зміст ліворуч (липкий), усі розділи розгорнуто — читається як стаття, якорі ведуть одразу на текст */
+@media (min-width: 1100px) {
+  html:not(.tv) .kg-doc { display: grid; grid-template-columns: 232px minmax(0, 680px); gap: 56px; align-items: start; }
+  html:not(.tv) .kg-nav { display: block; position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-y: auto; }
+  html:not(.tv) .kg-sec { border-bottom: 0; scroll-margin-top: 24px; }
+  html:not(.tv) .kg-sec > summary { min-height: 0; padding: 32px 0 8px; }
+  html:not(.tv) .kg-sec h3 { font-size: 20px; }
+  html:not(.tv) .kg-grp + .kg-sec > summary { padding-top: 8px; }
+}
+
+/* клас kg-wide ставить kino.js, коли розділи розгорнуто назавжди (ПК): без JS summary лишаються звичайними */
+html.kg-wide .kg-sec > summary { pointer-events: none; cursor: default; }
+html.kg-wide .kg-sec > summary::after { display: none; }
+
+/* планшет: зміст збоку не вміщається — смуга-чіпи над розділами, гортається вбік */
+@media (min-width: 761px) and (max-width: 1099px) {
+  html:not(.tv) .kg-chips { display: flex; gap: 8px; margin: 0 0 20px; padding: 2px 0 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  html:not(.tv) .kg-chips a { flex: none; display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border: 1px solid var(--k-line);
+    border-radius: 22px; color: var(--k-t2); font-size: 14px; text-decoration: none; white-space: nowrap; }
+  html:not(.tv) .kg-chips a:hover { color: inherit; }
+  html:not(.tv) .kg-chips a:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 2px; }
+}
+
+/* телефон: таблиця «хто що грає» — по картці на пристрій (2×2), без горизонтальної прокрутки */
+@media (max-width: 760px) {
+  .kg-doc { margin-top: 24px; }
+  .kg-short { padding: 16px; }
+  .kg-grp { margin-top: 40px; }
+  .kg-dev thead { display: none; }
+  .kg-dev, .kg-dev tbody, .kg-dev tr, .kg-dev th, .kg-dev td { display: block; }
+  .kg-dev tr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; padding: 12px 0; border-bottom: 1px solid var(--k-line); }
+  .kg-dev tbody th { grid-column: 1 / -1; padding: 0; border: 0; font-size: 16px; }
+  .kg-dev td { padding: 0; border: 0; line-height: 1.35; }
+  .kg-dev td::before { content: attr(data-l); display: block; color: var(--k-t3); font-size: 13px; }
+  .kg-sw tr { grid-template-columns: 1fr; }
+  .kg-t:not(.kg-dev) { font-size: 14px; }
+  .kg-t:not(.kg-dev) th, .kg-t:not(.kg-dev) td { padding-right: 8px; }
+}
+@media (prefers-reduced-motion: reduce) { .kg-sec > summary::after { transition: none; } }
 details.k-hist[hidden] { display: none; }
 
 /* ТВ: пошук ліворуч під назвою — пульт іде зверху вниз: пошук → постери, без «виходу» з поля */

@@ -1141,15 +1141,68 @@ function kinoSeekSteps(seekBy) {
   }
 })();
 
-// 📖 Довідник якості: відкрити розділ, на який вело посилання (#hdr…)
+// Довідка /kino/quality: на ПК усі розділи розгорнуті, а зміст збоку підсвічує поточний; на телефоні — по одному розділу;
+// ТВ (html.tv) лишається як було (незалежні розділи). Якір (#seeding, #res…) відкриває свій розділ.
 (function () {
-  if (!document.querySelector('.kg-sec')) return;
-  function open_() {
-    var d = location.hash && document.getElementById(location.hash.slice(1));
-    if (d && d.tagName === 'DETAILS') { d.open = true; d.scrollIntoView(); }
+  var secs = [].slice.call(document.querySelectorAll('.kg-sec'));
+  if (!secs.length) return;
+  var mq = window.matchMedia ? window.matchMedia('(min-width: 1100px)') : null;
+  var links = [].slice.call(document.querySelectorAll('.kg-nav a'));
+  function isTv() { return document.documentElement.classList.contains('tv'); }
+  function wide() { return !!(mq && mq.matches) && !isTv(); }
+  function sync() {                        // ПК: усе розгорнуто, summary «мертві» (ні кліку, ні Tab); інакше як звичайні
+    var w = wide();
+    document.documentElement.classList.toggle('kg-wide', w);
+    secs.forEach(function (d) {
+      var s = d.firstElementChild;
+      if (!s) return;
+      if (w) { d.open = true; s.setAttribute('tabindex', '-1'); } else s.removeAttribute('tabindex');
+    });
   }
-  open_();
-  addEventListener('hashchange', open_);
+  function show(d) {                       // відкрити розділ; на телефоні решту закрити
+    if (!wide() && !isTv()) secs.forEach(function (o) { if (o !== d) o.open = false; });
+    d.open = true;
+  }
+  var forced = null;                       // розділ із якоря/кліку: підсвічується, навіть якщо його не докрутити до порогу
+  function byHash() {
+    var id = '', d;
+    try { id = decodeURIComponent(location.hash.slice(1)); } catch (e) { return; }
+    d = id && document.getElementById(id);
+    if (d && d.tagName === 'DETAILS' && d.classList.contains('kg-sec')) { forced = d.id; show(d); d.scrollIntoView(); }
+  }
+  secs.forEach(function (d) {
+    d.addEventListener('toggle', function () {
+      if (wide()) { if (!d.open) d.open = true; return; }                       // на ПК згортати нічого
+      if (d.open && !isTv()) secs.forEach(function (o) { if (o !== d && o.open) o.open = false; });
+    });
+  });
+  document.addEventListener('click', function (e) {   // посилання «що це» всередині довідки, навіть якщо адреса та сама
+    var a = e.target.closest ? e.target.closest('a[href^="#"]') : null;
+    if (!a || !a.closest('.kg-doc')) return;
+    var d = document.getElementById(a.getAttribute('href').slice(1));
+    if (d && d.classList.contains('kg-sec')) { show(d); forced = d.id; }
+  });
+  ['wheel', 'touchstart', 'keydown'].forEach(function (n) { addEventListener(n, function () { forced = null; }, { passive: true }); });
+  var cur = null, tick = false;
+  function mark() {
+    tick = false;
+    if (!links.length || !wide()) return;
+    var id = secs[0].id, i, bottom = innerHeight + window.pageYOffset >= document.documentElement.scrollHeight - 4;
+    if (bottom) id = forced || secs[secs.length - 1].id;
+    else for (i = 0; i < secs.length; i++) { if (secs[i].getBoundingClientRect().top <= 140) id = secs[i].id; else break; }
+    if (id === cur) return;
+    cur = id;
+    links.forEach(function (a) {
+      if (a.getAttribute('href') === '#' + id) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+    });
+  }
+  function onScroll() { if (!tick) { tick = true; (window.requestAnimationFrame || setTimeout)(mark); } }
+  addEventListener('scroll', onScroll, { passive: true });
+  addEventListener('resize', function () { sync(); onScroll(); });
+  if (mq && mq.addEventListener) mq.addEventListener('change', function () { sync(); onScroll(); });
+  addEventListener('hashchange', function () { byHash(); onScroll(); });
+  if (!wide() && !isTv()) secs.forEach(function (d) { d.open = false; });   // сервер віддає відкритими (для читання без JS)
+  sync(); byHash(); mark();
 })();
 
 // ── Роздача в браузері: «Разом» з ТВ і телефонами. Картинка 1:1, звук сервер перетворює на льоту ─────────

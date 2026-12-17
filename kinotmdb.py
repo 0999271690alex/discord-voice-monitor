@@ -56,7 +56,7 @@ async def _cached(key: str, ttl: int, fetch) -> dict | None:
         try:
             async with httpx.AsyncClient() as c:
                 data = await asyncio.wait_for(fetch(c), 12)
-        except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, TypeError, IndexError):
             data = None
         if data is None:                       # TMDB недоступний — краще старе, ніж нічого
             return json.loads(row[0]["data"]) if row else None
@@ -110,7 +110,7 @@ def _similar(x: dict, kind: str) -> list[dict]:
                 continue
             seen.add(r["id"])
             out.append({"id": r["id"], "kind": k, "title": r.get("title") or r.get("name") or "", "year": year,
-                        "poster": IMG + "w185" + r["poster_path"], "rating": round(r.get("vote_average") or 0, 1)})
+                        "poster": IMG + "w342" + r["poster_path"], "rating": round(r.get("vote_average") or 0, 1)})
     return out[:12]
 
 
@@ -143,6 +143,8 @@ async def _fetch_info(c: httpx.AsyncClient, kind: str, tid: int) -> dict | None:
         "genres": [g["name"] for g in x.get("genres") or []],
         "runtime": runtime, "cert": _cert_tv(x) if kind == "series" else _cert_movie(x),
         "tagline": x.get("tagline") or "",
+        "original": x.get("original_title") or x.get("original_name") or "",
+        "countries": [[c_.get("iso_3166_1") or "", c_.get("name") or ""] for c_ in (x.get("production_countries") or [])][:2],
         "imdb": (x.get("external_ids") or {}).get("imdb_id") or x.get("imdb_id"),
         "status": x.get("status") or "",
         "seasons": x.get("number_of_seasons"),
@@ -154,12 +156,26 @@ async def _fetch_info(c: httpx.AsyncClient, kind: str, tid: int) -> dict | None:
     }
 
 
+def old_info(kind: str, tid: int) -> dict | None:
+    """Старіший кеш (:4/:3) — коли свіжого :5 ще нема, а TMDB недоступний: краще старе, ніж нічого."""
+    for ver in (4, 3):
+        r = core.db.q("SELECT data FROM kino_tmdb WHERE key=?", (f"{kind}:{tid}:{ver}",))
+        if r:
+            try:
+                return json.loads(r[0]["data"])
+            except ValueError:
+                continue
+    return None
+
+
 async def info(it) -> dict | None:
     if not kino.TMDB_TOKEN or not it["tmdb_id"]:
         return None
     kind = it["kind"] or "movie"
-    # «:4» додає id акторів; попередній кеш цих id не містить.
-    result = await _cached(f"{kind}:{it['tmdb_id']}:4", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
+    # «:4» додає id акторів, «:5» — оригінальну назву й країни; попередній кеш цих полів не містить.
+    result = await _cached(f"{kind}:{it['tmdb_id']}:5", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
+    if result is None:
+        result = old_info(kind, it["tmdb_id"])
     return await with_imdb_rating(result)
 
 
@@ -521,10 +537,8 @@ async def tint(url: str | None) -> str:
     return (d or {}).get("c") or "#24221f"
 
 
-def facts(tm: dict | None) -> str:
-    """Рядок під назвою: ★ рейтинг · жанри · тривалість · вік + посилання на IMDb і TMDB."""
-    if not tm:
-        return ""
+def _facts_parts(tm: dict) -> tuple[list[str], list[str]]:
+    """Рядок під назвою: ★ рейтинг · вік · жанри · тривалість (перший список) і посилання на IMDb та TMDB (другий)."""
     bits = []
     if tm.get("rating") and tm.get("votes", 0) >= 20:
         r = f'{tm["rating"]:.1f}'.replace(".", ",")
@@ -541,13 +555,32 @@ def facts(tm: dict | None) -> str:
         bits.append((f"{h} год {m} хв" if h else f"{m} хв") + (" серія" if tm["kind"] == "series" else ""))
     links = []
     if tm.get("imdb"):
-        links.append(f'<a href="https://www.imdb.com/title/{esc(tm["imdb"])}/" target="_blank" rel="noopener noreferrer">IMDb ↗</a>')
+        links.append(f'<a href="https://www.imdb.com/title/{esc(tm["imdb"])}/" target="_blank" rel="noopener noreferrer" aria-label="IMDb (нова вкладка)">IMDb ↗</a>')
     links.append(f'<a href="https://www.themoviedb.org/{"tv" if tm["kind"] == "series" else "movie"}/{tm["id"]}" '
-                 'target="_blank" rel="noopener noreferrer">TMDB ↗</a>')
+                 'target="_blank" rel="noopener noreferrer" aria-label="TMDB (нова вкладка)">TMDB ↗</a>')
+    return bits, links
+
+
+def facts(tm: dict | None) -> str:
+    """Рядок під назвою: ★ рейтинг · жанри · тривалість · вік + посилання на IMDb і TMDB (сторінка роздачі й ТВ)."""
+    if not tm:
+        return ""
+    bits, links = _facts_parts(tm)
     tag = f'<p class="k-tagline">«{esc(tm["tagline"])}»</p>' if tm.get("tagline") else ""
     pending = imdb_placeholder(tm)
     return (f'{tag}<p class="k-facts">{" · ".join(bits)}{pending}</p>'
             f'<p class="k-ext small">{" · ".join(links)}</p>')
+
+
+def facts_film(tm: dict | None, quiet: list[str]) -> str:
+    """Банер сторінки фільму (сайт): два рядки — «★ 7,8 · 16+ · жанри · 2 год 16 хв» і тихо «1080p · IMDb ↗ · TMDB ↗».
+    Гасло звідси переїхало у вкладку «Про фільм». quiet — уже готові (екрановані) шматки перед посиланнями."""
+    if not tm:
+        return f'<p class="kn-meta2">{" · ".join(quiet)}</p>' if quiet else ""
+    bits, links = _facts_parts(tm)
+    links = [l_.replace("<a ", '<a class="kn-ext" ', 1) for l_ in links]
+    return (f'<p class="kn-f1">{" · ".join(bits)}{imdb_placeholder(tm)}</p>'
+            f'<p class="kn-meta2">{" · ".join(list(quiet) + links)}</p>')
 
 
 def imdb_placeholder(tm: dict | None) -> str:
@@ -636,3 +669,24 @@ def similar(tm: dict | None, ours: dict[int, int]) -> str:
         li.append(f'<li><a href="{esc(href)}"{attrs}><img src="{esc(r["poster"])}" alt="" loading="lazy" decoding="async">'
                   f'<span>{name}</span>{badge}</a></li>')
     return f'<section class="card"><h2>Схоже на це</h2><ul class="k-sim">{"".join(li)}</ul></section>'
+
+
+async def _cached_with(c: httpx.AsyncClient, key: str, ttl: int, fetch) -> dict | None:
+    """Як _cached, але з готовим клієнтом (один на всю добірку замість нового на кожен запит)."""
+    row = core.db.q("SELECT data, ts FROM kino_tmdb WHERE key=?", (key,))
+    if row and time.time() - row[0]["ts"] < ttl:
+        return json.loads(row[0]["data"])
+    lock = _locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        row = core.db.q("SELECT data, ts FROM kino_tmdb WHERE key=?", (key,))
+        if row and time.time() - row[0]["ts"] < ttl:
+            return json.loads(row[0]["data"])
+        try:
+            data = await asyncio.wait_for(fetch(c), 12)
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
+            data = None
+        if data is None:
+            return json.loads(row[0]["data"]) if row else None
+        core.db.x("INSERT OR REPLACE INTO kino_tmdb(key, data, ts) VALUES(?,?,?)",
+                  (key, json.dumps(data, ensure_ascii=False), int(time.time())))
+        return data

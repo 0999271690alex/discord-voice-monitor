@@ -3085,7 +3085,8 @@ async def search_releases(q: str) -> list:
         if tm and tm.get("title") and tm["title"].lower() != q.lower():
             queries.append(tm["title"])
         for qq in queries:
-            for r in await kino.search(qq, c, (tm or {}).get("year")):
+            is_tv = bool(tm and tm.get("kind") in ("tv", "series"))         # серіал: нові сезони виходять роками пізніше — рік не штрафуємо
+            for r in await kino.search(qq, c, None if is_tv else (tm or {}).get("year")):
                 found.setdefault(r.title, r)
         if not found:
             for qq in kino.variants(q)[1:3]:
