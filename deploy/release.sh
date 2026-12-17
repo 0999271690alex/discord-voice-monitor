@@ -116,7 +116,8 @@ if [ "$AUTO" = 1 ] && [ ! -f tests/smoke.py ]; then
 fi
 if [ -f tests/smoke.py ]; then
     say "тести на копії бази"
-    OUT=$(timeout --kill-after=5s 3m sudo -u voicemon env $(grep -v '^#' .env | xargs) "$PY" tests/smoke.py 2>&1)
+    # Секрети з .env передаємо через середовище, а не аргументами команди: sudo пише аргументи в журнал (journal).
+    OUT=$( export $(grep -v '^#' .env | xargs); timeout --kill-after=5s 3m runuser -u voicemon -- "$PY" tests/smoke.py 2>&1 )
     RC=$?
     echo "$OUT" | grep -E '✓|✗|^  -|Повільно|^ +[0-9]{3} ' | grep -vE '^ +200 ' | sed 's/^/    /'
     [ "$RC" = 0 ] && grep -q '✓ усе гаразд' <<< "$OUT" || rollback "тести не пройшли"
