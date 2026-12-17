@@ -1527,3 +1527,44 @@ html:not(.tv) .kn-rlist .k-rel svg { flex: none; }
 @media (prefers-reduced-motion: reduce) { html:not(.tv) .kn-panes .k-rbtns button { transition: none; } }
 html:not(.tv) .kn-panes.kn-u .card > h2 { font-family: var(--display, serif); font-size: 20px; font-weight: 600; margin: 0 0 12px; }
 @media (max-width: 760px) { html:not(.tv) .kn-panes.kn-u .card > h2 { font-size: 18px; } }
+
+/* ── «Жанри · Бета» на «Добірках» і сторінка жанру. Без JS — звичайний список посилань; з JS (.kn-js) — випадний список ── */
+.kn-gbar { align-items: center; row-gap: 12px; }
+.kn-gm { position: relative; z-index: 40; }
+.kn-gm:not(.kn-js) { flex: 1 1 100%; }
+.kn-gt { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 14px; font-weight: 700; }
+.kn-beta { display: inline-flex; align-items: center; padding: 1px 7px; border: 1px solid currentColor; border-radius: 999px;
+  font-size: 11px; font-weight: 700; letter-spacing: .05em; line-height: 16px; text-transform: uppercase; opacity: .8; }
+.kn-gb { display: none; align-items: center; gap: 8px; box-sizing: border-box; min-height: 44px; padding: 0 16px; border-radius: 999px;
+  border: 1px solid var(--line-2); background: var(--surface); color: var(--text); font: inherit; font-size: 15px; font-weight: 700; cursor: pointer; }
+.kn-gb:hover, .kn-gm.kn-open .kn-gb { background: var(--surface-2); }
+.kn-gb:focus-visible, .kn-gl a:focus-visible, .kn-gpg .kn-btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.kn-gc { transition: transform .15s ease-out; }
+.kn-gm.kn-open .kn-gc { transform: rotate(180deg); }
+.kn-gl { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.kn-gl a { display: inline-flex; align-items: center; box-sizing: border-box; min-height: 44px; padding: 0 16px; border-radius: 999px;
+  border: 1px solid var(--line-2); color: var(--text); font-size: 15px; font-weight: 600; text-decoration: none; }
+.kn-gl a:hover { background: var(--surface-2); text-decoration: none; }
+.kn-gl a[aria-current] { background: var(--text); color: var(--bg); border-color: var(--text); }
+.kn-gm.kn-js .kn-gt { display: none; }
+.kn-gm.kn-js .kn-gb { display: inline-flex; }
+.kn-gm.kn-js .kn-gl { display: none; position: absolute; top: calc(100% + 8px); left: 0; width: 380px; max-width: calc(100vw - 32px);
+  box-sizing: border-box; padding: 8px; gap: 2px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 16px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .35); }
+.kn-gm.kn-js.kn-open .kn-gl { display: grid; grid-template-columns: 1fr 1fr; }
+.kn-gm.kn-js .kn-gl a { border: 0; border-radius: 10px; width: 100%; }
+.kn-seg > [aria-disabled] { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; height: 30px; min-width: 72px;
+  padding: 0 14px; font-weight: 700; font-size: 14px; color: var(--text-3); cursor: not-allowed; white-space: nowrap; }
+.kn-gbar .kn-seg { height: 52px; }
+.kn-gbar .kn-seg > a, .kn-gbar .kn-seg > [aria-disabled] { height: 44px; }
+.kn-gnote { margin: -6px 0 14px; font-size: 14px; }
+.kn-gpn { align-self: center; font-size: 15px; font-weight: 600; color: var(--text-2); }
+.kn-gpg { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin: 32px 0 8px; }
+.kn-sec > h2 > .kn-all { min-height: 44px; display: inline-flex; align-items: center; }
+.kn-sec > h2 > .kn-all[href^="/kino/genre/"] { justify-content: center; min-width: 44px; padding: 0 8px; margin-right: -8px; box-sizing: border-box; }
+@media (max-width: 480px) {
+  .kn-gm.kn-js .kn-gl { grid-template-columns: 1fr 1fr; width: calc(100vw - 32px); }
+  .kn-gbar .kn-seg > a, .kn-gbar .kn-seg > [aria-disabled] { min-width: 0; padding: 0 12px; }
+}
+@media (prefers-reduced-motion: reduce) { .kn-gc { transition: none; } }
+.kn-sec > h2 > .kn-all > span { margin-left: 5px; }

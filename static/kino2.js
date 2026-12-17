@@ -1228,3 +1228,55 @@ document.addEventListener('click', function (e) {
   var a = e.target && e.target.closest ? e.target.closest('a[href="/logout"]') : null;
   if (a) { try { localStorage.removeItem('knlastuid'); } catch (x) { /* без сховища */ } }
 }, true);
+
+// ── «Жанри · Бета»: випадний список. Без цього скрипта на сторінці лишається звичайний список посилань ──
+(function () {
+  'use strict';
+  var box = document.querySelector('[data-genres]');
+  if (!box) return;
+  var btn = box.querySelector('.kn-gb'), list = box.querySelector('.kn-gl');
+  if (!btn || !list) return;
+  var links = list.querySelectorAll('a');
+  box.classList.add('kn-js');
+  var gt = box.querySelector('.kn-gt');
+  if (gt) gt.setAttribute('aria-hidden', 'true');
+
+  function setOpen(on, focusFirst) {
+    box.classList[on ? 'add' : 'remove']('kn-open');
+    btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+    if (on && focusFirst && links.length) {
+      var cur = list.querySelector('a[aria-current]');
+      (cur || links[0]).focus();
+    }
+  }
+  function isOpen() { return box.classList.contains('kn-open'); }
+  function move(from, step) {
+    var i = -1, n = links.length;
+    for (var k = 0; k < n; k++) if (links[k] === from) i = k;
+    var next = step === 'first' ? 0 : step === 'last' ? n - 1 : i + step;
+    if (next < 0) next = 0;
+    if (next > n - 1) next = n - 1;
+    links[next].focus();
+  }
+
+  btn.addEventListener('click', function () { setOpen(!isOpen(), false); });
+  btn.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowDown' || e.key === 'Down') { e.preventDefault(); setOpen(true, true); }
+    else if (e.key === 'Escape' || e.key === 'Esc') { setOpen(false); }
+  });
+  list.addEventListener('keydown', function (e) {
+    var k = e.key, t = e.target;
+    if (k === 'Escape' || k === 'Esc') { e.preventDefault(); setOpen(false); btn.focus(); }
+    else if (k === 'ArrowDown' || k === 'Down') { e.preventDefault(); move(t, 1); }
+    else if (k === 'ArrowUp' || k === 'Up') { e.preventDefault(); move(t, -1); }
+    else if (k === 'ArrowRight' || k === 'Right') { e.preventDefault(); move(t, 1); }
+    else if (k === 'ArrowLeft' || k === 'Left') { e.preventDefault(); move(t, -1); }
+    else if (k === 'Home') { e.preventDefault(); move(t, 'first'); }
+    else if (k === 'End') { e.preventDefault(); move(t, 'last'); }
+  });
+  document.addEventListener('click', function (e) { if (isOpen() && !box.contains(e.target)) setOpen(false); });
+  box.addEventListener('focusout', function (e) {
+    var to = e.relatedTarget;
+    if (isOpen() && to && !box.contains(to)) setOpen(false);
+  });
+})();

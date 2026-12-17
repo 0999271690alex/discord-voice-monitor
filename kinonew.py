@@ -1152,8 +1152,27 @@ async def _discover_rows(guild_id: int) -> str:
             content = ('<div class="kn-row kn-rowx kn-discover-row">' + "".join(_discover_card(item) for item in items) + '</div>')
         if row.get("key") in DISCOVER_GROUPS:
             sections.append(f'<div class="kn-grp">{esc(DISCOVER_GROUPS[row["key"]])}</div>')
-        sections.append(f'<section class="kn-sec kn-s2"><h2>{esc(row["title"])}</h2>{content}</section>')
+        more = ""
+        if row.get("genre") in kino_discover.GENRE_BY_ID:
+            more = (f'<a class="kn-all" href="/kino/genre/{int(row["genre"])}" aria-label="Усі в жанрі: {esc(row["title"])}">'
+                    'Усі <span aria-hidden="true">›</span></a>')
+        sections.append(f'<section class="kn-sec kn-s2"><h2>{esc(row["title"])}{more}</h2>{content}</section>')
     return "".join(sections)
+
+
+def _genre_menu(cur: int | None = None, kind: str = "movie") -> str:
+    """«Жанри · Бета»: без JS — звичайний список посилань, з JS (клас kn-js) — випадний список під кнопкою."""
+    q = "?kind=tv" if kind == "tv" else ""
+    links = "".join(
+        f'<li><a href="/kino/genre/{g[0]}{q if (kind != "tv" or kino_discover.has_tv(g[0])) else ""}"'
+        f'{" aria-current=page" if g[0] == cur else ""}>{esc(g[1])}</a></li>' for g in kino_discover.GENRES)
+    return ('<div class="kn-gm" data-genres>'
+            '<span class="kn-gt" role="heading" aria-level="2">Жанри <span class="kn-beta" role="img" aria-label="бета-версія">Бета</span></span>'
+            '<button class="kn-gb" type="button" aria-expanded="false" aria-controls="kn-gl">Жанри '
+            '<span class="kn-beta" role="img" aria-label="бета-версія">Бета</span><svg class="kn-gc" width="14" height="14" viewBox="0 0 24 24" fill="none" '
+            'stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            '<path d="M6 9l6 6 6-6"/></svg></button>'
+            f'<ul class="kn-gl" id="kn-gl" aria-label="Усі жанри">{links}</ul></div>')
 
 
 @app.get("/kino/discover", response_class=HTMLResponse)
@@ -1162,8 +1181,97 @@ async def kino_discover_page(request: Request):
     if deny:
         return deny
     body = _head("Добірки", "що зараз популярне · оцінки TMDB, оновлюємо двічі на день", SEARCH_BOX)
+    body += '<div class="kn-bar kn-gbar">' + _genre_menu() + '</div>'
     body += '<div class="kn-u">' + await _discover_rows(W.guild_id()) + '</div>'
     return K.kpage("Добірки", body, user)
+
+
+def _genre_pills(gid: int, kind: str, sort: str, key: str, opts, label: str) -> str:
+    out = []
+    for k, v in opts:
+        k_kind, k_sort = (k, sort) if key == "kind" else (kind, k)
+        if key == "kind" and k == "tv" and not kino_discover.has_tv(gid):
+            out.append(f'<span role="link" aria-disabled="true" aria-label="Серіали — для цього жанру недоступні" '
+                       f'aria-describedby="kn-gn" title="У серіалів такого жанру нема">{esc(v)}</span>')
+            continue
+        qs = urlencode({"kind": k_kind, "sort": k_sort})
+        cur = " aria-current=true" if k == (kind if key == "kind" else sort) else ""
+        out.append(f'<a href="/kino/genre/{gid}?{qs}"{cur}>{esc(v)}</a>')
+    return f'<nav class="kn-seg" aria-label="{label}">' + "".join(out) + "</nav>"
+
+
+def _genre_href(gid: int, kind: str, sort: str, page: int = 1) -> str:
+    q = {"kind": kind, "sort": sort}
+    if page > 1:
+        q["page"] = page
+    return f"/kino/genre/{gid}?{urlencode(q)}"
+
+
+def _genre_pager(gid: int, kind: str, sort: str, page: int, pages: int | None, more: bool, first: bool = False) -> str:
+    """Перемикання сторінок жанру: «Попередня» · «Сторінка N з M» · «Наступна». first — додатково «На першу сторінку»."""
+    if page == 1 and not more:
+        return ""
+    parts = []
+    if page > 1:
+        parts.append(f'<a class="kn-btn kn-ghost" href="{esc(_genre_href(gid, kind, sort, page - 1))}" rel="prev" '
+                     'aria-label="Попередня сторінка"><span aria-hidden="true">‹</span> Попередня</a>')
+    if pages:
+        parts.append(f'<span class="kn-gpn" aria-current="page">Сторінка {page} з {max(pages, page)}</span>')
+    if more:
+        parts.append(f'<a class="kn-btn kn-pri" href="{esc(_genre_href(gid, kind, sort, page + 1))}" rel="next" '
+                     'aria-label="Наступна сторінка">Наступна <span aria-hidden="true">›</span></a>')
+    if first and page > 1:
+        parts.append(f'<a class="kn-btn kn-ghost" href="{esc(_genre_href(gid, kind, sort, 1))}">На першу сторінку</a>')
+    return f'<nav class="kn-gpg" aria-label="Перемикання сторінок">{"".join(parts)}</nav>' if parts else ""
+
+
+@app.get("/kino/genre/{gid}", response_class=HTMLResponse)
+async def kino_genre_page(request: Request, gid: int, kind: str = "movie", sort: str = "popular", page: str = "1"):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    args = kino_discover.parse_genre_args(gid, kind, sort, page)
+    if args is None:
+        return K.kpage("Жанр не знайдено", _head("Жанр не знайдено") +
+                       '<p class="kn-u muted">Такого жанру нема. Обери жанр у <a href="/kino/discover">добірках</a>.</p>', user, status=404)
+    gid, kind, sort, page = args
+    if kind != (request.query_params.get("kind") or "movie"):          # серіалів такого жанру нема — показуємо фільми
+        return RedirectResponse(_genre_href(gid, kind, sort, page), status_code=303)
+    name = kino_discover.genre_label(gid)
+    sort_name = dict(kino_discover.SORTS)[sort].lower()
+    tv_id = kino_discover.GENRE_BY_ID[gid][3]
+    if kind == "tv":
+        kind_name = "серіали: " + kino_discover.TV_MERGED[tv_id] if tv_id in kino_discover.TV_MERGED else "серіали"
+    else:
+        kind_name = "фільми"
+    body = _head(name, f"жанр у TMDB · {esc(kind_name)} · {esc(sort_name)} · оцінки TMDB, оновлюємо двічі на день", SEARCH_BOX)
+    body += '<div class="kn-bar kn-gbar">' + _genre_menu(gid, kind) + '<span class="kn-grow"></span>'
+    body += _genre_pills(gid, kind, sort, "kind", kino_discover.KINDS, "Що показувати")
+    body += _genre_pills(gid, kind, sort, "sort", kino_discover.SORTS, "Сортування") + "</div>"
+    if not kino_discover.has_tv(gid):
+        body += '<p class="kn-gnote muted" id="kn-gn">Серіалів у цьому жанрі нема — показуємо фільми</p>'
+    data = await kino_discover.genre_page(W.guild_id(), gid, kind, sort, page)
+    items = data["items"]
+    body += '<div class="kn-u">'
+    if items is None:
+        if data.get("nokey"):
+            body += '<p class="muted kn-u" role="status">Добірки зараз недоступні — напиши адміну</p>'
+        else:
+            body += (f'<p class="muted kn-u" role="status">Не вдалося завантажити «{esc(name)}». Онови сторінку за хвилину.</p>'
+                     + _genre_pager(gid, kind, sort, page, None, False, True))
+    elif not items:
+        if page > 1:
+            body += ('<p class="muted kn-u" role="status">У цьому жанрі нічого не знайшлося. '
+                     'Спробуй інше сортування або перейди на першу сторінку.</p>'
+                     + _genre_pager(gid, kind, sort, page, None, False, True))
+        else:
+            body += '<p class="muted kn-u" role="status">У цьому жанрі нічого не знайшлося. Спробуй інше сортування.</p>'
+    else:
+        body += ('<section class="kn-sec kn-s2"><div class="kn-grid">'
+                 + "".join(_discover_card(it) for it in items) + '</div></section>')
+        body += _genre_pager(gid, kind, sort, page, data.get("pages") or 1, data["more"])
+    body += "</div>"
+    return K.kpage(name + " — серіали" if kind == "tv" else name, body, user)
 
 
 def _pills(base: str, cur: str, opts: list, key: str, keep: str = "") -> str:

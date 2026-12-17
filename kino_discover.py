@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 
 import httpx
 
@@ -126,7 +127,7 @@ async def _collections(guild_id: int, sem, client) -> list[dict]:
                 data = await kinotmdb._cached(("discover:v3:" if key == "series" else "discover:v2:") + key, TTL,
                                               lambda client: _fetch(client, path, params))
         return {"key": key, "title": title, "items": None if data is None else data.get("results", []),
-                "trakt": bool(data and data.get("trakt"))}
+                "trakt": bool(data and data.get("trakt")), "genre": ROW_GENRE.get(key)}
 
     sections = await asyncio.gather(*(one(*entry) for entry in COLLECTIONS))
     shown: set = set()
@@ -172,3 +173,127 @@ async def _collections(guild_id: int, sem, client) -> list[dict]:
                           "iid": owned["id"] if owned else None, "state": owned["state"] if owned else None})
         section["items"] = items[:MAX_ITEMS] if section["trakt"] else items
     return sections
+
+
+# ── Сторінка жанру (/kino/genre/{id}) ──
+# Довідник жанрів TMDB для фільмів: id, назва в списку, назва на сторінці, id жанру серіалів (None — у серіалів такого жанру нема).
+GENRES = (
+    (28, "Бойовики", "Бойовики", 10759),
+    (12, "Пригоди", "Пригоди", 10759),
+    (16, "Мультфільми", "Мультфільми", 16),
+    (35, "Комедії", "Комедії", 35),
+    (80, "Кримінал", "Кримінал", 80),
+    (99, "Документальні", "Документальні", 99),
+    (18, "Драми", "Драми", 18),
+    (10751, "Сімейні", "Сімейні", 10751),
+    (14, "Фентезі", "Фентезі", 10765),
+    (36, "Історичні", "Історичні", None),
+    (27, "Жахи", "Жахи", None),
+    (10402, "Музичні", "Музичні", None),
+    (9648, "Детективи", "Детективи", 9648),
+    (10749, "Мелодрами", "Мелодрами", None),
+    (878, "Фантастика", "Фантастика", 10765),
+    (53, "Трилери", "Трилери", None),
+    (10752, "Воєнні", "Воєнні", 10768),
+    (37, "Вестерни", "Вестерни", 37),
+)
+GENRE_BY_ID = {g[0]: g for g in GENRES}
+# У TMDB серіальні жанри злиті: один id на пару фільмових жанрів. Підпис для підзаголовка в режимі «Серіали».
+TV_MERGED = {10759: "бойовики й пригоди", 10765: "фентезі й фантастика", 10768: "війна й політика"}
+# Жанрові рядки «Добірок»: ключ рядка -> id жанру (посилання «Усі ›»)
+# Український прокат неповно охоплює анімацію — як і в рядку «Мультфільми»
+NO_REGION_GENRES = {16}
+ROW_GENRE = {"action": 28, "comedy": 35, "drama": 18, "animation": 16}
+SORTS = (("popular", "Популярні"), ("new", "Новинки"), ("top", "Найкращі"))
+SORT_KEYS = tuple(k for k, _ in SORTS)
+KINDS = (("movie", "Фільми"), ("tv", "Серіали"))
+MAX_PAGE = 20
+GENRE_TTL = 12 * 60 * 60
+
+
+def genre_label(gid: int) -> str:
+    return GENRE_BY_ID[gid][2]
+
+
+def has_tv(gid: int) -> bool:
+    return GENRE_BY_ID[gid][3] is not None
+
+
+def parse_genre_args(gid, kind, sort, page) -> tuple[int, str, str, int] | None:
+    """Перевіряє параметри сторінки жанру. None — невідомий жанр; решту нормалізуємо до дозволених значень."""
+    if not isinstance(gid, int) or isinstance(gid, bool) or gid not in GENRE_BY_ID:
+        return None
+    kind = kind if kind in ("movie", "tv") else "movie"
+    if kind == "tv" and not has_tv(gid):
+        kind = "movie"
+    sort = sort if sort in SORT_KEYS else "popular"
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = 1
+    return gid, kind, sort, min(max(page, 1), MAX_PAGE)
+
+
+def genre_params(gid: int, kind: str, sort: str, page: int, today: str) -> dict:
+    p = {"with_genres": str(gid if kind == "movie" else GENRE_BY_ID[gid][3]), "page": page, "include_adult": "false"}
+    date = "primary_release_date" if kind == "movie" else "first_air_date"
+    if sort == "popular":      # ті самі фільтри, що в жанрових рядках «Добірок»
+        p.update({"sort_by": "popularity.desc", "vote_count.gte": 100, "vote_average.gte": 6})
+        if kind == "movie" and gid not in NO_REGION_GENRES:
+            p["region"] = "UA"
+    elif sort == "new":
+        p.update({"sort_by": date + ".desc", date + ".lte": today, "vote_count.gte": 10})
+    else:
+        p.update({"sort_by": "vote_average.desc", "vote_count.gte": 200})
+    if kind == "tv":
+        p["without_genres"] = "10763,10764,10767"
+    return p
+
+
+async def _fetch_genre(client, path: str, params: dict) -> dict | None:
+    data = await kinotmdb._get(client, path, language="uk-UA", **params)
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        return None
+    pages = data.get("total_pages")
+    return {"results": data["results"], "total_pages": pages if isinstance(pages, int) and not isinstance(pages, bool) else 1}
+
+
+async def genre_page(guild_id: int, gid: int, kind: str, sort: str, page: int) -> dict:
+    """{"items": [...]|None (None — TMDB недоступний), "more": bool, "pages": int, "nokey": bool}. Аргументи вже пройшли parse_genre_args."""
+    if not kino.TMDB_TOKEN:
+        return {"items": None, "more": False, "pages": 1, "nokey": True}
+    today = dt.date.today().isoformat()
+    key = f"genre:v2:{kind}:{gid}:{sort}:{page}"          # «Новинки» оновлюються з TTL (12 год), без дати в ключі
+    path = "/discover/movie" if kind == "movie" else "/discover/tv"
+    params = genre_params(gid, kind, sort, page, today)
+    data = await kinotmdb._cached(key, GENRE_TTL, lambda c: _fetch_genre(c, path, params))
+    if data is None:
+        return {"items": None, "more": False, "pages": 1, "nokey": False}
+    rows = core.db.q("SELECT id, kind, tmdb_id, state FROM kino_items WHERE guild_id=? AND state!='removed' "
+                     "AND tmdb_id IS NOT NULL ORDER BY CASE WHEN state='ready' THEN 0 "
+                     "WHEN state IN ('meta','choosing','downloading','processing') THEN 1 ELSE 2 END, id DESC", (guild_id,))
+    ours = {}
+    for row in rows:
+        ours.setdefault((row["kind"] or "movie", row["tmdb_id"]), row)
+    item_kind = "movie" if kind == "movie" else "series"
+    items, seen = [], set()
+    for r in data.get("results", []):
+        if not isinstance(r, dict) or not isinstance(r.get("id"), int) or r["id"] <= 0 or r["id"] in seen:
+            continue
+        poster_path = r.get("poster_path")
+        if not isinstance(poster_path, str) or not poster_path.startswith("/") or "/" in poster_path[1:]:
+            continue
+        title = (r.get("name") if kind == "tv" else r.get("title")) or r.get("original_name") or r.get("original_title")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        seen.add(r["id"])
+        owned = ours.get((item_kind, r["id"]))
+        rating = r.get("vote_average")
+        date = r.get("first_air_date") if kind == "tv" else r.get("release_date")
+        items.append({"id": r["id"], "kind": item_kind, "title": title.strip(),
+                      "year": kinotmdb._year(date) if isinstance(date, str) else None,
+                      "poster": kinotmdb.IMG + "w342" + poster_path,
+                      "rating": round(rating, 1) if isinstance(rating, (int, float)) and 0 < rating <= 10 else None,
+                      "iid": owned["id"] if owned else None, "state": owned["state"] if owned else None})
+    pages = max(1, min(data.get("total_pages") or 1, MAX_PAGE))
+    return {"items": items, "more": page < pages, "pages": pages, "nokey": False}
