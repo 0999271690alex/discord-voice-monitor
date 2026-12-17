@@ -450,18 +450,47 @@ function kinoSeekSteps(seekBy) {
     else if (hls && hls.audioTrack >= 0) aSel.value = String(hls.audioTrack);
   }
   aSel.addEventListener('change', function () { localStorage.setItem(aKey, aSel.value); setAudio(+aSel.value); });
+  // Вибір субтитрів зберігаємо НАЗВОЮ доріжки, а не номером: у серіалу набір і порядок доріжок різний від серії до серії
+  // (k8: у с.1 №2 — «English · Forced», в інших — «Українська · Full»), і номер вмикав то повні, то майже порожні «Forced».
+  var sNameKey = 'kino-s4-' + iid, subsWant = -1;
+  function subsLabel(i) { var o = sSel.querySelector('option[value="' + i + '"]'); return o ? o.textContent : ''; }
+  function subsFind(name) {                      // та сама назва → та сама без «| студія» → та сама мова, повні раніше за Forced
+    if (!name) return null;
+    var opts = [].slice.call(sSel.options).filter(function (o) { return +o.value >= 0; });
+    var base = function (s) { return s.split(' | ')[0]; }, lang = function (s) { return s.split(' · ')[0]; };
+    var forced = function (o) { return /forced|написи|signs|примусов/i.test(o.textContent); };
+    var hit = opts.filter(function (o) { return o.textContent === name; })[0] ||
+              opts.filter(function (o) { return base(o.textContent) === base(name); })[0] ||
+              opts.filter(function (o) { return lang(o.textContent) === lang(name) && !forced(o); })[0] ||
+              opts.filter(function (o) { return lang(o.textContent) === lang(name); })[0];
+    return hit ? hit.value : null;
+  }
+  function subsSave(i) {
+    try { localStorage.setItem(sNameKey, i >= 0 ? subsLabel(i) : ''); } catch (x) {}
+  }
   function setSubs(i) {
+    subsWant = i;
     for (var k = 0; k < v.textTracks.length; k++) v.textTracks[k].mode = (k === i) ? 'showing' : 'disabled';
   }
-  var sSaved = localStorage.getItem(sKey);
-  if (sSaved !== null && sSel.querySelector('option[value="' + sSaved + '"]')) sSel.value = sSaved;
+  var sSaved = null;
+  try {
+    sSaved = localStorage.getItem(sNameKey);
+    if (sSaved === null) {                       // старий запис номером (s3) — переводимо в назву один раз
+      var old = localStorage.getItem(sKey);
+      if (old !== null && sSel.querySelector('option[value="' + old + '"]')) { sSaved = +old >= 0 ? subsLabel(old) : ''; localStorage.setItem(sNameKey, sSaved); }
+    }
+  } catch (x) {}
+  var sPick = sSaved ? subsFind(sSaved) : null;
+  if (sPick !== null) sSel.value = sPick;
   setSubs(+sSel.value);
   v.textTracks.addEventListener && v.textTracks.addEventListener('change', function () {
     var on = -1;
-    for (var k = 0; k < v.textTracks.length; k++) if (v.textTracks[k].mode === 'showing') on = k;
+    for (var k = 0; k < v.textTracks.length; k++) if (v.textTracks[k].mode === 'showing' && sSel.querySelector('option[value="' + k + '"]')) on = k;
     sSel.value = String(on);
+    // доріжку змінили не ми, а меню «CC» самого Chrome (на весь екран наш список не видно) — теж запам'ятати
+    if (on !== subsWant) { subsWant = on; subsSave(on); }
   });
-  sSel.addEventListener('change', function () { localStorage.setItem(sKey, sSel.value); setSubs(+sSel.value); });
+  sSel.addEventListener('change', function () { subsSave(+sSel.value); setSubs(+sSel.value); });
 
   // скільки справді переглянуто: 10-секундні шматки, де відео грало хоча б 5 с (перемотка не рахується)
   var segAcc = {}, segDone = [], lastT = null;
