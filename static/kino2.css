@@ -1568,3 +1568,10 @@ html:not(.tv) .kn-panes.kn-u .card > h2 { font-family: var(--display, serif); fo
 }
 @media (prefers-reduced-motion: reduce) { .kn-gc { transition: none; } }
 .kn-sec > h2 > .kn-all > span { margin-left: 5px; }
+
+/* Сторінка жанру: на сторінці рівно 20 карток, тож кількість колонок — дільник 20 (2, 4, 5, 10), щоб останній ряд не лишався неповним */
+html:not(.tv) .kn-grid.kn-gg { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 560px) { html:not(.tv) .kn-grid.kn-gg { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (min-width: 1000px) { html:not(.tv) .kn-grid.kn-gg { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@media (min-width: 1800px) { html:not(.tv) .kn-grid.kn-gg { grid-template-columns: repeat(10, minmax(0, 1fr)); } }
+html:not(.tv) .kn-gg .kn-cn { overflow-wrap: anywhere; }

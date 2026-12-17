@@ -1267,7 +1267,7 @@ async def kino_genre_page(request: Request, gid: int, kind: str = "movie", sort:
         else:
             body += '<p class="muted kn-u" role="status">У цьому жанрі нічого не знайшлося. Спробуй інше сортування.</p>'
     else:
-        body += ('<section class="kn-sec kn-s2"><div class="kn-grid">'
+        body += ('<section class="kn-sec kn-s2"><div class="kn-grid kn-gg">'
                  + "".join(_discover_card(it) for it in items) + '</div></section>')
         body += _genre_pager(gid, kind, sort, page, data.get("pages") or 1, data["more"])
     body += "</div>"
