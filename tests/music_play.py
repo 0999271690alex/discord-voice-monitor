@@ -48,6 +48,8 @@ async def run(tmp):
         page = await c.get("/music")
         assert page.status_code == 200 and 'id="m-auto"' in page.text and 'id="m-now"' in page.text
         assert 'data-id="1"' in page.text and 'data-id="3"' not in page.text
+        assert 'class="stats-mono"' not in page.text and 'stats-mono.css' not in page.text and 'music.css' in page.text
+        assert 'class="m-auto-head"' in page.text
         assert (await c.get("/music/picks")).json()["sections"][0]["title"] == "Тренди України"
         assert (await c.get("/music/recommendations")).status_code == 404
         csrf = re.search('data-csrf="([^"]+)"',page.text)[1]

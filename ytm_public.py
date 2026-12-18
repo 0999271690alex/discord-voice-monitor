@@ -11,6 +11,7 @@ from functools import partial
 from urllib.parse import urlsplit
 
 CACHE_TTL = 1800          # с: скільки добірки вважаємо свіжими
+PARTIAL_TTL = 180        # с: коли добірок менше за очікувані — добираємо швидше
 RETRY_TTL = 60            # с: коли все не вдалося — не довбемо YouTube частіше
 WAIT_LIMIT = 8            # с: скільки сторінка чекає оновлення; решта доробляється у фоні
 TRACKS_PER_PICK = 15
@@ -22,16 +23,22 @@ CHART_TITLES = {"Trending 20 Ukraine": "Тренди України"}
 # Добірки за настроєм і жанром: (ключ, назва на сайті, що шукати серед добірок самого YouTube Music).
 SEARCHES = (
     ("hits", "Українські хіти", "Ukrainian hits"),
-    ("workout", "Для тренування", "Workout"),
     ("calm", "Спокійна музика", "Relax calm"),
+    ("focus", "Для роботи й фокусу", "Focus work concentration"),
+    ("workout", "Для тренування", "Workout"),
+    ("party", "Вечірка", "Party hits"),
+    ("rock", "Рок", "Rock hits"),
+    ("hiphop", "Хіп-хоп", "Hip hop hits"),
 )
+TOTAL = 1 + len(SEARCHES)    # стільки добірок, коли знайшлося все
+SUBTITLE_ARTISTS = 4      # скільки виконавців показати в підписі під обкладинкою
 
 _sections: dict[str, dict] = {}      # ключ → остання вдала добірка (лишається, якщо оновлення не вдалося)
 _known: set[str] = set()             # videoId з показаних добірок (з них дозволено запускати ▶)
 _known_prev: set[str] = set()        # попереднє покоління: відкрита вкладка не ламається після оновлення
 _expires = 0.0
 _refresh: asyncio.Task | None = None
-_unavailable = "Добірки YouTube Music зараз не завантажились. Спробуй оновити сторінку за хвилину."
+_unavailable = "Добірки від YouTube Music не завантажились. Спробуй оновити сторінку за хвилину."
 
 
 def safe_img(url) -> str:
@@ -95,13 +102,25 @@ def _tracks(client, playlist_id):
     return cover, tracks
 
 
+def _subtitle(tracks) -> str:
+    """Підпис картки: перші виконавці з добірки без повторів («Гурт, Співак та ін.»)."""
+    names = []
+    for item in tracks:
+        for name in item["artist"].split(", "):
+            if name and name not in names:
+                names.append(name)
+    shown = ", ".join(names[:SUBTITLE_ARTISTS])
+    return shown + (" та ін." if len(names) > SUBTITLE_ARTISTS else "")
+
+
 def _pick(key, title, cover, tracks):
     return {"key": key, "title": title, "cover": cover or next((t["cover"] for t in tracks if t["cover"]), ""),
-            "tracks": tracks}
+            "subtitle": _subtitle(tracks), "tracks": tracks}
 
 
-def _collect(client) -> dict[str, dict]:
-    """Усе, що вдалося отримати: ключ → добірка. Помилка однієї добірки не заважає іншим."""
+def _collect(client, emit=None) -> dict[str, dict]:
+    """Усе, що вдалося отримати: ключ → добірка. Помилка однієї добірки не заважає іншим.
+    emit(pick) викликається одразу після кожної вдалої добірки, щоб сторінка не чекала на решту."""
     found = {}
     try:
         charts = client.get_charts("UA")
@@ -118,6 +137,8 @@ def _collect(client) -> dict[str, dict]:
             if tracks:
                 found["trending"] = _pick("trending", CHART_TITLES[title],
                                           cover or _cover(item.get("thumbnails")), tracks)
+                if emit:
+                    emit(found["trending"])
                 break
     except Exception:
         pass
@@ -138,28 +159,38 @@ def _collect(client) -> dict[str, dict]:
                     continue
                 if tracks:
                     found[key] = _pick(key, title, cover or _cover(result.get("thumbnails")), tracks)
+                    if emit:
+                        emit(found[key])
                     break
         except Exception:
             continue
     return found
 
 
+def _merge(pick):
+    """Викликається з потоку: нова добірка одразу видима сторінці, її треки одразу дозволено запускати."""
+    global _sections, _known
+    _sections = {**_sections, pick["key"]: pick}
+    _known = _known | {t["id"] for t in pick["tracks"]}
+
+
 def _load():
-    return _collect(_client())
+    return _collect(_client(), _merge)
 
 
 async def _update():
-    global _sections, _known, _known_prev, _expires
+    global _known, _known_prev, _expires
+    before = len(_sections)
+    _known_prev = _known                    # попереднє покоління лишається дозволеним
     try:
         found = await asyncio.to_thread(_load)
     except Exception:
         found = {}                          # текст винятку не показуємо й не логуємо: у ньому може бути чужий вміст
-    if found:
-        merged = {**_sections, **found}     # що не вдалося цього разу, лишається з минулого
-        _known_prev = _known
-        _known = {t["id"] for s in merged.values() for t in s["tracks"]}
-        _sections = merged
-        _expires = time.monotonic() + CACHE_TTL
+    if found:                               # що не вдалося цього разу, лишається з минулого (_merge вже все вклав)
+        _known = {t["id"] for s in _sections.values() for t in s["tracks"]}
+        # Швидкий добір лише поки добірок побільшало: якщо якась не знаходиться стабільно, не довбемо YouTube частіше.
+        grew = len(_sections) > before and len(_sections) < TOTAL
+        _expires = time.monotonic() + (PARTIAL_TTL if grew else CACHE_TTL)
     else:
         _expires = time.monotonic() + RETRY_TTL
 
@@ -181,7 +212,12 @@ async def picks() -> dict:
         except asyncio.TimeoutError:
             pass
     sections = _snapshot()
-    return {"sections": sections} if sections else {"sections": [], "text": _unavailable}
+    if not sections:
+        return {"sections": [], "total": TOTAL, "text": _unavailable, "partial": True}
+    result = {"sections": sections, "total": TOTAL}
+    if len(sections) < TOTAL or (_refresh is not None and not _refresh.done()):
+        result["partial"] = True            # сторінка перепитає пізніше
+    return result
 
 
 def resolve(token) -> str | None:

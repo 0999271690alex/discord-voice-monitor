@@ -15,6 +15,10 @@ def track(vid, title="Трек", artist="Гурт", **extra):
             [{"url": IMG, "width": 400}, {"url": "https://evil.example/x.jpg", "width": 900}], **extra}
 
 
+def trending_sub(section):
+    return section["subtitle"]
+
+
 def fake_client():
     client = Mock()
     client.get_charts.return_value = {"videos": [
@@ -38,7 +42,10 @@ class PublicTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(m, "_client", fake_client):
             result = await m.picks()
         sections = result["sections"]
-        self.assertEqual([s["title"] for s in sections], ["Тренди України", "Українські хіти", "Для тренування", "Спокійна музика"])
+        titles = ["Тренди України"] + [title for _, title, _ in m.SEARCHES]
+        self.assertEqual([s["title"] for s in sections], titles)
+        self.assertGreaterEqual(len(titles), 8)                                       # тренди + настрої й жанри
+        self.assertEqual(trending_sub(sections[0]), "Гурт")
         trending = sections[0]
         self.assertEqual([t["id"] for t in trending["tracks"]], ["aaaaaaaaaaa"])      # дубль, поганий id, недоступні, без назви
         self.assertEqual(trending["cover"], COVER)
@@ -108,7 +115,7 @@ class PublicTests(unittest.IsolatedAsyncioTestCase):
             self.assertLess(time.monotonic() - start, 0.4)
             self.assertEqual(result["sections"], [])
             await m._refresh                                   # фонове оновлення доробляється
-            self.assertEqual(len((await m.picks())["sections"]), 4)
+            self.assertEqual(len((await m.picks())["sections"]), 1 + len(m.SEARCHES))
 
     async def test_stale_served_without_waiting(self):
         with patch.object(m, "_client", fake_client):
@@ -118,7 +125,7 @@ class PublicTests(unittest.IsolatedAsyncioTestCase):
             start = time.monotonic()
             result = await m.picks()
             self.assertLess(time.monotonic() - start, 0.2)
-            self.assertEqual(len(result["sections"]), 4)
+            self.assertEqual(len(result["sections"]), 1 + len(m.SEARCHES))
             await m._refresh
 
     async def test_previous_generation_still_resolves(self):
@@ -135,6 +142,97 @@ class PublicTests(unittest.IsolatedAsyncioTestCase):
             await m._refresh
         self.assertTrue(m.resolve("fffffffffff"))
         self.assertTrue(m.resolve("aaaaaaaaaaa"))                 # відкрита вкладка зі старою добіркою ще працює
+
+
+class PartialFlagTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        for name, value in (("_sections", {}), ("_known", set()), ("_known_prev", set()),
+                            ("_expires", 0.0), ("_refresh", None)):
+            self.enterContext(patch.object(m, name, value))
+
+    async def test_full_result_has_long_ttl_and_no_flag(self):
+        with patch.object(m, "_client", fake_client):
+            result = await m.picks()
+            await m._refresh
+            result = await m.picks()
+        self.assertNotIn("partial", result)
+        self.assertGreater(m._expires - time.monotonic(), m.PARTIAL_TTL + 60)
+
+    async def test_incomplete_result_is_flagged_and_refreshed_soon(self):
+        client = fake_client()
+        client.search.side_effect = lambda q, **kw: [] if q == "Rock hits" else [
+            {"title": "Хіти", "author": "YouTube Music", "browseId": "VLRDCLAK5uy_x"}]
+        with patch.object(m, "_client", lambda: client):
+            await m.picks()
+            await m._refresh
+            result = await m.picks()
+        self.assertTrue(result["partial"])
+        self.assertEqual(len(result["sections"]), len(m.SEARCHES))
+        self.assertLessEqual(m._expires - time.monotonic(), m.PARTIAL_TTL)
+
+    async def test_stable_gap_does_not_hammer_youtube(self):
+        client = fake_client()
+        client.search.side_effect = lambda q, **kw: [] if q == "Rock hits" else [
+            {"title": "Хіти", "author": "YouTube Music", "browseId": "VLRDCLAK5uy_x"}]
+        with patch.object(m, "_client", lambda: client):
+            await m.picks()
+            await m._refresh
+            self.assertLessEqual(m._expires - time.monotonic(), m.PARTIAL_TTL)      # перший прохід: кількість зросла
+            m._expires = 0
+            result = await m.picks()
+            await m._refresh
+        self.assertEqual(result["total"], m.TOTAL)
+        self.assertGreater(m._expires - time.monotonic(), m.PARTIAL_TTL + 60)       # другий: не зросла, звичайний TTL
+        self.assertTrue((await m.picks())["partial"])                               # клієнт усе одно знає про неповноту
+
+    async def test_unavailable_is_partial_with_text(self):
+        empty = Mock()
+        empty.get_charts.return_value = {}
+        empty.search.return_value = []
+        with patch.object(m, "_client", lambda: empty):
+            result = await m.picks()
+        self.assertTrue(result["partial"] and result["text"])
+
+    async def test_flag_while_refresh_running(self):
+        with patch.object(m, "_client", fake_client):
+            await m.picks()
+            await m._refresh
+        m._expires = 0
+        with patch.object(m, "_client", lambda: time.sleep(0.2) or fake_client()):
+            result = await m.picks()
+            self.assertTrue(result["partial"])
+            await m._refresh
+
+
+class SubtitleTests(unittest.TestCase):
+    def test_artists_deduplicated_and_trimmed(self):
+        tracks = [{"artist": "A, B"}, {"artist": "B"}, {"artist": "C"}, {"artist": ""}, {"artist": "D"}, {"artist": "E"}]
+        self.assertEqual(m._subtitle(tracks), "A, B, C, D та ін.")
+        self.assertEqual(m._subtitle([{"artist": "Гурт"}]), "Гурт")
+        self.assertEqual(m._subtitle([]), "")
+
+
+class PartialTests(unittest.IsolatedAsyncioTestCase):
+    async def test_partial_result_visible_before_all_done(self):
+        for name, value in (("_sections", {}), ("_known", set()), ("_known_prev", set()),
+                            ("_expires", 0.0), ("_refresh", None)):
+            self.enterContext(patch.object(m, name, value))
+        client = fake_client()
+        original = client.search.side_effect
+
+        def slow_search(query, **kw):
+            if query == "Rock hits":
+                time.sleep(0.4)
+            return [{"title": "Хіти", "author": "YouTube Music", "browseId": "VLRDCLAK5uy_x",
+                     "thumbnails": [{"url": COVER, "width": 300}]}]
+        client.search.side_effect = slow_search
+        with patch.object(m, "WAIT_LIMIT", 0.2), patch.object(m, "_client", lambda: client):
+            result = await m.picks()
+            self.assertTrue(result["sections"])                      # перші добірки вже є, не чекаємо на рок
+            self.assertLess(len(result["sections"]), 1 + len(m.SEARCHES))
+            self.assertTrue(m.resolve("eeeeeeeeeee"))                # їхні треки вже можна запускати
+            await m._refresh
+        self.assertEqual(len((await m.picks())["sections"]), 1 + len(m.SEARCHES))
 
 
 class ImageTests(unittest.TestCase):

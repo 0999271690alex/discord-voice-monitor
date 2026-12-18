@@ -11,8 +11,8 @@ _PROFILE = re.compile(r"/u/[0-9]+")
 
 def stats_shell(path: str, active: str) -> bool:
     path = path.partition("?")[0].rstrip("/") or "/"
-    if path == "/music" or active == "/music":
-        return path == active == "/music"
+    if path == "/music" or active == "/music":      # музика лишається у світлому «кіно»-вигляді
+        return False
     if active and active not in STATS_PATHS:
         return False
     return path in STATS_PATHS or bool(_PROFILE.fullmatch(path))

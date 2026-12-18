@@ -49,7 +49,7 @@
       finish(result.text || 'Перевір чергу в Діскорді.', !!result.ok);
       if (result.ok) setTimeout(pollNow, 1500);
     }).catch(function () {
-      finish('Сайт не відповів. Глянь чергу в Діскорді: якщо треку там нема, спробуй ще раз.', false);
+      finish('Сайт не відповів. Перевір чергу в Діскорді: якщо треку там нема, спробуй ще раз.', false);
     });
   }
 
@@ -80,49 +80,183 @@
     return span;
   }
 
+  var picksBox = null, panelBox = null, arrowsApi = null, byKey = {};
+
+  function cardSig(section) { return [section.title, section.subtitle || '', section.cover || ''].join('\n'); }
+  function trackSig(section) {
+    return section.tracks.map(function (track) { return track.id; }).join(',');
+  }
+
+  function fillCard(pick, section) {
+    pick.textContent = '';
+    image(pick, section.cover, 'm-pick-cover');
+    add(pick, 'span', 'm-pick-title', section.title);
+    if (section.subtitle) add(pick, 'span', 'm-pick-sub', section.subtitle);
+    pick.setAttribute('data-sig', cardSig(section));
+  }
+
+  function fillPanel(section) {
+    panelBox.textContent = '';
+    panelBox.setAttribute('data-sig', trackSig(section));
+    section.tracks.forEach(function (track) {
+      var row = add(panelBox, 'div', 'm-row');
+      image(row, track.cover, 'm-thumb');
+      var label = add(row, 'div', 'm-title', track.title);
+      add(label, 'small', '', track.artist);
+      var button = add(row, 'button', 'm-play', '▶');
+      button.type = 'button';
+      button.disabled = busy;
+      button.dataset.token = '1';
+      button.dataset.id = track.id;
+      button.title = 'Увімкнути в Діскорді';
+      button.setAttribute('aria-label', button.title + ': ' + track.title + (track.artist ? ' — ' + track.artist : ''));
+    });
+  }
+
+  function openKey() {
+    var active = picksBox && picksBox.querySelector('[aria-expanded=true]');
+    return active ? active.getAttribute('data-key') : '';
+  }
+
+  // Згортає панель; focusPick = true повертає фокус на картку (клавіатура).
+  function collapse(focusPick) {
+    var active = picksBox && picksBox.querySelector('[aria-expanded=true]');
+    if (!active) return;
+    active.setAttribute('aria-expanded', 'false');
+    panelBox.hidden = true;
+    panelBox.textContent = '';
+    panelBox.removeAttribute('data-sig');
+    if (focusPick) active.focus();
+  }
+
+  function newCard(section) {
+    var pick = document.createElement('button');
+    pick.className = 'm-pick';
+    pick.type = 'button';
+    pick.setAttribute('data-key', section.key || section.title);
+    pick.setAttribute('aria-expanded', 'false');
+    pick.setAttribute('aria-controls', panelBox.id);
+    fillCard(pick, section);
+    pick.addEventListener('click', function () {
+      var key = pick.getAttribute('data-key');
+      var wasOpen = pick.getAttribute('aria-expanded') === 'true';
+      collapse(false);
+      if (wasOpen || !byKey[key]) return;
+      pick.setAttribute('aria-expanded', 'true');
+      panelBox.hidden = false;
+      fillPanel(byKey[key]);
+    });
+    return pick;
+  }
+
+  // Перший виклик будує карусель, наступні (перепит) лише додають нове й оновлюють змінене:
+  // відкрита панель, фокус і прокрутка лишаються на місці.
   function showSections(data) {
     var sections = (data.sections || []).filter(function (section) {
       return section.tracks && section.tracks.length;
     });
-    feed.textContent = '';
     if (!sections.length) {
-      feed.textContent = data.text || 'Добірок поки нема. Онови сторінку за хвилину.';
-      return;
+      if (!picksBox) feed.textContent = data.text || 'Добірок поки нема. Онови сторінку за хвилину.';
+      return picksBox ? picksBox.children.length : 0;
     }
-    var picks = add(feed, 'div', 'm-picks');
-    var panel = add(feed, 'div', 'm-panel');
-    panel.id = 'm-tracks';
-    panel.hidden = true;
+    if (!picksBox) {
+      feed.textContent = '';
+      picksBox = add(feed, 'div', 'm-picks');
+      picksBox.setAttribute('role', 'region');
+      picksBox.setAttribute('aria-roledescription', 'карусель');
+      picksBox.setAttribute('aria-label', 'Добірки від YouTube Music');
+      panelBox = add(feed, 'div', 'm-panel');
+      panelBox.id = 'm-tracks';
+      panelBox.hidden = true;
+      arrowsApi = arrows(picksBox);
+    }
+    byKey = {};
+    sections.forEach(function (section) { byKey[section.key || section.title] = section; });
+    var cards = {}, i, node;
+    for (i = picksBox.children.length - 1; i >= 0; i--) {
+      node = picksBox.children[i];
+      var key = node.getAttribute('data-key');
+      if (!byKey[key]) {
+        if (node.getAttribute('aria-expanded') === 'true') collapse(false);
+        picksBox.removeChild(node);
+      } else {
+        cards[key] = node;
+      }
+    }
+    var ref = picksBox.firstChild;
     sections.forEach(function (section) {
-      var pick = add(picks, 'button', 'm-pick');
-      pick.type = 'button';
-      image(pick, section.cover, 'm-pick-cover');
-      add(pick, 'span', 'm-title', section.title);
-      pick.setAttribute('aria-expanded', 'false');
-      pick.setAttribute('aria-controls', panel.id);
-      pick.addEventListener('click', function () {
-        var collapse = pick.getAttribute('aria-expanded') === 'true';
-        var active = picks.querySelector('[aria-expanded=true]');
-        if (active) active.setAttribute('aria-expanded', 'false');
-        panel.hidden = collapse;
-        panel.textContent = '';
-        if (collapse) return;
-        pick.setAttribute('aria-expanded', 'true');
-        section.tracks.forEach(function (track) {
-          var row = add(panel, 'div', 'm-row');
-          image(row, track.cover, 'm-thumb');
-          var label = add(row, 'div', 'm-title', track.title);
-          add(label, 'small', '', track.artist);
-          var button = add(row, 'button', 'm-play', '▶');
-          button.type = 'button';
-          button.disabled = busy;
-          button.dataset.token = '1';
-          button.dataset.id = track.id;
-          button.title = 'Увімкнути в Діскорді';
-          button.setAttribute('aria-label', button.title + ': ' + track.title + (track.artist ? ' — ' + track.artist : ''));
-        });
-      });
+      var k = section.key || section.title, card = cards[k];
+      if (!card) {
+        card = newCard(section);
+        picksBox.insertBefore(card, ref);
+      } else if (card === ref) {
+        ref = ref.nextSibling;
+      } else {
+        picksBox.insertBefore(card, ref);
+      }
+      if (card.getAttribute('data-sig') !== cardSig(section)) fillCard(card, section);
+      if (card.getAttribute('aria-expanded') === 'true' && panelBox.getAttribute('data-sig') !== trackSig(section)) fillPanel(section);
     });
+    if (arrowsApi) arrowsApi.update();
+    return sections.length;
+  }
+
+  // Клавіатура: ←/→ між картками, Escape згортає відкриту добірку.
+  if (feed) {
+    feed.addEventListener('keydown', function (event) {
+      var key = event.key, target = event.target;
+      if (key === 'Escape' || key === 'Esc') {
+        if (picksBox && picksBox.querySelector('[aria-expanded=true]') && !event.defaultPrevented) {
+          event.preventDefault();
+          collapse(true);
+        }
+      } else if ((key === 'ArrowLeft' || key === 'ArrowRight' || key === 'Left' || key === 'Right') &&
+                 target.classList && target.classList.contains('m-pick')) {
+        var sibling = (key === 'ArrowLeft' || key === 'Left') ? target.previousElementSibling : target.nextElementSibling;
+        if (sibling) {
+          event.preventDefault();
+          sibling.focus();
+        }
+      }
+    });
+  }
+
+  // Стрілки каруселі: прокрутка майже на ширину видимої частини, на краях вимкнені.
+  function arrows(picks) {
+    var head = document.querySelector('#m-auto .m-auto-head');
+    if (!head) return null;
+    var box = add(head, 'div', 'm-arrows');
+    var prev = add(box, 'button', 'm-arrow', '‹');
+    var next = add(box, 'button', 'm-arrow', '›');
+    prev.type = next.type = 'button';
+    prev.setAttribute('aria-label', 'Попередні добірки');
+    next.setAttribute('aria-label', 'Наступні добірки');
+    var frame = 0;
+    function update() {
+      frame = 0;
+      var max = picks.scrollWidth - picks.clientWidth;
+      var focused = document.activeElement;
+      prev.disabled = picks.scrollLeft <= 1;
+      next.disabled = picks.scrollLeft >= max - 1;
+      // Кнопка в фокусі стала вимкненою: фокус не губимо, а переносимо на сусідню.
+      if (focused === next && next.disabled && !prev.disabled) prev.focus();
+      else if (focused === prev && prev.disabled && !next.disabled) next.focus();
+      box.hidden = max <= 1;
+    }
+    function queue() { if (!frame) frame = (window.requestAnimationFrame || setTimeout)(update, 16); }
+    function go(sign) {
+      var step = Math.max(picks.clientWidth * 0.85, 120) * sign;
+      var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (picks.scrollBy) picks.scrollBy({left: step, behavior: calm ? 'auto' : 'smooth'});
+      else picks.scrollLeft += step;
+    }
+    prev.addEventListener('click', function () { go(-1); });
+    next.addEventListener('click', function () { go(1); });
+    picks.addEventListener('scroll', queue, {passive: true});
+    window.addEventListener('resize', queue);
+    update();
+    setTimeout(update, 400);   // після завантаження обкладинок і шрифтів
+    return {update: update};
   }
 
   // ─── Додати посилання ───
@@ -189,7 +323,10 @@
       if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)) return;
       var text = ((event.clipboardData && event.clipboardData.getData('text')) || '').trim();
       var url = allowed(text);
-      if (!url) return;
+      if (!url) {
+        if (/^https?:\/\/\S+$/i.test(text)) notify('Це не схоже на посилання на музику.');
+        return;
+      }
       event.preventDefault();
       pending = text;
       confirmText.textContent = 'Додати посилання з ' + url.hostname.replace(/^www\./, '') + ' в чергу?' +
@@ -317,12 +454,22 @@
   var controls = root.querySelectorAll('.m-play, .m-hint');
   for (var i = 0; i < controls.length; i++) controls[i].hidden = false;
   var auto = document.getElementById('m-auto');
-  if (feed && auto) {
-    auto.hidden = false;
+  var RETRY_AFTER = [10000, 15000];   // перепити за ≈10 с і ≈25 с від відкриття сторінки, якщо добірок менше, ніж треба
+  function loadPicks(attempt) {
     fetch('/music/picks', {cache: 'no-store'}).then(function (response) {
       return response.json();
-    }).then(showSections).catch(function () {
-      feed.textContent = 'Добірки YouTube Music зараз не завантажились. Спробуй оновити сторінку за хвилину.';
+    }).then(function (data) {
+      var count = showSections(data);
+      if ((data.partial || (data.total && count < data.total)) && attempt < RETRY_AFTER.length) {
+        setTimeout(function () { loadPicks(attempt + 1); }, RETRY_AFTER[attempt]);
+      }
+    }).catch(function () {
+      if (!picksBox) feed.textContent = 'Добірки від YouTube Music не завантажились. Спробуй оновити сторінку за хвилину.';
+      if (attempt < RETRY_AFTER.length) setTimeout(function () { loadPicks(attempt + 1); }, RETRY_AFTER[attempt]);
     });
+  }
+  if (feed && auto) {
+    auto.hidden = false;
+    loadPicks(0);
   }
 }());

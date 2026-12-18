@@ -11,10 +11,11 @@ class StatsMonoTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(UI["stats_shell"](path, ""))
 
-    def test_music_page_opted_in_but_not_api(self):
-        self.assertTrue(UI["stats_shell"]("/music?p=7", "/music"))
-        self.assertFalse(UI["stats_shell"]("/music/now", "/music"))
-        self.assertFalse(UI["stats_shell"]("/music/picks", "/music"))
+    def test_music_never_gets_mono(self):
+        for path in ("/music", "/music?p=7", "/music/now", "/music/picks"):
+            for active in ("", "/music"):
+                with self.subTest(path=path, active=active):
+                    self.assertFalse(UI["stats_shell"](path, active))
 
     def test_movies_and_other_paths_stay_out(self):
         for path in ("/kino", "/kino/", "/kino/15", "/kino/discover?q=x",

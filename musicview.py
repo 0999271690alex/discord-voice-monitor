@@ -51,7 +51,7 @@ def music_html(gid, p, can_play, csrf):
     if can_play and n:
         out.append('<p class="m-hint" hidden>Натисни ▶, щоб увімкнути трек у своєму голосовому каналі в Діскорді. Якщо музика вже грає, бот додасть трек до черги.</p>')
     if can_play:                                       # добірки потрібні й тоді, коли за період ще нічого не грали
-        out.append('<section id="m-auto" hidden><h2>Добірки від YouTube Music</h2>'
+        out.append('<section id="m-auto" hidden><div class="m-auto-head"><h2>Добірки від YouTube Music</h2></div>'
                    '<div class="m-feed" aria-live="polite">Завантажую добірки…</div></section>')
     if not n:
         return "".join(out) + empty("Музичний бот ще нічого не грав за цей час", "🎵") + '</div>'
