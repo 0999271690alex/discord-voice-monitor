@@ -29,6 +29,12 @@ SEARCHES = (
     ("party", "Вечірка", "Party hits"),
     ("rock", "Рок", "Rock hits"),
     ("hiphop", "Хіп-хоп", "Hip hop hits"),
+    ("pop", "Поп", "Pop hits"),
+    ("electro", "Електроніка", "Electronic dance"),
+    ("indie", "Інді та альтернатива", "Indie alternative"),
+    ("retro", "Хіти 90-х і 2000-х", "90s 2000s hits"),
+    ("drive", "У дорогу", "Road trip driving"),
+    ("sleep", "Для сну", "Sleep"),
 )
 TOTAL = 1 + len(SEARCHES)    # стільки добірок, коли знайшлося все
 SUBTITLE_ARTISTS = 4      # скільки виконавців показати в підписі під обкладинкою

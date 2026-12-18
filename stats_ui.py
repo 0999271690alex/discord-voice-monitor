@@ -18,6 +18,12 @@ def stats_shell(path: str, active: str) -> bool:
     return path in STATS_PATHS or bool(_PROFILE.fullmatch(path))
 
 
+def stats_head(path: str, active: str) -> bool:
+    """Лише шапка сайту (без решти моно-вигляду): сторінка «Музика» має шапку як статистика, тіло зі старим виглядом."""
+    path = path.partition("?")[0].rstrip("/") or "/"
+    return path == "/music" or active == "/music"
+
+
 _ICONS = {
     "/": '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     "/leaderboard": '<path d="M3 20h18M5 20v-5h4v5m1 0V7h4v13m1 0v-9h4v9"/>',
@@ -43,3 +49,16 @@ def overview_pair(left: str, right: str) -> str:
     if not left or not right:
         return left or right
     return '<div class="stats-overview-pair">' + left + right + '</div>'
+
+
+def overview_columns(left: list, right: list) -> str:
+    """Дві колонки Огляду: блоки складаються стовпчиками, тож різна висота не лишає порожніх «дір».
+
+    Кожен елемент — (роль, html); роль (forecast, live, rank, daily, pairs) — data-slot для CSS-порядку на вузьких екранах.
+    """
+    cols = ["".join(f'<div class="stats-slot" data-slot="{slot}">{block}</div>' for slot, block in items if block)
+            for items in (left, right)]
+    if not all(cols):
+        return '<div class="stats-overview-col">' + "".join(cols) + '</div>' if any(cols) else ""
+    return ('<div class="stats-overview-pair"><div class="stats-overview-col">' + cols[0]
+            + '</div><div class="stats-overview-col">' + cols[1] + '</div></div>')

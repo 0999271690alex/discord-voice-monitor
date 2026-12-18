@@ -431,20 +431,23 @@ NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/kino", "�
 
 def page(title: str, body: str, user: dict | None = None, active: str = "", charts: bool = False,
          status: int = 200) -> HTMLResponse:
-    mono = bool(user and not user.get("denied") and status < 400 and stats_ui.stats_shell(_path.get(), active))
+    ok = bool(user and not user.get("denied") and status < 400)
+    mono = ok and stats_ui.stats_shell(_path.get(), active)
+    head_only = ok and not mono and stats_ui.stats_head(_path.get(), active)
+    mono_head = mono or head_only       # моно-шапка: і на статистиці, і на «Музиці» (там лише шапка)
     nav = ""
     if user and not user.get("denied"):
         parts = []
         for a, b in NAV:
             if isinstance(b, str):
-                label = stats_ui.nav_label(a, b) if mono else b
+                label = stats_ui.nav_label(a, b) if mono_head else b
                 parts.append(f'<a href="{a}"{CUR if a == active else ""}>{label}</a>')
                 continue
             cur = next((t for h, t in b if h == active), "")
             items = "".join(f'<a href="{h}"{CUR if h == active else ""}>'
-                            f'{stats_ui.nav_label("", t) if mono else t}</a>' for h, t in b)
-            label = f"{a} · {cur}" if not mono and cur and a == "Ще" else a
-            if mono:
+                            f'{stats_ui.nav_label("", t) if mono_head else t}</a>' for h, t in b)
+            label = f"{a} · {cur}" if not mono_head and cur and a == "Ще" else a
+            if mono_head:
                 label = stats_ui.nav_label("/games" if a == "🎮 Ігри" else "more", label)
             parts.append(f'<details class="more"><summary{" class=on" if cur else ""}>{label}'
                          f'<span aria-hidden="true"> ▾</span></summary><div class="more-menu">{items}</div></details>')
@@ -462,8 +465,8 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
     if active == "/music":
         scripts += (f'<link rel="stylesheet" href="{asset("music.css")}">'
                     f'<script src="{asset("music.js")}" defer></script>')
-    mono_css = f'\n<link rel="stylesheet" href="{asset("stats-mono.css")}">' if mono else ""
-    body_open = '<body class="stats-mono">' if mono else "<body>"
+    mono_css = f'\n<link rel="stylesheet" href="{asset("stats-mono.css")}">' if mono_head else ""
+    body_open = '<body class="stats-mono">' if mono else ('<body class="stats-head">' if head_only else "<body>")
     fonts = ('<link rel="preload" href="/static/onest-cyr.woff2" as="font" type="font/woff2" crossorigin>'
              '<link rel="preload" href="/static/unbounded-cyr.woff2" as="font" type="font/woff2" crossorigin>')
     doc = f"""<!DOCTYPE html>
@@ -506,7 +509,7 @@ def avatar_img(uid: int, size: int = 32) -> str:
 
 
 def who(uid: int, link: bool = True) -> str:
-    inner = f'{avatar_img(uid)}<span>{esc(dirs.name(uid))}</span>'
+    inner = f'{avatar_img(uid)}<span title="{esc(dirs.name(uid))}">{esc(dirs.name(uid))}</span>'
     return f'<a class="who" href="/u/{uid}">{inner}</a>' if link else f'<span class="who">{inner}</span>'
 
 
@@ -872,7 +875,7 @@ def podium(items: list[tuple[int, str]]) -> str:
         uid, value = items[i]
         cells += (f'<a class="p p{i + 1}" href="/u/{uid}"><span class="medal" aria-hidden="true">{core.MEDALS[i]}</span>'
                   f'{avatar_img(uid, 72 if i == 0 else 56)}<span class="sr-only">{i + 1} місце: </span>'
-                  f'<span class="n">{esc(dirs.name(uid))}</span><span class="t">{esc(value)}</span></a>')
+                  f'<span class="n" title="{esc(dirs.name(uid))}">{esc(dirs.name(uid))}</span><span class="t">{esc(value)}</span></a>')
     return f'<div class="podium">{cells}</div>'
 
 
@@ -954,9 +957,11 @@ def overview_html(gid: int, p: int) -> str:
     year_block = f'<div class="stats-overview-anchor" id="overview-year">{yearly}</div>' if yearly else ""
     return (out[0] + f'<nav class="stats-jump" aria-label="Блоки огляду">{links}</nav>'
             + '<div class="stats-overview">' + out[1]
-            + stats_ui.overview_pair(forecast, live_card) + stats_ui.overview_pair(daily, ranking)
+            + stats_ui.overview_columns([("forecast", forecast), ("daily", daily),
+                                       ("pairs", pair_list if len(top) >= 12 else "")],
+                                      [("live", live_card), ("rank", ranking)])
             + f'<div class="stats-overview-anchor" id="overview-charts">{hours_charts(rows, since, now)}</div>'
-            + pair_list + year_block + server_joke + "</div>")
+            + ("" if len(top) >= 12 else pair_list) + year_block + server_joke + "</div>")
 
 
 @app.get("/graph", response_class=HTMLResponse)
@@ -1000,7 +1005,7 @@ def graph_html(gid: int, p: int) -> str:
                f'<p class="legend-note">Наведи або сфокусуйся на людині — підсвітяться її зв\'язки. '
                f'Вузли можна перетягувати. Клік — профіль.</p></section><div class="stack"></div>'
                f'<section class="card" aria-labelledby="gp-h"><h2 id="gp-h">💞 Найміцніші пари</h2>'
-               f'{table("Пари за спільним часом", ["Місце", "Хто", "З ким", "#Разом"], trs)}</section>')
+               f'{table("Пари за спільним часом", ["Місце", "Хто", "З ким", "#Разом"], trs, "stats-pair-table stats-graph-pairs")}</section>')
     return "".join(out)
 
 
