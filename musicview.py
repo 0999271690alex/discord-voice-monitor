@@ -1,0 +1,76 @@
+"""Сторінка музики. Персональні добірки завантажуються окремо."""
+from html import escape as esc
+
+
+def _link(title, url):
+    title = esc(title or "Без назви")
+    if not (url or "").startswith(("https://", "http://")):
+        return title
+    return f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer">{title}</a>'
+
+
+def music_html(gid, p, can_play, personal, csrf):
+    from web import asset, bar, core, dirs, empty, fun, joke, periods, when, who
+
+    params = gid, core.since_for(p, core.now_ts())
+
+    def query(columns, suffix=""):
+        return core.music_q(f"SELECT {columns} FROM plays WHERE guild_id=? AND started>=? {suffix}", params)
+
+    out = [f'<div class="music" data-csrf="{esc(csrf or "") if can_play else ""}">',
+           '<div class="m-head"><h1>Музика</h1>',
+           f'<img alt="" src="{asset("music-wave.svg")}">{periods(p, "/music")}</div>',
+           '<div id="m-notice" role="status" aria-live="polite"></div>']
+    totals = query("COUNT(*), COALESCE(SUM(played),0), COALESCE(SUM(skipped),0), COUNT(DISTINCT user_id)")
+    n, played, skipped, dj_count = totals[0] if totals else (0, 0, 0, 0)
+    if n:
+        stats = [(n, "Треків"), (core.fmt_dur(played), "Музики"),
+                 (skipped, f"Пропущено · {skipped * 100 // n}%"), (dj_count, "Діджеїв")]
+        out.append('<section class="m-stats" aria-label="Статистика">' + "".join(
+            f'<div><strong>{esc(str(value))}</strong>{label}</div>' for value, label in stats) + '</section>')
+    if can_play:
+        out.append('<p class="m-hint" hidden>Натисни ▶, щоб увімкнути трек у своєму голосовому каналі в Діскорді. Якщо музика вже грає, бот додасть трек до черги.</p>')
+        if personal:
+            out.append('<section id="m-personal" hidden><h2>Для тебе · YouTube Music</h2>'
+                       '<div class="m-feed" aria-live="polite">Завантажую добірки…</div></section>')
+    if not n:
+        return "".join(out) + empty("Музичний бот ще нічого не грав за цей час", "🎵") + '</div>'
+
+    tracks = query("title, url, uploader, COUNT(*) n, MAX(id) play_id",
+                   "GROUP BY url ORDER BY n DESC, MAX(started) DESC LIMIT 25")
+    djs = query("user_id, COUNT(*) n, COALESCE(SUM(played),0) t, COALESCE(SUM(skipped),0) s",
+                "GROUP BY user_id ORDER BY n DESC LIMIT 15")
+    artists = query("uploader, COUNT(*) n", "AND uploader!='' GROUP BY uploader ORDER BY n DESC LIMIT 15")
+    recent = query("*", "ORDER BY started DESC LIMIT 30")
+    out.append('<div class="m-grid"><section class="card m-chart"><h2>Топ треків</h2>')
+    for i, track in enumerate(tracks, 1):
+        url = track["url"] or ""
+        title = track["title"] or "Без назви"
+        out.append(f'<div class="m-row"><span class="m-rank">{i:02}</span>'
+                   f'<span class="m-cover" aria-hidden="true"></span>'
+                   f'<div class="m-title">{_link(title, url)}<small>{esc(track["uploader"] or "")}</small></div>'
+                   f'{bar(track["n"], tracks[0]["n"])}<b>×{track["n"]}</b>')
+        if can_play and not title.startswith("📻 ") and url.startswith(("https://", "http://")):
+            out.append(f'<button hidden type="button" class="m-play" data-id="{int(track["play_id"])}" '
+                       f'aria-label="Увімкнути в Діскорді: {esc(title)}" title="Увімкнути в Діскорді">▶</button>')
+        out.append('</div>')
+    out.append('</section><aside class="stack"><section class="card"><h2>Діджеї</h2>')
+    for i, dj in enumerate(djs, 1):
+        out.append(f'<div class="m-row"><span class="m-rank">{i:02}</span>'
+                   f'<div class="m-title">{who(dj["user_id"])}'
+                   f'<small>{esc(core.fmt_dur(dj["t"]))} · пропущено {dj["s"]}</small></div>'
+                   f'<b><span class="sr-only">Треків </span>{dj["n"]}</b></div>')
+    out.append('</section><section class="card"><h2>Виконавці й канали</h2>')
+    for i, artist in enumerate(artists, 1):
+        out.append(f'<div class="m-row"><span class="m-rank">{i:02}</span>'
+                   f'<div class="m-title">{esc(artist["uploader"])}</div><b>×{artist["n"]}</b></div>')
+    if not artists:
+        out.append(empty("Виконавців не вказано"))
+    out.append('</section></aside></div>' + joke(fun.time_joke(played, "music")))
+    out.append('<section class="card m-recent"><h2>Що грало останнім</h2>')
+    for row in recent:
+        skipped_label = " · пропущено" if row["skipped"] else ""
+        out.append(f'<div class="m-row"><span class="m-rank">{when(row["started"])}</span>'
+                   f'<div class="m-title">{_link(row["title"], row["url"])}'
+                   f'<small>{esc(dirs.name(row["user_id"]))}{skipped_label}</small></div></div>')
+    return "".join(out) + '</section></div>'

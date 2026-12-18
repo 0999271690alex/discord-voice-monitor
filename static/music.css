@@ -1,0 +1,70 @@
+/* «Студія» */
+.music { --surface: #1a1c1c; --surface-3: #303332; --line: #323432; --accent: #cafa61; --series: var(--accent); }
+.music [hidden] { display:none }
+.m-head, .m-row, .m-pick { display:flex; align-items:center; gap:14px }
+.m-head { justify-content:space-between; margin-bottom:24px }
+.m-head img { width:0; min-width:0; flex:1; max-height:76px }
+.music h1 { font-size:clamp(36px,5vw,68px); letter-spacing:-.045em }
+.music h2 { font:700 20px/1.3 var(--display); letter-spacing:-.04em }
+.music .seg, .music .seg a { border-radius:40px }
+.music .seg a { min-height:44px }
+.music .seg a[aria-current] { background:var(--accent); color:var(--accent-ink) }
+.m-stats { display:grid; grid-template-columns:repeat(4,1fr); padding:18px 0;
+  border-block:1px solid var(--line); color:var(--text-2); font-size:14px }
+.m-stats div+div { padding-left:20px; border-left:1px solid var(--line) }
+.m-stats strong { display:block; font-size:clamp(22px,2.5vw,32px); letter-spacing:-.04em; color:var(--text) }
+.m-hint, .m-feed { color:var(--text-2); font-size:14px }
+#m-personal, .m-grid, .m-recent { margin-top:22px }
+.m-grid { display:grid; grid-template-columns:minmax(0,1.9fr) minmax(0,1fr); gap:18px; align-items:start }
+.m-grid aside { min-width:0 }
+.music .card { border-radius:22px }
+.m-row { border-top:1px solid var(--line); padding:12px 0 }
+.m-row:last-child { padding-bottom:0 }
+.m-row b, .m-rank { font-size:14px }
+.m-rank, .m-title small { color:var(--text-2); font-weight:400 }
+.m-title { flex:1; min-width:0; overflow-wrap:anywhere; font-size:16px; font-weight:650; line-height:1.35 }
+.m-title small { display:block; margin-top:3px; font-size:14px }
+.m-title a { color:var(--text) }
+.m-chart .bar { width:18%; height:4px }
+.m-cover { width:52px; height:52px; flex:none; border-radius:9px;
+  background:radial-gradient(circle at 60% 38%,#ffe49c 26%,transparent 27%),linear-gradient(165deg,#fe7957 55%,#803139 56% 69%,#171a32 70%) }
+:nth-child(5n+2) > .m-cover { background:radial-gradient(circle,#ff7230 17%,transparent 18%),repeating-radial-gradient(ellipse,#171732 0 3px,#a09aff 4px 5px) }
+:nth-child(5n+3) > .m-cover { background:repeating-radial-gradient(ellipse at bottom right,#a4edc5 0 4px,#07504d 5px 8px) }
+:nth-child(5n+4) > .m-cover { background:repeating-conic-gradient(#ffe153 0 12deg,#161717 12deg 24deg) }
+:nth-child(5n+5) > .m-cover { background:radial-gradient(circle,#ffe18a 15%,transparent 16%),repeating-conic-gradient(#ef9ebe 0 10deg,#a51c30 10deg 24deg) }
+.music button { cursor:pointer; border:0; font:inherit }
+.m-play { flex:none; width:44px; height:44px; padding:0 0 0 3px; border-radius:50%;
+  background:var(--surface-3); color:var(--accent) }
+.m-chart .m-row:first-of-type .m-play, .m-play:focus, .m-play:hover { background:var(--accent); color:var(--accent-ink) }
+.music .m-play:disabled { opacity:.65; cursor:wait }
+.m-picks { display:flex; gap:12px; overflow-x:auto; padding:6px; margin:-6px }
+.m-pick { text-align:left; background:var(--surface); color:var(--text); padding:12px; border-radius:16px;
+  flex:0 0 calc(25% - 9px); min-width:min(250px,85%) }
+.m-pick::after { content:"▾"; color:var(--accent) }
+.m-pick[aria-expanded=true]::after { content:"▴" }
+.m-pick:hover, .m-pick[aria-expanded=true] { background:var(--accent-soft) }
+.m-panel { margin-top:16px; display:grid; gap:0 24px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+#m-notice:not(:empty) { position:fixed; z-index:40; bottom:30px; left:50%; transform:translateX(-50%);
+  border:1px solid var(--line-2); border-radius:16px; padding:16px 22px; background:#111; color:white;
+  width:max-content; max-width:92vw; overflow-wrap:anywhere; box-shadow:0 8px 28px #0008; pointer-events:none }
+@media(max-width:980px) {
+  .m-grid { grid-template-columns:1fr }
+  .m-grid aside { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
+  .m-grid aside .card { margin:0 }
+}
+@media(max-width:720px) {
+  .m-head { flex-wrap:wrap; margin-bottom:16px }
+  .music .seg { width:100%; flex-wrap:wrap }
+  .music .seg a { flex:auto; justify-content:center; padding:0 4px; font-size:13px }
+  .m-stats { grid-template-columns:repeat(2,1fr); gap:12px }
+  .m-stats div+div { border:0; padding:0 }
+  .m-grid aside, .m-panel { grid-template-columns:1fr }
+  .m-chart .bar { display:none }
+  .m-row { gap:8px }
+  .m-cover { width:42px; height:42px }
+  .m-title { font-size:14px }
+  .m-title small, .m-rank, .m-row b { font-size:12px }
+  .m-recent .m-rank { width:50px }
+  .music .card { padding:16px 12px }
+}
+@media(max-width:380px) { .m-chart .m-cover { display:none } }

@@ -33,6 +33,9 @@ import sqlite3
 
 import bot as core  # та сама статистика, що й у Discord (бот при імпорті не запускається)
 import fun
+import musiccontrol
+import musicpersonal
+from musicview import music_html
 import cs
 import pubg
 import steam
@@ -102,7 +105,8 @@ def _load_static() -> dict[str, tuple[bytes, str, str]]:
                         ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
                         ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript"),
                         ("kino2.css", "text/css"), ("kino2.js", "text/javascript"),
-                        ("nav.js", "text/javascript"), ("kinospeed.js", "text/javascript")):
+                        ("music.css", "text/css"), ("music.js", "text/javascript"),
+                        ("music-wave.svg", "image/svg+xml"), ("nav.js", "text/javascript"), ("kinospeed.js", "text/javascript")):
         with open(os.path.join(STATIC, name), "rb") as f:
             data = f.read()
         if name == "app2.css":
@@ -449,6 +453,9 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
     scripts = (f'<script src="{asset("chart.umd.min.js")}" defer></script>'
                f'<script src="{asset("app.js")}" defer></script>') if charts else ""
     scripts += f'<script src="{asset("nav.js")}" defer></script>'
+    if active == "/music":
+        scripts += (f'<link rel="stylesheet" href="{asset("music.css")}">'
+                    f'<script src="{asset("music.js")}" defer></script>')
     fonts = ('<link rel="preload" href="/static/onest-cyr.woff2" as="font" type="font/woff2" crossorigin>'
              '<link rel="preload" href="/static/unbounded-cyr.woff2" as="font" type="font/woff2" crossorigin>')
     doc = f"""<!DOCTYPE html>
@@ -1699,50 +1706,31 @@ async def music(request: Request):
     user, deny = await gate(request)
     if deny:
         return deny
-    return page("Музика", music_html(guild_id(), period_arg(request, 30)), user, "/music")
+    uid = int(request.session.get("uid") or 0)
+    html = music_html(guild_id(), period_arg(request, 30), bool(uid),
+                      musicpersonal.personal_enabled(uid), kinoweb.csrf_token(request) if uid else "")
+    response = page("Музика", html, user, "/music")
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
-def music_html(gid: int, p: int) -> str:
-    since = core.since_for(p, core.now_ts())
-    a = (gid, since)
-    top = head(f"Музика {PERIOD_IN[p]}", "Що грав музичний бот і хто ставив", periods(p, "/music"))
-    tot = core.music_q("SELECT COUNT(*), COALESCE(SUM(played),0), COALESCE(SUM(skipped),0) FROM plays"
-                       " WHERE guild_id=? AND started>=?", a)
-    n, played, skipped = tot[0] if tot else (0, 0, 0)
-    if not n:
-        return top + f'<div class="card">{empty("Музичний бот ще нічого не грав за цей час", "🎵")}</div>'
-    tracks = core.music_q("SELECT title, url, uploader, COUNT(*) n FROM plays WHERE guild_id=? AND started>=?"
-                          " GROUP BY url ORDER BY n DESC, MAX(started) DESC LIMIT 25", a)
-    djs = core.music_q("SELECT user_id, COUNT(*) n, COALESCE(SUM(played),0) t, COALESCE(SUM(skipped),0) s FROM plays"
-                       " WHERE guild_id=? AND started>=? GROUP BY user_id ORDER BY n DESC LIMIT 15", a)
-    artists = core.music_q("SELECT uploader, COUNT(*) n FROM plays WHERE guild_id=? AND started>=? AND uploader!=''"
-                           " GROUP BY uploader ORDER BY n DESC LIMIT 15", a)
-    recent = core.music_q("SELECT * FROM plays WHERE guild_id=? AND started>=? ORDER BY started DESC LIMIT 30", a)
-    out = [top, '<section class="grid kpis" aria-label="Головні цифри">' + kpi("Треків", str(n))
-           + kpi("Музики", esc(core.fmt_dur(played))) + kpi("Скіпнуто", str(skipped),
-                                                             f"{skipped * 100 // max(n, 1)}% треків")
-           + kpi("Діджеїв", str(len(djs))) + "</section>", joke(fun.time_joke(played, "music"))]
+@app.get("/music/recommendations")
+async def music_recommendations(request: Request):
+    from fastapi.responses import JSONResponse
+    user, deny = await gate(request)
+    uid = int(request.session.get("uid") or 0)
+    if deny or not musicpersonal.personal_enabled(uid):
+        return musiccontrol.error("forbidden", 403)
+    return JSONResponse(await musicpersonal.recommendations(uid),
+                        headers={"Cache-Control": "private, no-store"})
 
-    def link(url: str, title: str) -> str:
-        safe = url if url.startswith(("https://", "http://")) else "#"
-        return f'<a href="{esc(safe)}" target="_blank" rel="noopener noreferrer">{esc(title)}</a>'
-    t_peak = tracks[0]["n"] if tracks else 1
-    tr = [f'<tr><td class="rank">{i}</td><td>{link(t["url"], t["title"])}<div class="muted small">{esc(t["uploader"] or "")}</div></td>'
-          f'<td>{bar(t["n"], t_peak)}</td><td class="num">×{t["n"]}</td></tr>' for i, t in enumerate(tracks, 1)]
-    dj = [f'<tr><td class="rank">{medal(i)}</td><td>{who(d["user_id"])}</td><td class="num">{d["n"]}</td>'
-          f'<td class="num muted small">{esc(core.fmt_dur(d["t"]))} · скіпів {d["s"]}</td></tr>' for i, d in enumerate(djs)]
-    ar = [f'<tr><th scope="row">{esc(x["uploader"])}</th><td class="num">×{x["n"]}</td></tr>' for x in artists]
-    rc = [f'<tr><td>{when(r["started"])}</td><td>{link(r["url"], r["title"])} <span class="muted small">— '
-          f'{esc(dirs.name(r["user_id"]))}{" · скіпнули" if r["skipped"] else ""}</span></td></tr>' for r in recent]
-    out.append(f'<div class="grid g2"><section class="card" aria-labelledby="mu1"><h2 id="mu1">🔥 Топ треків</h2>'
-               f'{table("Найчастіші треки", ["№", "Трек", "", "#Разів"], tr)}</section><div class="stack">'
-               f'<section class="card" aria-labelledby="mu2"><h2 id="mu2">🎧 Діджеї</h2>'
-               f'{table("Хто ставить найбільше", ["Місце", "Хто", "#Треків", "#Деталі"], dj)}</section>'
-               f'<section class="card" aria-labelledby="mu3"><h2 id="mu3">🎤 Виконавці / канали</h2>'
-               f'{table("Виконавці", ["Виконавець", "#Разів"], ar) if ar else empty("Невідомо")}</section></div></div>'
-               f'<div class="stack"></div><section class="card flat" aria-labelledby="mu4"><h2 id="mu4">🕓 Що грало останнім</h2>'
-               f'{table("Останні треки", ["Коли", "Трек"], rc, "ev")}</section>')
-    return "".join(out)
+
+@app.post("/music/play")
+async def music_play(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return musiccontrol.error("forbidden", 403)
+    return await musiccontrol.play(request, int(request.session.get("uid") or 0), guild_id(), core.music_q)
 
 
 @app.get("/birthdays", response_class=HTMLResponse)

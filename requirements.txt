@@ -5,3 +5,4 @@ fastapi
 uvicorn
 httpx
 itsdangerous
+ytmusicapi==1.12.4
