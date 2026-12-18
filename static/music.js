@@ -20,7 +20,7 @@
   var addButton = addForm && addForm.querySelector('button');
   function lock(value) {
     busy = value;
-    var buttons = root.querySelectorAll('.m-play');
+    var buttons = root.querySelectorAll('.m-play, .m-lplay, .m-addl');
     for (var j = 0; j < buttons.length; j++) buttons[j].disabled = value;
     if (addButton) addButton.disabled = value;
   }
@@ -110,6 +110,16 @@
       button.dataset.id = track.id;
       button.title = 'Увімкнути в Діскорді';
       button.setAttribute('aria-label', button.title + ': ' + track.title + (track.artist ? ' — ' + track.artist : ''));
+      // «＋ У плейлист» обробляє musiclists.js (делегування кліків на .m-addl)
+      var plus = add(row, 'button', 'm-addl');
+      plus.hidden = true;   // показує musiclists.js, як і в історії та топі
+      plus.type = 'button';
+      plus.dataset.token = track.id;
+      plus.title = 'Додати в плейлист';
+      plus.dataset.title = track.title;
+      plus.setAttribute('aria-label', 'У плейлист: ' + track.title);
+      add(plus, 'span', '', '＋').setAttribute('aria-hidden', 'true');
+      add(plus, 'span', 'm-addl-t', ' У плейлист');
     });
   }
 
@@ -416,9 +426,22 @@
     by.textContent = '';
     if (data.requester) {
       by.appendChild(document.createTextNode(' · додано: '));
-      var span = document.createElement('span');
-      span.innerHTML = data.requester;  // готовий екранований who() із сервера
-      by.appendChild(span);
+      var who = document.createElement('a');
+      who.className = 'who';
+      if (/^\d{1,20}$/.test(String(data.requester.id))) who.href = '/u/' + data.requester.id;
+      if (data.requester.avatar) {
+        var face = new Image();
+        face.alt = '';
+        face.width = face.height = 32;
+        face.decoding = 'async';
+        face.src = data.requester.avatar;
+        who.appendChild(face);
+      }
+      var label = document.createElement('span');
+      label.textContent = data.requester.name;
+      label.title = data.requester.name;
+      who.appendChild(label);
+      by.appendChild(who);
     }
     paintProgress();
     if (!data.paused) tick = setInterval(paintProgress, 1000);
@@ -449,7 +472,10 @@
   }
 
   root.addEventListener('click', function (event) {
-    if (event.target.classList.contains('m-play') && !event.target.disabled) play(event.target);
+    var target = event.target;
+    // Кнопки плейлистів (.m-lplay) обробляє musiclists.js; тут лише ▶ з id історії/топу або токеном добірки.
+    if (target.classList.contains('m-play') && !target.disabled && !target.closest('.m-list') &&
+        (target.dataset.id || target.dataset.token)) play(target);
   });
   var controls = root.querySelectorAll('.m-play, .m-hint');
   for (var i = 0; i < controls.length; i++) controls[i].hidden = false;

@@ -95,7 +95,7 @@ async def run(tmp):
                 mc._now_cache.clear()
                 data = (await c.request("GET","/music/now")).json()
                 assert data["playing"] and data["title"] == "Пісня" and "requester_id" not in data
-                assert 'href="/u/11"' in data["requester"] and data["queue"] == [{"title":"Далі"}]
+                assert data["requester"]["id"] == "11" and data["requester"]["name"] and data["queue"] == [{"title":"Далі"}]
                 now_get.return_value = httpx.Response(200,json={"playing":False})
                 mc._now_cache.clear()
                 assert (await c.request("GET","/music/now")).json() == {"playing":False}

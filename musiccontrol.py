@@ -22,10 +22,11 @@ _errors = {
     "connect failed": "Бот не зміг зайти в голосовий канал. Спробуй ще раз за хвилинку.",
     "forbidden": "Сесія завершилась. Онови сторінку й увійди через Діскорд знову.",
     "rate": "Зачекай кілька секунд перед наступним треком.",
-    "duplicate": "Запит уже надіслано. Перевір чергу в Діскорді.",
+    "duplicate": "Запит вже надіслано. Перевір чергу в Діскорді.",
     "invalid": "Онови сторінку й вибери трек ще раз.",
     "bad url": "Це не схоже на посилання на музику. Підійде YouTube, SoundCloud або Spotify.",
     "offline": "Музичний бот зараз не відповідає. Спробуй за кілька хвилин.",
+    "bad request": "Бот не прийняв цей плейлист: у ньому є трек, який не вдалося відкрити. Прибери його й спробуй ще раз.",
 }
 # Хости, які вміє музичний бот (див. search_tracks у music-bot/bot.py). Усе інше відкидаємо ще на сайті.
 ADD_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be",
@@ -40,8 +41,8 @@ _pending = set()
 
 def error(code, status, channel=""):
     if code == "busy":
-        text = (f"Бот уже грає в #{channel}. Зайди туди або дочекайся, поки він звільниться." if channel
-                else "Бот уже грає в іншому каналі.")
+        text = (f"Бот вже грає в #{channel}. Зайди туди або дочекайся, поки він звільниться." if channel
+                else "Бот вже грає в іншому каналі.")
     else:
         text = _errors.get(code, _errors["offline"])
     return JSONResponse({"ok": False, "error": code, "text": text}, status_code=status)
@@ -137,13 +138,16 @@ def _throttle(uid):
     return None
 
 
-async def _send(uid, gid, url, key, whole=False):
-    """Передати посилання боту (він сам вибирає канал за станом учасника) і розібрати відповідь."""
+async def _send(uid, gid, url, key, whole=False, items=None):
+    """Передати посилання боту (він сам вибирає канал за станом учасника) і розібрати відповідь.
+    items — готовий список треків власного плейлиста (до 100): бот ставить їх по порядку без пошуку."""
     _pending.add(uid)
     try:
         base = os.getenv("MUSIC_CTL_URL", "http://127.0.0.1:8765").rstrip("/")
         body = {"guild": gid, "user": uid, "url": url}
-        if whole:
+        if items is not None:
+            body = {"guild": gid, "user": uid, "items": items}
+        elif whole:
             body["all"] = True
         async with httpx.AsyncClient(timeout=25, trust_env=False) as client:
             res = await client.post(base + "/play", json=body)
@@ -162,9 +166,10 @@ async def _send(uid, gid, url, key, whole=False):
         count = result.get("count") if type(result.get("count")) is int and result["count"] > 0 else 1
         title = " ".join(str(result.get("title") or "").split())[:80]
         if count > 1:
-            text = f"Додано плейлист: {count} {_tracks_word(count)}"
+            text = (f"Увімкнено в #{channel}: {count} {_tracks_word(count)}" if state == "started"
+                    else f"Додано в чергу: {count} {_tracks_word(count)}")
         elif state == "started":
-            text = f"Увімкнув у #{channel}: {title}" if title else f"Увімкнув у #{channel}"
+            text = f"Увімкнено в #{channel}: {title}" if title else f"Увімкнено в #{channel}"
         else:
             text = f"Додано в чергу: {title} · {pos}-й у черзі" if title else f"Додано в чергу · {pos}-й"
         return {"ok": True, "state": state, "pos": pos, "channel": channel, "count": count, "text": text}
@@ -240,6 +245,44 @@ def clean_now(raw):
             "elapsed": _int(raw.get("elapsed")), "duration": _int(raw.get("duration")),
             "channel": _text(raw.get("channel"), 100), "listeners": _int(raw.get("listeners"), 10**4),
             "queue": queue, "queue_total": _int(raw.get("queue_total"), 10**4) or len(queue)}
+
+
+class Snapshot(list):
+    """Список треків; partial=True, якщо бот віддав не всю чергу (старий бот без full=1)."""
+    partial = False
+    radio_now = False
+
+
+async def queue_snapshot(gid):
+    """Поточний трек і вся черга (бот: /now?full=1) → [{title, url, artist, cover}] лише з дозволених адрес.
+    Нічого не грає → []; бот не відповідає → None. Старий бот без full=1 віддасть до 5 треків черги."""
+    base = os.getenv("MUSIC_CTL_URL", "http://127.0.0.1:8765").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
+            res = await client.get(base + "/now", params={"guild": gid, "full": 1})
+        raw = res.json() if res.is_success else None
+    except (httpx.HTTPError, ValueError, asyncio.TimeoutError, RecursionError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("playing") is not True:
+        return []
+    entries = [raw] + [q for q in (raw.get("queue") if isinstance(raw.get("queue"), list) else [])[:100]]
+    out = Snapshot()
+    out.radio_now = raw.get("radio") is True or str(raw.get("title") or "").startswith("📻 ")
+    total = raw.get("queue_total")
+    out.partial = type(total) is int and total > len(entries) - 1
+    for item in entries:
+        if not isinstance(item, dict) or item.get("radio") is True:
+            continue
+        title = _text(item.get("title"), 200)
+        url = clean_url(item.get("url"))
+        url = url and clean_url(single_track(url))
+        if not title or not url or title.startswith("📻 ") or is_playlist(url):
+            continue
+        out.append({"title": title, "url": url, "artist": _text(item.get("artist"), 120),
+                    "cover": ytm_public.safe_img(item.get("thumb"))})
+    return out
 
 
 async def now(gid):

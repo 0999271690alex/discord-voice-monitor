@@ -35,6 +35,7 @@ import bot as core  # та сама статистика, що й у Discord (б
 import fun
 import stats_ui
 import musiccontrol
+import musiclists
 import ytm_public
 from musicview import music_html
 import cs
@@ -45,6 +46,7 @@ import wot
 # Своє з'єднання з базою, яким можна користуватись з будь-якого потоку (сайт лише читає).
 core.db.c = sqlite3.connect(core.DB_PATH, isolation_level=None, check_same_thread=False)
 core.db.c.row_factory = sqlite3.Row
+musiclists.init(core.db)  # таблиці власних плейлистів (ідемпотентно)
 
 API = "https://discord.com/api/v10"
 def _client_id_from_token() -> str:
@@ -106,7 +108,7 @@ def _load_static() -> dict[str, tuple[bytes, str, str]]:
                         ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
                         ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript"),
                         ("kino2.css", "text/css"), ("kino2.js", "text/javascript"),
-                        ("music.css", "text/css"), ("music.js", "text/javascript"),
+                        ("music.css", "text/css"), ("music.js", "text/javascript"), ("musiclists.js", "text/javascript"),
                         ("music-wave.svg", "image/svg+xml"), ("nav.js", "text/javascript"), ("kinospeed.js", "text/javascript")):
         with open(os.path.join(STATIC, name), "rb") as f:
             data = f.read()
@@ -464,7 +466,8 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
     scripts += f'<script src="{asset("nav.js")}" defer></script>'
     if active == "/music":
         scripts += (f'<link rel="stylesheet" href="{asset("music.css")}">'
-                    f'<script src="{asset("music.js")}" defer></script>')
+                    f'<script src="{asset("music.js")}" defer></script>'
+                    f'<script src="{asset("musiclists.js")}" defer></script>')
     mono_css = f'\n<link rel="stylesheet" href="{asset("stats-mono.css")}">' if mono_head else ""
     body_open = '<body class="stats-mono">' if mono else ('<body class="stats-head">' if head_only else "<body>")
     fonts = ('<link rel="preload" href="/static/onest-cyr.woff2" as="font" type="font/woff2" crossorigin>'
@@ -1735,7 +1738,7 @@ async def music(request: Request):
     if deny:
         return deny
     uid = int(request.session.get("uid") or 0)
-    html = music_html(guild_id(), period_arg(request, 30), bool(uid), kinoweb.csrf_token(request) if uid else "")
+    html = music_html(guild_id(), period_arg(request, 30), bool(uid), kinoweb.csrf_token(request) if uid else "", uid)
     response = page("Музика", html, user, "/music")
     response.headers["Cache-Control"] = "private, no-store"
     return response
@@ -1761,7 +1764,7 @@ async def music_now(request: Request):
     data = dict(await musiccontrol.now(guild_id()))
     requester = data.pop("requester_id", 0)
     if data.get("playing") and requester:
-        data["requester"] = who(requester)
+        data["requester"] = {"id": str(requester), "name": dirs.name(requester), "avatar": dirs.avatar(requester, 64)}
     return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
 
 
@@ -1779,6 +1782,41 @@ async def music_add(request: Request):
     if deny:
         return musiccontrol.error("forbidden", 403)
     return await musiccontrol.add(request, int(request.session.get("uid") or 0), guild_id())
+
+
+@app.get("/music/lists")
+async def music_lists(request: Request):
+    """Мої плейлисти й плейлисти друзів (лише показані). Лише короткі дані, треки: /music/lists/{id}."""
+    from fastapi.responses import JSONResponse
+    user, deny = await gate(request)
+    if deny:
+        return musiccontrol.error("forbidden", 403)
+    data = musiclists.overview(core.db, guild_id(), int(request.session.get("uid") or 0), dirs.name)
+    return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/music/lists/{lid}")
+async def music_list_one(lid: int, request: Request):
+    """Один плейлист із треками. Чужий приватний не відрізняється від неіснуючого: 404."""
+    from fastapi.responses import JSONResponse
+    user, deny = await gate(request)
+    if deny:
+        return musiccontrol.error("forbidden", 403)
+    data = musiclists.detail(core.db, guild_id(), int(request.session.get("uid") or 0), lid, dirs.name)
+    if data is None:
+        return musiclists.fail("missing", 404)
+    return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/music/lists/{action}")
+async def music_lists_post(action: str, request: Request):
+    from fastapi.responses import JSONResponse
+    user, deny = await gate(request)
+    if deny:
+        return musiccontrol.error("forbidden", 403)
+    result = await musiclists.post(action, request, int(request.session.get("uid") or 0), guild_id(), core.db,
+                                   core.music_q, dirs.name)
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"}) if isinstance(result, dict) else result
 
 
 @app.get("/birthdays", response_class=HTMLResponse)

@@ -91,10 +91,10 @@ class AddTests(unittest.IsolatedAsyncioTestCase):
                          {"guild": 5000, "user": 7, "url": "https://youtu.be/dQw4w9WgXcQ"})   # посилання на трек: лише трек
         m._recent.clear()
         self.post.return_value = bot_reply(state="started")
-        self.assertEqual((await self.add())["text"], "Увімкнув у #Музика: Пісня")
+        self.assertEqual((await self.add())["text"], "Увімкнено в #Музика: Пісня")
         m._recent.clear()
         self.post.return_value = bot_reply(count=12)
-        self.assertEqual((await self.add())["text"], "Додано плейлист: 12 треків")
+        self.assertEqual((await self.add())["text"], "Додано в чергу: 12 треків")
 
     async def test_playlist_vs_track(self):
         yes = ["https://www.youtube.com/playlist?list=PL1", "https://music.youtube.com/playlist?list=OLAK5uy_x",
@@ -134,7 +134,7 @@ class AddTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_busy_without_channel(self):
         self.post.return_value = httpx.Response(409, json={"ok": False, "error": "busy"})
-        self.assertEqual(self.body(await self.add())["text"], "Бот уже грає в іншому каналі.")
+        self.assertEqual(self.body(await self.add())["text"], "Бот вже грає в іншому каналі.")
 
     async def test_bad_urls_never_reach_bot(self):
         for url in BAD:
@@ -170,7 +170,7 @@ class AddTests(unittest.IsolatedAsyncioTestCase):
         cases = [(409, {"ok": False, "error": "not in voice"}, "Спершу зайди в голосовий канал у Діскорді 🎧"),
                  (404, {"ok": False, "error": "not found"}, "Бот не знайшов цей трек. Перевір, що посилання відкривається без входу."),
                  (409, {"ok": False, "error": "queue full"}, "Черга повна (до 100 треків). Спробуй, коли щось доіграє."),
-                 (409, {"ok": False, "error": "busy", "channel": "Інший"}, "Бот уже грає в #Інший. Зайди туди або дочекайся, поки він звільниться."),
+                 (409, {"ok": False, "error": "busy", "channel": "Інший"}, "Бот вже грає в #Інший. Зайди туди або дочекайся, поки він звільниться."),
                  (502, {"ok": False, "error": "weird"}, "Музичний бот зараз не відповідає. Спробуй за кілька хвилин.")]
         for status, payload, text in cases:
             self.post.return_value = httpx.Response(status, json=payload)
