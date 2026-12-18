@@ -444,12 +444,35 @@ function kinoSeekSteps(seekBy) {
     if (hls) { if (hls.audioTracks.length > i) hls.audioTrack = i; }
     else if (v.audioTracks) { for (var k = 0; k < v.audioTracks.length; k++) v.audioTracks[k].enabled = (k === i); }
   }
+  // Озвучку теж зберігаємо НАЗВОЮ (kino-a2-), а не номером: порядок доріжок у серіях різний. Запасний підбір не перезаписує збережене.
+  var aNameKey = 'kino-a2-' + iid;
+  function audioLabel(i) { var o = aSel.querySelector('option[value="' + i + '"]'); return o ? o.textContent : ''; }
+  function audioFind(name) {                     // та сама назва → та сама без «| студія» → та сама мова
+    if (!name) return null;
+    var opts = [].slice.call(aSel.options);
+    var base = function (s) { return s.split(' | ')[0]; }, lang = function (s) { return s.split(' · ')[0]; };
+    var hit = opts.filter(function (o) { return o.textContent === name; })[0] ||
+              opts.filter(function (o) { return base(o.textContent) === base(name); })[0] ||
+              opts.filter(function (o) { return lang(o.textContent) === lang(name); })[0];
+    return hit ? hit.value : null;
+  }
   function pickAudio() {
-    var saved = localStorage.getItem(aKey);
-    if (saved !== null && aSel.querySelector('option[value="' + saved + '"]')) { aSel.value = saved; setAudio(+saved); }
+    var saved = null;
+    try {
+      saved = localStorage.getItem(aNameKey);
+      if (saved === null) {                      // старий запис номером — переводимо в назву один раз
+        var old = localStorage.getItem(aKey);
+        if (old !== null && aSel.querySelector('option[value="' + old + '"]')) { saved = audioLabel(old); localStorage.setItem(aNameKey, saved); }
+      }
+    } catch (x) {}
+    var hit = saved ? audioFind(saved) : null;
+    if (hit !== null) { aSel.value = hit; setAudio(+hit); }
     else if (hls && hls.audioTrack >= 0) aSel.value = String(hls.audioTrack);
   }
-  aSel.addEventListener('change', function () { localStorage.setItem(aKey, aSel.value); setAudio(+aSel.value); });
+  aSel.addEventListener('change', function () {
+    try { localStorage.setItem(aNameKey, audioLabel(aSel.value)); } catch (x) {}
+    setAudio(+aSel.value);
+  });
   // Вибір субтитрів зберігаємо НАЗВОЮ доріжки, а не номером: у серіалу набір і порядок доріжок різний від серії до серії
   // (k8: у с.1 №2 — «English · Forced», в інших — «Українська · Full»), і номер вмикав то повні, то майже порожні «Forced».
   var sNameKey = 'kino-s4-' + iid, subsWant = -1;
