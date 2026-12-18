@@ -1246,6 +1246,8 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         for x, eps_s in zip(seasons, got):
             for k, v in eps_s.items():
                 tm_eps[(x, int(k))] = v
+    if tm_eps and it["tmdb_id"] in NO_STILLS_TMDB:       # серіали, де кадри серій — спойлери: без картинок (назви лишаються)
+        tm_eps = {k: {**v, "still": None} for k, v in tm_eps.items()}
     seen_all = {(r["item_id"], r["n"]): r for r in core.db.q(
         "SELECT * FROM kino_watch WHERE uid=? AND item_id IN (%s)" % ",".join("?" * len({e["iid"] for e in every} or {iid})),
         (uid, *({e["iid"] for e in every} or {iid})))}
@@ -1327,6 +1329,10 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
                              color=color, extra=extra, hold=bool(hold), note=note, next_href=next_href, every=every,
                              franchise=fran)
     return kpage(name, body, user, player=True)
+
+
+# TMDB-id серіалів, у яких кадри серій розкривають сюжет: показуємо серії без картинок (Менталіст)
+NO_STILLS_TMDB = {5920}
 
 
 def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) -> str:
