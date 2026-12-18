@@ -244,6 +244,14 @@ def convert(item_id: str, rels: list[str]) -> None:
         run_ffmpeg(cmd, info["duration"], st, 100 * n / total, 100 / total * 0.9,
                    transcode=info["vcodec"] not in ("h264", "hevc"))
         fix_master(dst, [a["lang"] for a in audio], info["width"], info["height"], info["duration"])
+        if info["vcodec"] in ("h264", "hevc"):          # копія потоку: дублі PTS після CRA ламають сегмент у Chrome
+            try:
+                import kino_fmp4
+                fixed = kino_fmp4.fix_dir(dst)
+                if fixed:
+                    print(f"kino worker: {item_id}/{n}: виправлено дублі PTS у {fixed} сегментах", flush=True)
+            except Exception as e:  # noqa: BLE001 — збій ремонту не повинен провалити нарізку
+                print(f"kino worker: ремонт PTS не вдався: {e}", flush=True)
         st.update(phase="subtitles")
         subs = []
         for j, s in enumerate(x for x in info["subs"] if x["text"]):

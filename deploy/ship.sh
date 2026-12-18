@@ -26,8 +26,8 @@ RC=$?
 [ "$RC" -eq 0 ] || { echo "✗ сайт/бот не викладено (код $RC) — воркер кінозалу не чіпаю"; exit "$RC"; }
 
 # Воркер кінозалу (CT102)
-here=$(sha256sum kino_worker.py | cut -c1-64)
-there=$($S "$KINO_HOST" 'sha256sum /opt/kino/kino_worker.py' 2>/dev/null | cut -c1-64)
+here=$(cat kino_worker.py kino_fmp4.py | sha256sum | cut -c1-64)       # воркер + модуль ремонту сегментів
+there=$($S "$KINO_HOST" 'cat /opt/kino/kino_worker.py /opt/kino/kino_fmp4.py | sha256sum' 2>/dev/null | cut -c1-64)
 # одноразово: systemd сам ставить нову версію перед стартом і повертає стару, якщо нова падає
 scp -q -i "$KEY" deploy/kino-worker-swap.sh "$KINO_HOST:/tmp/kino-worker-swap.sh"
 $S "$KINO_HOST" 'install -m 755 /tmp/kino-worker-swap.sh /usr/local/sbin/kino-worker-swap.sh
@@ -39,8 +39,9 @@ RestartSec=2
 " > /etc/systemd/system/kino-worker.service.d/swap.conf
         systemctl daemon-reload; fi' || RC=1
 if [ -n "$there" ] && [ "$here" != "$there" ]; then
-    scp -q -i "$KEY" kino_worker.py "$KINO_HOST:/tmp/kino_worker.py"
-    $S "$KINO_HOST" 'set -e; python3 -m py_compile /tmp/kino_worker.py
+    scp -q -i "$KEY" kino_worker.py kino_fmp4.py "$KINO_HOST:/tmp/"      # kino_fmp4.py — модуль ремонту сегментів, воркер імпортує його з /opt/kino
+    $S "$KINO_HOST" 'set -e; python3 -m py_compile /tmp/kino_worker.py /tmp/kino_fmp4.py
+        install -o kino -g kino -m 644 /tmp/kino_fmp4.py /opt/kino/kino_fmp4.py
         install -o kino -g kino -m 644 /tmp/kino_worker.py /opt/kino/kino_worker.py.next' || RC=1
     if [ "$($S "$KINO_HOST" 'pgrep -xc ffmpeg')" != 0 ]; then
         echo "▸ воркер кінозалу: зараз перекодовує — нову версію поставить сам, щойно звільниться"

@@ -2234,7 +2234,7 @@ def roomlog(iid: int, n: int, uid: int, t: str, pos: float) -> None:
 _cids = itertools.count(1)
 
 
-_DIAG_KINDS = ("stall", "jump", "nosound", "seek")
+_DIAG_KINDS = ("stall", "jump", "nosound", "seek", "hole")
 _DIAG_NUM = r"[0-9]{1,6}(?:\.[0-9])?"
 _DIAG_BUF = re.compile(rf"{_DIAG_NUM}-{_DIAG_NUM}(?:\|{_DIAG_NUM}-{_DIAG_NUM}){{0,5}}")
 _DIAG_FRAMES = re.compile(r"[0-9]{1,9}/[0-9]{1,9}")

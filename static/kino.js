@@ -416,7 +416,10 @@ function kinoSeekSteps(seekBy) {
     h.loadSource(url);
     h.attachMedia(v);
     h.on(window.Hls.Events.ERROR, function (e, d) {
-      if (h !== hls || !d.fatal) return;
+      if (h !== hls) return;
+      if (d && (d.details === 'bufferSeekOverHole' || d.details === 'bufferAppendNoProgress'))
+        diag('hole', +d.hole || 0, d.details);     // дірка в буфері (відкинутий сегмент): у журнал сервера
+      if (!d.fatal) return;
       if (swFail) { swFail('hls'); return; }
       if (d.type === window.Hls.ErrorTypes.NETWORK_ERROR) { toast('Мережа гальмує — пробую ще…'); h.startLoad(); }
       else if (d.type === window.Hls.ErrorTypes.MEDIA_ERROR) { h.recoverMediaError(); }
