@@ -2,7 +2,7 @@
 .stats-mono .top{--nav-bg:#121212;--nav-ink:#f2f2f2;--nav-muted:#bebebe;--nav-hover:#232323;--nav-line:#373737;background:var(--nav-bg);border-color:var(--nav-line)}
 .stats-mono .top-in{max-width:1500px;min-height:70px;gap:clamp(10px,1.8vw,23px)}
 .stats-mono .top .brand,.stats-mono .top .me .name{color:var(--nav-ink)}
-.stats-mono .top .brand img,.stats-mono .top .brand .logo,.stats-mono .top .me img{filter:grayscale(1)}
+.stats-mono .top .brand .logo,.stats-mono .top .me img{filter:grayscale(1)}
 .stats-mono .top .brand small,.stats-mono .top .me a{color:var(--nav-muted)}
 .stats-mono .nav a,.stats-mono .nav .more summary{min-height:44px;border-radius:999px;gap:6px;color:var(--nav-muted)}
 .stats-mono .nav a:hover,.stats-mono .nav .more summary:hover,.stats-mono .nav .more[open] summary{background:var(--nav-hover);color:var(--nav-ink)}
