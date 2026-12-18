@@ -109,3 +109,74 @@
 @media (pointer:coarse) {
   .m-title a, .m-title .who { display:inline-flex; align-items:center; min-height:44px }
 }
+
+/* Студія: та сама монохромна мова, що й сторінки статистики. Обкладинки залишаються кольоровими. */
+.stats-mono .music {
+  --m-paper: #f1eee7; --m-ink: #151413; --m-panel: #1c1b18; --m-muted: #bfbab0;
+  --surface: var(--m-panel); --surface-3: #2d2b28; --line: #403c36;
+  --accent: var(--m-paper); --accent-ink: var(--m-ink); --accent-soft: #2b2926;
+  --series: #bcb7af; --text-2: var(--m-muted);
+  display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 18px;
+  align-items: stretch;
+}
+.stats-mono .music > * { grid-column: 1 / -1; min-width: 0; }
+.stats-mono .music .m-head {
+  border-bottom: 2px solid var(--m-paper); padding-bottom: 16px; margin: 0;
+  align-items: flex-end; justify-content: space-between;
+}
+.stats-mono .music .m-head img { display: none; }
+.stats-mono .music h1 {
+  margin: 0; font: 800 clamp(30px, 4.1vw, 44px)/1.12 var(--display); letter-spacing: -.035em;
+}
+.stats-mono .music h2 { font: 750 clamp(18px, 2vw, 24px)/1.24 var(--display); letter-spacing: -.035em; }
+.stats-mono .music .seg { border-radius: 14px; gap: 2px; padding: 3px; }
+.stats-mono .music .seg a { border-radius: 10px; padding-inline: 12px; }
+.stats-mono .music #m-notice:empty { display: none; }
+.stats-mono .music .m-now, .stats-mono .music .m-add {
+  margin: 0; border: 1px solid var(--line); border-radius: 16px;
+  padding: clamp(13px, 2vw, 22px); background: var(--surface);
+}
+.stats-mono .music .m-now { grid-column: 1; }
+.stats-mono .music .m-add { grid-column: 2; }
+.stats-mono .music .m-now[hidden] + .m-add { grid-column: 1 / -1; }
+.stats-mono .music .m-now.is-playing { border-color: #77736c; box-shadow: inset 3px 0 var(--m-paper); }
+.stats-mono .music .m-now-label { text-transform: none; letter-spacing: 0; font-weight: 750; margin-bottom: 4px; }
+.stats-mono .music .m-now-title { font: 750 clamp(17px, 2.1vw, 23px)/1.3 var(--font); }
+.stats-mono .music .m-now-cover { width: clamp(52px, 6vw, 76px); height: clamp(52px, 6vw, 76px); }
+.stats-mono .music .m-add input { background: var(--bg); border-color: #56524c; }
+.stats-mono .music .m-add-row { flex-wrap: wrap; }
+.stats-mono .music .m-add-row input { flex-basis: 190px; }
+.stats-mono .music .m-add-row input::placeholder { color: #a4a098; }
+.stats-mono .music .m-add .m-add-btn { font-weight: 750; }
+.stats-mono .music .m-stats {
+  padding: 0; gap: 0; border: 1px solid var(--line); border-radius: 16px;
+  overflow: hidden; background: var(--surface);
+}
+.stats-mono .music .m-stats > div { min-width: 0; padding: 13px 16px; border-left: 0; }
+.stats-mono .music .m-stats > div + div { border-left: 1px solid var(--line); }
+.stats-mono .music .m-stats strong {
+  overflow-wrap: anywhere; font: 750 clamp(18px, 2.7vw, 30px)/1.16 var(--display);
+  letter-spacing: -.035em; margin-bottom: 4px;
+}
+.stats-mono .music .m-hint, .stats-mono .music #m-auto,
+.stats-mono .music .m-grid, .stats-mono .music .m-recent { margin: 0; }
+.stats-mono .music #m-auto, .stats-mono .music .m-grid .card,
+.stats-mono .music .m-recent { border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; padding: 18px 0 0; box-shadow: none; }
+.stats-mono .music #m-auto > h2 { margin: 0 0 12px; }
+.stats-mono .music .m-pick { border: 1px solid var(--line); border-radius: 13px; min-height: 66px; }
+.stats-mono .music .m-pick[aria-expanded=true] { border-color: var(--m-paper); }
+.stats-mono .music .m-cover:not(.m-img) { background: #2e2c29; display: grid; place-items: center; color: #b8b4ac; }
+.stats-mono .music .m-cover:not(.m-img)::before { content: "♫"; font-size: 18px; }
+.stats-mono .music .m-chart .bar > i { background: var(--series); }
+.stats-mono .music :is(button,input,a):focus-visible { outline-color: var(--m-paper); }
+.stats-mono .music [hidden] { display: none; }
+@media (max-width: 880px) {
+  .stats-mono .music { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .stats-mono .music .m-now, .stats-mono .music .m-add { grid-column: 1 / -1; }
+}
+@media (max-width: 720px) {
+  .stats-mono .music .m-add-row input { flex-basis: auto; }
+  .stats-mono .music .m-stats > div:nth-child(3) { border-left: 0; }
+  .stats-mono .music .m-stats > div:nth-child(n + 3) { border-top: 1px solid var(--line); }
+}
+@media (max-width: 380px) { .stats-mono .music .m-chart .m-cover { display: none; } }

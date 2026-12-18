@@ -1,0 +1,77 @@
+/* Scoped opt-in: /kino and /music use the unchanged base sheet and header. */
+.stats-mono .top{--nav-bg:#121212;--nav-ink:#f2f2f2;--nav-muted:#bebebe;--nav-hover:#232323;--nav-line:#373737;background:var(--nav-bg);border-color:var(--nav-line)}
+.stats-mono .top-in{max-width:1500px;min-height:70px;gap:clamp(10px,1.8vw,23px)}
+.stats-mono .top .brand,.stats-mono .top .me .name{color:var(--nav-ink)}
+.stats-mono .top .brand img,.stats-mono .top .brand .logo,.stats-mono .top .me img{filter:grayscale(1)}
+.stats-mono .top .brand small,.stats-mono .top .me a{color:var(--nav-muted)}
+.stats-mono .nav a,.stats-mono .nav .more summary{min-height:44px;border-radius:999px;gap:6px;color:var(--nav-muted)}
+.stats-mono .nav a:hover,.stats-mono .nav .more summary:hover,.stats-mono .nav .more[open] summary{background:var(--nav-hover);color:var(--nav-ink)}
+.stats-mono .nav a[aria-current="page"],.stats-mono .nav .more summary.on{background:var(--nav-ink);color:var(--nav-bg);font-weight:750}
+.stats-mono .top :is(a,summary):focus-visible{outline:2px solid var(--nav-ink);outline-offset:2px}
+.stats-mono .nav .more-menu{background:var(--nav-hover);border-color:var(--nav-line)}
+.stats-mono .nav .more-menu a{border-radius:8px}
+.stats-mono .nav .more-menu a:not([aria-current]):hover{background:var(--nav-bg);color:var(--nav-ink)}
+.stats-mono .nav .more-menu a:focus-visible{outline-offset:-2px}
+.stats-nav-icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.stats-mono #main{max-width:1500px;scroll-margin-top:96px}
+.stats-mono .head{margin-bottom:22px}
+.stats-mono .head h1{font-size:clamp(26px,3.4vw,44px)}
+.stats-mono .seg{gap:2px;padding:3px;border-radius:14px}
+.stats-mono .seg a{border-radius:10px}
+.stats-mono .stats-overview{display:grid;gap:16px;min-width:0}
+.stats-mono .stats-overview>*{min-width:0}
+.stats-mono .stats-overview .kpis+*{margin-top:0}
+.stats-mono .stats-overview .stats-overview-pair{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:16px;align-items:start}
+.stats-mono .stats-overview .stats-overview-pair>*{min-width:0;margin:0}
+.stats-mono .stats-overview .stats-live{border-left:3px solid var(--series)}
+.stats-mono .stats-jump{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 14px}
+.stats-mono .stats-jump a{display:inline-flex;align-items:center;min-height:40px;padding:0 12px;color:var(--text-2);border:1px solid var(--line);border-radius:999px}
+.stats-mono .stats-jump a:hover{color:var(--text);background:var(--surface);text-decoration:none}
+.stats-mono .stats-overview-anchor{scroll-margin-top:110px;min-width:0}
+@media(max-width:900px){
+  .stats-mono .top-in{gap:7px 12px}
+  .stats-mono .nav a,.stats-mono .nav .more summary{padding-inline:9px}
+  .stats-nav-icon{width:15px;height:15px}
+}
+@media(max-width:760px){
+  .stats-mono .stats-overview .stats-overview-pair{grid-template-columns:minmax(0,1fr)}
+  .stats-mono .seg a,.stats-mono .stats-jump a{min-height:44px}
+  .stats-mono .stats-overview-anchor,.stats-mono #main{scroll-margin-top:150px}
+}
+@media(forced-colors:active){
+  .stats-mono .nav a[aria-current="page"],.stats-mono .nav .more summary.on{border:2px solid Highlight}
+}
+
+/* Вузькі таблиці: шкала декоративна; час і стрік не обрізаємо. */
+.stats-mono .stats-overview .stats-live{border-left-color:var(--nav-neutral,#bcb8ae)}
+.stats-mono .seg a,.stats-mono .stats-jump a{min-height:44px}
+.stats-mono .nav>a,.stats-mono .nav>.more>summary{font-weight:650}
+.stats-mono .top-in .me{min-width:0}
+.stats-mono .top-in .me .name{min-width:0;max-width:10rem;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.stats-mono .top-in .me img,.stats-mono .top-in .me>a{flex:none}
+.stats-mono #main :is(.card,.hero,.joke,.chip,.chan){min-width:0;overflow-wrap:anywhere}
+.stats-mono #main .hero>div{min-width:0}
+.stats-mono #main .chip{max-width:100%}
+.stats-mono #main .tbl-wrap{min-width:0;max-width:100%}
+.stats-mono #main .who span,.stats-mono #main .podium .n{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.stats-mono #main .podium{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1fr)}
+.stats-mono #main .podium .t{white-space:normal;overflow-wrap:normal}
+.stats-mono #main :is(.stats-rank-table,.stats-pair-table){table-layout:fixed}
+.stats-mono #main :is(.stats-rank-table,.stats-pair-table) :is(th,td).num{white-space:normal;overflow-wrap:normal}
+.stats-mono #main .stats-rank-table tr>:first-child{width:3.7rem}
+.stats-mono #main .stats-rank-table tr>:nth-child(3){width:20%}
+.stats-mono #main .stats-rank-table tr>:nth-child(4){width:6.8rem}
+.stats-mono #main .stats-streak-table tr>:nth-child(5){width:4rem}
+.stats-mono #main .stats-pair-table tr>:nth-child(3){width:6.8rem}
+.stats-mono #main .stats-rank-table .bar{min-width:0}
+@media(max-width:1100px){
+  .stats-mono #main .stats-rank-table tr>:nth-child(3){display:none}
+}
+@media(max-width:760px){
+  .stats-mono #main :is(.stats-rank-table,.stats-pair-table) :is(th,td){padding-inline:5px}
+  .stats-mono #main .stats-rank-table tr>:first-child{width:3rem}
+  .stats-mono #main .stats-rank-table tr>:nth-child(4),.stats-mono #main .stats-pair-table tr>:nth-child(3){width:5.5rem}
+  .stats-mono #main .stats-streak-table tr>:nth-child(5){width:3.4rem}
+  .stats-mono #main :is(.stats-rank-table,.stats-pair-table) .who{gap:5px}
+  .stats-mono #main :is(.stats-rank-table,.stats-pair-table) .who img{width:24px;height:24px}
+}

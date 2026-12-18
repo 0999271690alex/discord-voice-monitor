@@ -33,6 +33,7 @@ import sqlite3
 
 import bot as core  # та сама статистика, що й у Discord (бот при імпорті не запускається)
 import fun
+import stats_ui
 import musiccontrol
 import ytm_public
 from musicview import music_html
@@ -101,7 +102,7 @@ def _bar_classes() -> str:
 
 def _load_static() -> dict[str, tuple[bytes, str, str]]:
     out = {}
-    for name, ctype in (("app2.css", "text/css"), ("app.js", "text/javascript"),
+    for name, ctype in (("app2.css", "text/css"), ("stats-mono.css", "text/css"), ("app.js", "text/javascript"),
                         ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
                         ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript"),
                         ("kino2.css", "text/css"), ("kino2.js", "text/javascript"),
@@ -430,16 +431,21 @@ NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/kino", "�
 
 def page(title: str, body: str, user: dict | None = None, active: str = "", charts: bool = False,
          status: int = 200) -> HTMLResponse:
+    mono = bool(user and not user.get("denied") and status < 400 and stats_ui.stats_shell(_path.get(), active))
     nav = ""
     if user and not user.get("denied"):
         parts = []
         for a, b in NAV:
             if isinstance(b, str):
-                parts.append(f'<a href="{a}"{CUR if a == active else ""}>{b}</a>')
+                label = stats_ui.nav_label(a, b) if mono else b
+                parts.append(f'<a href="{a}"{CUR if a == active else ""}>{label}</a>')
                 continue
             cur = next((t for h, t in b if h == active), "")
-            items = "".join(f'<a href="{h}"{CUR if h == active else ""}>{t}</a>' for h, t in b)
-            label = f"{a} · {cur}" if cur and a == "Ще" else a
+            items = "".join(f'<a href="{h}"{CUR if h == active else ""}>'
+                            f'{stats_ui.nav_label("", t) if mono else t}</a>' for h, t in b)
+            label = f"{a} · {cur}" if not mono and cur and a == "Ще" else a
+            if mono:
+                label = stats_ui.nav_label("/games" if a == "🎮 Ігри" else "more", label)
             parts.append(f'<details class="more"><summary{" class=on" if cur else ""}>{label}'
                          f'<span aria-hidden="true"> ▾</span></summary><div class="more-menu">{items}</div></details>')
         links = "".join(parts)
@@ -456,6 +462,8 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
     if active == "/music":
         scripts += (f'<link rel="stylesheet" href="{asset("music.css")}">'
                     f'<script src="{asset("music.js")}" defer></script>')
+    mono_css = f'\n<link rel="stylesheet" href="{asset("stats-mono.css")}">' if mono else ""
+    body_open = '<body class="stats-mono">' if mono else "<body>"
     fonts = ('<link rel="preload" href="/static/onest-cyr.woff2" as="font" type="font/woff2" crossorigin>'
              '<link rel="preload" href="/static/unbounded-cyr.woff2" as="font" type="font/woff2" crossorigin>')
     doc = f"""<!DOCTYPE html>
@@ -470,10 +478,10 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
 <meta name="theme-color" content="#121110">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%8A%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://cdn.discordapp.com">{fonts}
-<link rel="stylesheet" href="{asset("app2.css")}">
+<link rel="stylesheet" href="{asset("app2.css")}">{mono_css}
 {scripts}
 </head>
-<body>
+{body_open}
 <a class="skip" href="#main">Перейти до вмісту</a>
 <header class="top"><div class="top-in">
 <a class="brand" href="/">{logo}<span>{esc(dirs.guild_name)}<small>статистика серверу</small></span></a>
@@ -892,10 +900,12 @@ def overview_html(gid: int, p: int) -> str:
                + kpi("Пікова година", f"{peak_h:02d}:00" if peak_h is not None else "—",
                      f"найактивніший день — {core.WEEKDAYS[max(range(7), key=wdays.__getitem__)]}" if total else "")
                + "</section>")
-    out.append(joke(fun.time_joke(total, "server", used)))
-    out.append(forecast_card(gid, now))
+    server_joke = joke(fun.time_joke(total, "server", used))
+    forecast = forecast_card(gid, now)
 
     live = [r for r in rows if r["live"]]
+    live_card = '<section class="card stats-live" id="overview-live" aria-labelledby="live-h">'
+    live_title = '<h2 id="live-h"><span class="live-dot" aria-hidden="true"></span>Зараз у войсі'
     if live:
         by_ch: dict[int, list] = {}
         for r in live:
@@ -906,10 +916,10 @@ def overview_html(gid: int, p: int) -> str:
                       f' <span class="muted">з {when(r["start"], "%H:%M")}</span></li>'
                       for r in sorted(rs, key=lambda r: r["start"]))
             + "</ul></div>" for ch, rs in by_ch.items())
-        out.append(f'<section class="card" aria-labelledby="live-h"><h2 id="live-h"><span class="live-dot" '
-                   f'aria-hidden="true"></span>Зараз у войсі<span class="hint">{len(live)} '
-                   f'{core.plural(len(live), "людина", "людини", "людей").split(" ", 1)[1]}</span></h2>{items}</section>'
-                   '<div class="stack"></div>')
+        live_count = core.plural(len(live), "людина", "людини", "людей")
+        live_card += f'{live_title}<span class="hint">{live_count}</span></h2>{items}</section>'
+    else:
+        live_card += live_title + '</h2><p class="muted">Зараз нікого у голосових каналах.</p></section>'
 
     top = sorted(times.items(), key=lambda kv: kv[1], reverse=True)[:20]
     peak = top[0][1] if top else 1
@@ -918,22 +928,35 @@ def overview_html(gid: int, p: int) -> str:
            f'{"🔥 " + str(s) if (s := core.user_streak(gid, u)[0]) >= 2 else ""}</td></tr>'
            for i, (u, t) in enumerate(top)]
     top_html = (podium([(u, core.fmt_dur(t)) for u, t in top[:3]])
-                + table("Топ за часом у войсі", ["Місце", "Хто", "", "#Час", "#Стрік"], trs[3:]) if len(top) > 3
+                + table("Топ за часом у войсі", ["Місце", "Хто", "", "#Час", "#Стрік"], trs[3:],
+                        "stats-rank-table stats-streak-table") if len(top) > 3
                 else podium([(u, core.fmt_dur(t)) for u, t in top[:3]])) if top else empty("Поки нікого")
     lead = joke(fun.time_joke(top[0][1], "total", used), small=True) if top else ""
     pairs = core.overlaps(rows, since, now)
     prs = [f'<tr><td>{who(a)}</td><td>{who(b)}</td><td class="num">{esc(core.fmt_dur(t))}</td></tr>'
            for (a, b), t in sorted(pairs.items(), key=lambda kv: kv[1], reverse=True)[:6]]
     pj = joke(fun.time_joke(max(pairs.values()), "together", used), small=True) if pairs else ""
-    out.append(f'<div class="grid g2"><section class="card" aria-labelledby="top-h"><h2 id="top-h">🏆 Хто найбільше сидить</h2>'
-               f'{top_html}{lead}</section>'
-               f'<section class="card" aria-labelledby="pair-h"><h2 id="pair-h">💞 Хто з ким сидить</h2>'
-               f'{table("Пари за спільним часом", ["Хто", "З ким", "#Разом"], prs) if prs else empty("Поки всі поодинці", "🧍")}'
-               f'{pj}</section></div>')
-    out.append('<div class="stack">' + daily_chart(rows, since, now) + hours_charts(rows, since, now)
-               + heatmap(core.session_rows(gid, now - 372 * 86400, now), now, "🗓️ Активність сервера за рік", "hm-srv")
-               + "</div>")
-    return "".join(out)
+    ranking = ('<section class="card stats-overview-anchor" id="overview-rank" aria-labelledby="top-h">'
+               f'<h2 id="top-h">🏆 Хто найбільше сидить</h2>{top_html}{lead}</section>')
+    pair_data = (table("Пари за спільним часом", ["Хто", "З ким", "#Разом"], prs, "stats-pair-table")
+                 if prs else empty("Поки всі поодинці", "🧍"))
+    pair_list = ('<section class="card" aria-labelledby="pair-h"><h2 id="pair-h">💞 Хто з ким сидить</h2>'
+                 f'{pair_data}{pj}</section>')
+    daily = daily_chart(rows, since, now)
+    yearly = heatmap(core.session_rows(gid, now - 372 * 86400, now), now,
+                     "🗓️ Активність сервера за рік", "hm-srv")
+    jumps = [(("overview-forecast", "Прогноз") if forecast else None),
+             ("overview-live", "Зараз у войсі"), ("overview-rank", "Лідерборд"),
+             ("overview-charts", "Графіки"), (("overview-year", "За рік") if yearly else None)]
+    links = "".join(f'<a href="#{jump[0]}">{jump[1]}</a>' for jump in jumps if jump)
+    if forecast:
+        forecast = f'<div class="stats-overview-anchor" id="overview-forecast">{forecast}</div>'
+    year_block = f'<div class="stats-overview-anchor" id="overview-year">{yearly}</div>' if yearly else ""
+    return (out[0] + f'<nav class="stats-jump" aria-label="Блоки огляду">{links}</nav>'
+            + '<div class="stats-overview">' + out[1]
+            + stats_ui.overview_pair(forecast, live_card) + stats_ui.overview_pair(daily, ranking)
+            + f'<div class="stats-overview-anchor" id="overview-charts">{hours_charts(rows, since, now)}</div>'
+            + pair_list + year_block + server_joke + "</div>")
 
 
 @app.get("/graph", response_class=HTMLResponse)
@@ -1487,7 +1510,7 @@ def leaderboard_html(gid: int, p: int) -> str:
         trs = [f'<tr><td class="rank">{medal(i)}</td><td>{who(uid)}</td><td>{bar(v, peak)}</td>'
                f'<td class="num">{esc(show(v, w))}</td></tr>' for i, (v, _, uid, w) in enumerate(ranked)]
         cards.append(f'<section class="card" aria-labelledby="lb{n}"><h2 id="lb{n}">{esc(title)}</h2>'
-                     f'{table(title, ["Місце", "Хто", "", "#Значення"], trs)}'
+                     f'{table(title, ["Місце", "Хто", "", "#Значення"], trs, "stats-rank-table")}'
                      f'{joke(core.joke_for(kind, ranked[0][0], used), small=True)}</section>')
     body = "".join(cards) or f'<div class="card">{empty("Поки нема кого рахувати")}</div>'
     return (head(f"Лідерборд {PERIOD_IN[p]}", "Топ-10 по кожному показнику. Перші місця тижня отримують ролі.",
