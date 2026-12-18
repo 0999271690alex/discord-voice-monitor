@@ -75,3 +75,11 @@
   .stats-mono #main :is(.stats-rank-table,.stats-pair-table) .who{gap:5px}
   .stats-mono #main :is(.stats-rank-table,.stats-pair-table) .who img{width:24px;height:24px}
 }
+
+/* Дрібні правки після тесту: час не ламається, цілі натискання ≥44px. */
+.stats-mono .stats-live li .muted{white-space:nowrap}
+.stats-mono .top .brand{min-height:44px}
+.stats-mono #main details.table-view>summary{display:flex;align-items:center;min-height:44px;cursor:pointer}
+@media(max-width:1024px),(pointer:coarse){
+  .stats-mono .top .me a{display:inline-flex;align-items:center;min-height:44px}
+}

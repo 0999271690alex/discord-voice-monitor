@@ -196,7 +196,7 @@
         (isPlaylist(url) ? ' Плейлист додасться цілком.' : '');
       if (confirmBox.hidden) returnTo = document.activeElement;
       confirmBox.hidden = false;
-      document.getElementById('m-confirm-yes').focus();
+      document.getElementById('m-confirm-no').focus();
       clearTimeout(confirmTimer);
       confirmTimer = setTimeout(closeConfirm, 10000);
     });

@@ -426,7 +426,7 @@ NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/kino", "�
        ("🎮 Ігри", [("/games", "Усі ігри"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2"),
               ("/games/accounts", "🔗 Мої акаунти")]),
        ("/music", "Музика"), ("/records", "Рекорди"),
-       ("Ще", [("/graph", "Хто з ким"), ("/history", "Історія"), ("/moderation", "Модерація"), ("/birthdays", "🎂 ДН")])]
+       ("Ще", [("/graph", "Хто з ким"), ("/history", "Історія"), ("/moderation", "Модерація"), ("/birthdays", "🎂 Дні народження")])]
 
 
 def page(title: str, body: str, user: dict | None = None, active: str = "", charts: bool = False,
