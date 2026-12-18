@@ -1,4 +1,4 @@
-"""Сторінка музики. Персональні добірки завантажуються окремо."""
+"""Сторінка музики. «Зараз грає» і публічні добірки підвантажує static/music.js."""
 from html import escape as esc
 
 
@@ -9,7 +9,25 @@ def _link(title, url):
     return f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer">{title}</a>'
 
 
-def music_html(gid, p, can_play, personal, csrf):
+NOW = ('<section class="m-now" id="m-now" aria-label="Зараз грає" aria-live="off" hidden>'
+       '<span class="m-now-cover m-cover" id="m-now-cover" aria-hidden="true"></span>'
+       '<div class="m-now-info"><p class="m-now-label" id="m-now-label">Зараз тихо</p>'
+       '<p class="m-now-title" id="m-now-title">Натисни ▶ біля треку або встав посилання в полі нижче.</p>'
+       '<p class="m-now-meta"><span id="m-now-time"></span><span id="m-now-who"></span></p>'
+       '<progress class="m-now-bar" id="m-now-bar" max="100" value="0" aria-label="Прогрес треку" hidden></progress>'
+       '<p class="m-now-next" id="m-now-next"></p></div></section>')
+ADD = ('<form class="m-add" id="m-add" autocomplete="off" hidden>'
+       '<label for="m-url">Встав посилання на трек чи плейлист</label>'
+       '<div class="m-add-row"><input id="m-url" name="url" type="text" inputmode="url" maxlength="500" '
+       'placeholder="https://youtu.be/…" spellcheck="false" autocapitalize="off">'
+       '<button type="submit" class="m-add-btn">Додати в чергу</button></div>'
+       '<small>YouTube, YouTube Music, SoundCloud, Spotify.</small></form>')
+CONFIRM = ('<div id="m-confirm" role="alertdialog" aria-live="assertive" aria-label="Підтвердити додавання посилання" hidden><span id="m-confirm-text"></span>'
+           '<button type="button" id="m-confirm-yes">Додати</button>'
+           '<button type="button" id="m-confirm-no">Скасувати</button></div>')
+
+
+def music_html(gid, p, can_play, csrf):
     from web import asset, bar, core, dirs, empty, fun, joke, periods, when, who
 
     params = gid, core.since_for(p, core.now_ts())
@@ -23,16 +41,18 @@ def music_html(gid, p, can_play, personal, csrf):
            '<div id="m-notice" role="status" aria-live="polite"></div>']
     totals = query("COUNT(*), COALESCE(SUM(played),0), COALESCE(SUM(skipped),0), COUNT(DISTINCT user_id)")
     n, played, skipped, dj_count = totals[0] if totals else (0, 0, 0, 0)
+    if can_play:
+        out.append(NOW.replace('id="m-now"', 'id="m-now"' + ('' if n else ' data-empty="1"')) + ADD + CONFIRM)
     if n:
         stats = [(n, "Треків"), (core.fmt_dur(played), "Музики"),
                  (skipped, f"Пропущено · {skipped * 100 // n}%"), (dj_count, "Діджеїв")]
         out.append('<section class="m-stats" aria-label="Статистика">' + "".join(
             f'<div><strong>{esc(str(value))}</strong>{label}</div>' for value, label in stats) + '</section>')
-    if can_play:
+    if can_play and n:
         out.append('<p class="m-hint" hidden>Натисни ▶, щоб увімкнути трек у своєму голосовому каналі в Діскорді. Якщо музика вже грає, бот додасть трек до черги.</p>')
-        if personal:
-            out.append('<section id="m-personal" hidden><h2>Для тебе · YouTube Music</h2>'
-                       '<div class="m-feed" aria-live="polite">Завантажую добірки…</div></section>')
+    if can_play:                                       # добірки потрібні й тоді, коли за період ще нічого не грали
+        out.append('<section id="m-auto" hidden><h2>Добірки від YouTube Music</h2>'
+                   '<div class="m-feed" aria-live="polite">Завантажую добірки…</div></section>')
     if not n:
         return "".join(out) + empty("Музичний бот ще нічого не грав за цей час", "🎵") + '</div>'
 
@@ -42,7 +62,7 @@ def music_html(gid, p, can_play, personal, csrf):
                 "GROUP BY user_id ORDER BY n DESC LIMIT 15")
     artists = query("uploader, COUNT(*) n", "AND uploader!='' GROUP BY uploader ORDER BY n DESC LIMIT 15")
     recent = query("*", "ORDER BY started DESC LIMIT 30")
-    out.append('<div class="m-grid"><section class="card m-chart"><h2>Топ треків</h2>')
+    out.append('<div class="m-grid"><section class="card m-chart"><h2>Топ наших треків</h2>')
     for i, track in enumerate(tracks, 1):
         url = track["url"] or ""
         title = track["title"] or "Без назви"
@@ -53,6 +73,8 @@ def music_html(gid, p, can_play, personal, csrf):
         if can_play and not title.startswith("📻 ") and url.startswith(("https://", "http://")):
             out.append(f'<button hidden type="button" class="m-play" data-id="{int(track["play_id"])}" '
                        f'aria-label="Увімкнути в Діскорді: {esc(title)}" title="Увімкнути в Діскорді">▶</button>')
+        elif can_play:
+            out.append('<span class="m-play-slot" aria-hidden="true"></span>')
         out.append('</div>')
     out.append('</section><aside class="stack"><section class="card"><h2>Діджеї</h2>')
     for i, dj in enumerate(djs, 1):

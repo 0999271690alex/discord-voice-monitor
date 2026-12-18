@@ -1,54 +1,131 @@
 """Контроль відтворення з авторизованої сторінки музики."""
 import asyncio
 import os
+import re
 import secrets
 import time
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from fastapi.responses import JSONResponse
 
-import musicpersonal
+import ytm_public
 
 _errors = {
-    "not in voice": "Спершу зайди в голосовий канал Discord.",
-    "no member": "Спершу зайди в голосовий канал Discord.",
-    "trap": "Бот зайнятий. Спробуй за кілька секунд.",
-    "not found": "Не вдалося знайти трек.",
-    "queue full": "Черга повна.",
-    "timeout": "Бот не встиг відповісти. Перевір чергу в Discord.",
-    "search failed": "Не вдалося завантажити трек.",
-    "connect failed": "Не вдалося під’єднатися до голосового каналу.",
-    "forbidden": "Онови сторінку й увійди через Discord.",
+    "not in voice": "Спершу зайди в голосовий канал у Діскорді 🎧",
+    "no member": "Бот тебе не бачить на сервері. Зайди в голосовий канал і онови сторінку.",
+    "trap": "Бот зараз зайнятий. Спробуй ще раз за хвилинку.",
+    "not found": "Бот не знайшов цей трек. Перевір, що посилання відкривається без входу.",
+    "queue full": "Черга повна (до 100 треків). Спробуй, коли щось доіграє.",
+    "timeout": "Бот довго не відповідав. Глянь чергу в Діскорді: якщо треку там нема, натисни ще раз.",
+    "search failed": "Бот не зміг відкрити це посилання. Спробуй інше або повтори за хвилину.",
+    "connect failed": "Бот не зміг зайти в голосовий канал. Спробуй ще раз за хвилинку.",
+    "forbidden": "Сесія завершилась. Онови сторінку й увійди через Діскорд знову.",
     "rate": "Зачекай кілька секунд перед наступним треком.",
     "duplicate": "Запит уже надіслано. Перевір чергу в Діскорді.",
     "invalid": "Онови сторінку й вибери трек ще раз.",
-    "offline": "Музичний бот зараз не відповідає.",
+    "bad url": "Це не схоже на посилання на музику. Підійде YouTube, SoundCloud або Spotify.",
+    "offline": "Музичний бот зараз не відповідає. Спробуй за кілька хвилин.",
 }
+# Хости, які вміє музичний бот (див. search_tracks у music-bot/bot.py). Усе інше відкидаємо ще на сайті.
+ADD_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be",
+                       "soundcloud.com", "open.spotify.com"})
+NOW_TTL = 3
+_now_cache = {}
+_now_lock = asyncio.Lock()
 _last = {}
 _recent = {}
 _pending = set()
 
 
 def error(code, status, channel=""):
-    text = f"Бот уже грає в #{channel}." if code == "busy" else _errors.get(code, _errors["offline"])
+    if code == "busy":
+        text = (f"Бот уже грає в #{channel}. Зайди туди або дочекайся, поки він звільниться." if channel
+                else "Бот уже грає в іншому каналі.")
+    else:
+        text = _errors.get(code, _errors["offline"])
     return JSONResponse({"ok": False, "error": code, "text": text}, status_code=status)
 
 
-async def play(request, uid, gid, music_q):
+def _tracks_word(n):
+    if n % 10 == 1 and n % 100 != 11:
+        return "трек"
+    return "треки" if n % 10 in (2, 3, 4) and n % 100 // 10 != 1 else "треків"
+
+
+def is_playlist(url):
+    """Чисте посилання на плейлист/альбом → true. Посилання на трек (навіть із list=) → лише цей трек."""
+    parts = urlsplit(url)
+    host, path, query = parts.hostname.lower(), parts.path, parse_qs(parts.query)
+    if host == "youtu.be":
+        return False
+    if host.endswith("youtube.com"):
+        return bool(query.get("list")) and not query.get("v") and path.rstrip("/") in ("/playlist", "/watch")
+    if host == "soundcloud.com":
+        return "/sets/" in path
+    if host == "open.spotify.com":
+        return bool(re.match(r"/(intl-[\w-]+/)?(playlist|album)/", path))
+    return False
+
+
+def single_track(url):
+    """Посилання на один трек, скопійоване з плейлиста (watch?v=X&list=…&index=N): прибираємо list/index, інакше бот
+    розгорне весь плейлист і візьме не той трек. Для посилань не з YouTube повертає без змін."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if not (host == "youtu.be" or host.endswith("youtube.com")):
+        return url
+    keep = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("list", "index", "start_radio", "pp")]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(keep), ""))
+
+
+_BAD_PATHS = ("/@", "/channel/", "/c/", "/user/", "/results", "/feed", "/hashtag/", "/shorts/")
+
+
+def clean_url(raw):
+    """Посилання від людини → безпечна адреса з білого списку або None. Лише https, без логіна й порту."""
+    if not isinstance(raw, str):
+        return None
+    url = raw.strip()
+    if not 12 <= len(url) <= 500 or not url.isascii() or any(c.isspace() or c < " " or c == "\\" for c in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host, port = (parts.hostname or "").lower(), parts.port
+    except ValueError:
+        return None
+    # Хост має збігатися з netloc повністю: так відсікаються user:pass@, порти й підстановки на кшталт youtube.com@evil.com.
+    if (parts.scheme != "https" or host not in ADD_HOSTS or port is not None
+            or parts.netloc.lower() != host or (parts.path in ("", "/") and not parts.query)):
+        return None
+    path = parts.path.lower()
+    if host != "soundcloud.com" and host != "open.spotify.com" and path.startswith(_BAD_PATHS):
+        return None                                  # канал, пошук, стрічка — не трек і не плейлист (бот розгорнув би їх)
+    if host == "soundcloud.com" and len([x for x in path.split("/") if x]) < 2:
+        return None                                  # профіль виконавця soundcloud.com/імʼя
+    return url
+
+
+async def _guard(request, uid):
+    """Спільні перевірки POST із сторінки: сесія, походження, JSON, CSRF → (data, None) або (None, відповідь)."""
     import kinoweb
     if not uid or not kinoweb.same_origin(request):
-        return error("forbidden", 403)
+        return None, error("forbidden", 403)
     if request.headers.get("content-type", "").split(";")[0] != "application/json":
-        return error("invalid", 400)
+        return None, error("invalid", 400)
     try:
         data = await request.json()
     except (ValueError, RecursionError):
-        return error("invalid", 400)
+        return None, error("invalid", 400)
     token = data.get("csrf") if isinstance(data, dict) else None
     if not isinstance(token, str) or not token or not token.isascii() or not secrets.compare_digest(
             token, request.session.get("kcsrf", "")):
-        return error("forbidden", 403)
+        return None, error("forbidden", 403)
+    return data, None
 
+
+def _throttle(uid):
+    """Не частіше одного запиту за 3 с і не два одночасно. Той самий облік для ▶ і для вставленого посилання."""
     now = time.monotonic()
     for cache in (_last, _recent):
         for key in list(cache):
@@ -57,25 +134,19 @@ async def play(request, uid, gid, music_q):
     if uid in _pending or uid in _last and now - _last[uid] < 3:
         return error("rate", 429)
     _last[uid] = now
-    track = data.get("id")
-    if type(track) is int and 0 < track < 2**63:
-        rows = music_q("SELECT url FROM plays WHERE guild_id=? AND id=? AND title NOT LIKE '📻 %'", (gid, track))
-        url = rows[0]["url"] if rows else None
-    elif isinstance(track, str) and 0 < len(track) <= 128:
-        url = musicpersonal.resolve(uid, track)
-    else:
-        return error("invalid", 400)
-    if not url:
-        return error("invalid", 404)
-    key = (uid, url)
-    if key in _recent:
-        return error("duplicate", 429)
+    return None
 
+
+async def _send(uid, gid, url, key, whole=False):
+    """Передати посилання боту (він сам вибирає канал за станом учасника) і розібрати відповідь."""
     _pending.add(uid)
     try:
         base = os.getenv("MUSIC_CTL_URL", "http://127.0.0.1:8765").rstrip("/")
+        body = {"guild": gid, "user": uid, "url": url}
+        if whole:
+            body["all"] = True
         async with httpx.AsyncClient(timeout=25, trust_env=False) as client:
-            res = await client.post(base + "/play", json={"guild": gid, "user": uid, "url": url})
+            res = await client.post(base + "/play", json=body)
         result = res.json()
         if not isinstance(result, dict):
             return error("offline", 502)
@@ -88,8 +159,15 @@ async def play(request, uid, gid, music_q):
         if state not in ("started", "queued"):
             return error("offline", 502)
         _recent[key] = time.monotonic()
-        text = f"Запускаю в #{channel}" if state == "started" else f"Додано до черги · № {pos}"
-        return {"ok": True, "state": state, "pos": pos, "channel": channel, "text": text}
+        count = result.get("count") if type(result.get("count")) is int and result["count"] > 0 else 1
+        title = " ".join(str(result.get("title") or "").split())[:80]
+        if count > 1:
+            text = f"Додано плейлист: {count} {_tracks_word(count)}"
+        elif state == "started":
+            text = f"Увімкнув у #{channel}: {title}" if title else f"Увімкнув у #{channel}"
+        else:
+            text = f"Додано в чергу: {title} · {pos}-й у черзі" if title else f"Додано в чергу · {pos}-й"
+        return {"ok": True, "state": state, "pos": pos, "channel": channel, "count": count, "text": text}
     except (httpx.TimeoutException, asyncio.TimeoutError):
         _recent[key] = time.monotonic()
         return error("timeout", 504)
@@ -97,3 +175,90 @@ async def play(request, uid, gid, music_q):
         return error("offline", 502)
     finally:
         _pending.discard(uid)
+
+
+async def play(request, uid, gid, music_q):
+    data, denied = await _guard(request, uid)
+    if denied:
+        return denied
+    if limited := _throttle(uid):
+        return limited
+    track = data.get("id")
+    if type(track) is int and 0 < track < 2**63:
+        rows = music_q("SELECT url FROM plays WHERE guild_id=? AND id=? AND title NOT LIKE '📻 %'", (gid, track))
+        url = rows[0]["url"] if rows else None
+    elif isinstance(track, str) and 0 < len(track) <= 128:
+        url = ytm_public.resolve(track)
+    else:
+        return error("invalid", 400)
+    if not url:
+        return error("invalid", 404)
+    key = (uid, url)
+    if key in _recent:
+        return error("duplicate", 429)
+    return await _send(uid, gid, url, key)
+
+
+async def add(request, uid, gid):
+    """Посилання від людини, як /play у Діскорді: лише білий список хостів, трек чи плейлист вирішує бот."""
+    data, denied = await _guard(request, uid)
+    if denied:
+        return denied
+    url = clean_url(data.get("url"))
+    if not url:
+        return error("bad url", 400)
+    if limited := _throttle(uid):
+        return limited
+    key = (uid, url)
+    if key in _recent:
+        return error("duplicate", 429)
+    whole = is_playlist(url)
+    return await _send(uid, gid, url if whole else single_track(url), key, whole=whole)
+
+
+def _text(value, limit):
+    return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+
+
+def _int(value, top=10**7):
+    return value if type(value) is int and 0 <= value <= top else 0
+
+
+def clean_now(raw):
+    """Відповідь бота /now → лише відомі поля потрібного вигляду (бот не довіряється наосліп)."""
+    if not isinstance(raw, dict) or raw.get("playing") is not True:
+        return {"playing": False}
+    queue = []
+    for item in (raw.get("queue") if isinstance(raw.get("queue"), list) else [])[:5]:
+        if isinstance(item, dict) and _text(item.get("title"), 120):
+            queue.append({"title": _text(item.get("title"), 120)})
+    requester = raw.get("requester_id")
+    return {"playing": True, "paused": raw.get("paused") is True,
+            "title": _text(raw.get("title"), 200) or "Без назви", "artist": _text(raw.get("artist"), 120),
+            "thumb": ytm_public.safe_img(raw.get("thumb")),
+            "requester_id": requester if type(requester) is int and requester > 0 else 0,
+            "elapsed": _int(raw.get("elapsed")), "duration": _int(raw.get("duration")),
+            "channel": _text(raw.get("channel"), 100), "listeners": _int(raw.get("listeners"), 10**4),
+            "queue": queue, "queue_total": _int(raw.get("queue_total"), 10**4) or len(queue)}
+
+
+async def now(gid):
+    """Що грає зараз. Кеш 3 с, один запит до бота за раз; бот лежить → {playing:false, down:true}."""
+    hit = _now_cache.get(gid)
+    if hit and time.monotonic() < hit[0]:
+        return hit[1]
+    async with _now_lock:
+        hit = _now_cache.get(gid)
+        if hit and time.monotonic() < hit[0]:
+            return hit[1]
+        base = os.getenv("MUSIC_CTL_URL", "http://127.0.0.1:8765").rstrip("/")
+        try:
+            async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
+                res = await client.get(base + "/now", params={"guild": gid})
+            if not res.is_success:
+                raise ValueError("status")
+            payload = clean_now(res.json())
+        except (httpx.HTTPError, ValueError, asyncio.TimeoutError, RecursionError):
+            payload = {"playing": False, "down": True}
+        _now_cache[gid] = (time.monotonic() + NOW_TTL, payload)
+        return payload

@@ -1,0 +1,191 @@
+"""Публічні добірки YouTube Music для сторінки «Музика»: без входу, без акаунтів і ключів.
+
+Дані неофіційні й можуть змінитися, тому кожну добірку беремо окремо: збій однієї не ламає інші,
+а при збої всього запиту лишається попередній кеш. Кеш у памʼяті процесу (як і musiccontrol,
+працює з одним воркером uvicorn).
+"""
+import asyncio
+import re
+import time
+from functools import partial
+from urllib.parse import urlsplit
+
+CACHE_TTL = 1800          # с: скільки добірки вважаємо свіжими
+RETRY_TTL = 60            # с: коли все не вдалося — не довбемо YouTube частіше
+WAIT_LIMIT = 8            # с: скільки сторінка чекає оновлення; решта доробляється у фоні
+TRACKS_PER_PICK = 15
+_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+_PLAYLIST_ID = re.compile(r"[A-Za-z0-9_-]{2,80}")
+
+# Назви добірок англійською перекладаємо вручну: ключ → що показуємо.
+CHART_TITLES = {"Trending 20 Ukraine": "Тренди України"}
+# Добірки за настроєм і жанром: (ключ, назва на сайті, що шукати серед добірок самого YouTube Music).
+SEARCHES = (
+    ("hits", "Українські хіти", "Ukrainian hits"),
+    ("workout", "Для тренування", "Workout"),
+    ("calm", "Спокійна музика", "Relax calm"),
+)
+
+_sections: dict[str, dict] = {}      # ключ → остання вдала добірка (лишається, якщо оновлення не вдалося)
+_known: set[str] = set()             # videoId з показаних добірок (з них дозволено запускати ▶)
+_known_prev: set[str] = set()        # попереднє покоління: відкрита вкладка не ламається після оновлення
+_expires = 0.0
+_refresh: asyncio.Task | None = None
+_unavailable = "Добірки YouTube Music зараз не завантажились. Спробуй оновити сторінку за хвилину."
+
+
+def safe_img(url) -> str:
+    """Обкладинка лише з хостів, дозволених CSP img-src; інакше порожньо (сайт покаже заглушку)."""
+    if not isinstance(url, str) or len(url) > 400 or not url.isascii() or any(c.isspace() for c in url):
+        return ""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return ""
+    if parts.scheme != "https" or parts.username or parts.password or port:
+        return ""
+    if host == "i.ytimg.com" or host.endswith((".googleusercontent.com", ".sndcdn.com")):
+        return url
+    return ""
+
+
+def _cover(thumbs) -> str:
+    """Обкладинка зі списку thumbnails: найбільша не ширша за 600 px (інакше найменша з дозволених)."""
+    if not isinstance(thumbs, list):
+        return ""
+    best, key = "", None
+    for item in thumbs:
+        if isinstance(item, dict):
+            url = safe_img(item.get("url"))
+            width = item.get("width")
+            width = width if type(width) is int and width > 0 else 0
+            rank = (0, -width) if width <= 600 else (1, width)
+            if url and (key is None or rank < key):
+                best, key = url, rank
+    return best
+
+
+def _client():
+    import requests
+    from ytmusicapi import YTMusic
+
+    session = requests.Session()
+    session.request = partial(session.request, timeout=(3, 5))
+    return YTMusic(requests_session=session, location="UA")
+
+
+def _tracks(client, playlist_id):
+    data = client.get_playlist(playlist_id, limit=TRACKS_PER_PICK)
+    cover, tracks, seen = _cover(data.get("thumbnails")), [], set()
+    for item in data.get("tracks") or []:
+        if not isinstance(item, dict) or item.get("isAvailable") is False:
+            continue
+        vid, title = item.get("videoId"), item.get("title")
+        if not isinstance(vid, str) or not _VIDEO_ID.fullmatch(vid) or vid in seen or not title:
+            continue
+        seen.add(vid)
+        artist = ", ".join(str(a["name"]) for a in (item.get("artists") or [])
+                           if isinstance(a, dict) and a.get("name"))
+        tracks.append({"id": vid, "title": str(title)[:200], "artist": artist[:160],
+                       "cover": _cover(item.get("thumbnails"))})
+        if len(tracks) == TRACKS_PER_PICK:
+            break
+    return cover, tracks
+
+
+def _pick(key, title, cover, tracks):
+    return {"key": key, "title": title, "cover": cover or next((t["cover"] for t in tracks if t["cover"]), ""),
+            "tracks": tracks}
+
+
+def _collect(client) -> dict[str, dict]:
+    """Усе, що вдалося отримати: ключ → добірка. Помилка однієї добірки не заважає іншим."""
+    found = {}
+    try:
+        charts = client.get_charts("UA")
+        lists = charts.get("videos") if isinstance(charts, dict) else None
+        for item in lists if isinstance(lists, list) else []:
+            title = item.get("title") if isinstance(item, dict) else None
+            pid = item.get("playlistId") if isinstance(item, dict) else None
+            if title not in CHART_TITLES or not isinstance(pid, str) or not _PLAYLIST_ID.fullmatch(pid):
+                continue
+            try:
+                cover, tracks = _tracks(client, pid)
+            except Exception:
+                continue
+            if tracks:
+                found["trending"] = _pick("trending", CHART_TITLES[title],
+                                          cover or _cover(item.get("thumbnails")), tracks)
+                break
+    except Exception:
+        pass
+    for key, title, query in SEARCHES:
+        try:
+            results = client.search(query, filter="featured_playlists", limit=6)
+            official = [r for r in results if isinstance(r, dict) and r.get("author") == "YouTube Music"]
+            for result in (official or [r for r in results if isinstance(r, dict)])[:2]:
+                browse = result.get("browseId")
+                if not isinstance(browse, str):
+                    continue
+                pid = browse[2:] if browse.startswith("VL") else browse
+                if not _PLAYLIST_ID.fullmatch(pid):
+                    continue
+                try:
+                    cover, tracks = _tracks(client, pid)
+                except Exception:
+                    continue
+                if tracks:
+                    found[key] = _pick(key, title, cover or _cover(result.get("thumbnails")), tracks)
+                    break
+        except Exception:
+            continue
+    return found
+
+
+def _load():
+    return _collect(_client())
+
+
+async def _update():
+    global _sections, _known, _known_prev, _expires
+    try:
+        found = await asyncio.to_thread(_load)
+    except Exception:
+        found = {}                          # текст винятку не показуємо й не логуємо: у ньому може бути чужий вміст
+    if found:
+        merged = {**_sections, **found}     # що не вдалося цього разу, лишається з минулого
+        _known_prev = _known
+        _known = {t["id"] for s in merged.values() for t in s["tracks"]}
+        _sections = merged
+        _expires = time.monotonic() + CACHE_TTL
+    else:
+        _expires = time.monotonic() + RETRY_TTL
+
+
+def _snapshot() -> list[dict]:
+    order = ["trending"] + [key for key, _, _ in SEARCHES]
+    return [_sections[key] for key in order if key in _sections]
+
+
+async def picks() -> dict:
+    """{"sections": [...]} — із кешу; оновлює один запит, решта чекає його ж. Не кидає винятків."""
+    global _refresh
+    if time.monotonic() >= _expires and (_refresh is None or _refresh.done()):
+        _refresh = asyncio.create_task(_update())
+    if not _sections and _refresh is not None:
+        # Кешу ще нема: чекаємо оновлення, але не довше за WAIT_LIMIT. Із застарілим кешем не чекаємо взагалі.
+        try:
+            await asyncio.wait_for(asyncio.shield(_refresh), WAIT_LIMIT)
+        except asyncio.TimeoutError:
+            pass
+    sections = _snapshot()
+    return {"sections": sections} if sections else {"sections": [], "text": _unavailable}
+
+
+def resolve(token) -> str | None:
+    """Токен із показаної добірки → адреса. Довільний рядок від браузера не пройде."""
+    if isinstance(token, str) and _VIDEO_ID.fullmatch(token) and (token in _known or token in _known_prev):
+        return "https://www.youtube.com/watch?v=" + token
+    return None

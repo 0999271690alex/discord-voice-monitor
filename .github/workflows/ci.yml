@@ -35,10 +35,10 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r requirements.txt websockets
 
-      - name: Check music playback and private recommendations
+      - name: Check music playback, public picks and pasted links
         run: |
           python tests/music_play.py
-          python -m unittest discover -s tests -p test_musicpersonal.py
+          python -m unittest discover -s tests -p 'test_music*.py'
 
       - name: Check LAN access and room sync
         run: python -u tests/lan_access.py
