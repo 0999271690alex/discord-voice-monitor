@@ -5431,9 +5431,18 @@ def kino_embed(it: sqlite3.Row) -> discord.Embed:
     if st in ("meta", "choosing"):
         e.description = f"⏳ Готую торент… · {who}"
     elif st == "downloading":
-        eta = fmt_dur(it["eta"]) if 0 < it["eta"] < 8640000 else "рахую…"
-        e.description = (f"⬇️ **Качається** · {who}\n`{kino_bar(it['pct'])}` **{it['pct'] * 100:.0f}%**\n"
-                         f"-# {size} · {it['speed'] / 2**20:.1f} МБ/с · лишилось {eta}".replace(".", ",", 1))
+        if (it["speed"] or 0) < 0:                          # speed=-1 — торент на паузі в qBittorrent
+            try:
+                mine = (it["hash"] or "") in json.loads(db.meta("seed_paused") or "[]")
+            except (ValueError, KeyError, IndexError):
+                mine = False
+            why = kino.PAUSE_TEXT[("hold" if db.meta("seed_hold") == "1" else "auto") if mine else "qbit"][0]   # ті самі тексти, що на сайті
+            e.description = (f"⏸ **На паузі** · {who}\n`{kino_bar(it['pct'])}` **{it['pct'] * 100:.0f}%**\n"
+                             f"-# {size} · {why}")
+        else:
+            eta = fmt_dur(it["eta"]) if 0 < (it["eta"] or 0) < 8640000 else "рахую…"
+            e.description = (f"⬇️ **Качається** · {who}\n`{kino_bar(it['pct'])}` **{it['pct'] * 100:.0f}%**\n"
+                             f"-# {size} · {(it['speed'] or 0) / 2**20:.1f} МБ/с · лишилось {eta}".replace(".", ",", 1))
     elif st == "processing":
         phase = it["stage"]
         name = {"queued": "Очікує в черзі", "probing": "Перевіряю відео", "video": "Готую відео і звук",
@@ -6630,7 +6639,8 @@ async def kino_loop():
                         # картку в Discord оновлюємо, коли з минулого показу набіг 1% або минула хвилина
                         # (порівнювати з минулою перевіркою не можна: на великій роздачі за 15 с — 0,1%)
                         shown_pct, shown_ts = KINO_SHOWN.get(it["id"], (-1.0, 0.0))
-                        kino_set(it["id"], pct=t["progress"], speed=t["dlspeed"], eta=t["eta"])
+                        paused = t["state"] in ("pausedDL", "stoppedDL")        # speed=-1 — позначка «на паузі» для сайту (kinoweb.item_status)
+                        kino_set(it["id"], pct=t["progress"], speed=-1 if paused else t["dlspeed"], eta=0 if paused else t["eta"])
                         if abs(t["progress"] - shown_pct) < 0.01 and time.monotonic() - shown_ts < 60:
                             continue
                         KINO_SHOWN[it["id"]] = (t["progress"], time.monotonic())

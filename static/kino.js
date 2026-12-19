@@ -132,8 +132,8 @@ function kinoSeekSteps(seekBy) {
           if (!li) return;
           if (li.dataset.state !== it.state) { changed = true; return; }
           var st = li.querySelector('.k-st'), bar = li.querySelector('.k-pbar'), i = bar && bar.querySelector('i');
-          if (st) st.textContent = it.text;
-          if (bar) { bar.hidden = !it.bar; i.className = 'w' + Math.max(0, Math.min(100, it.pct)); }
+          if (st) { st.textContent = it.text; if (it.title) st.title = it.title; else st.removeAttribute('title'); }
+          if (bar) { bar.hidden = !it.bar; bar.classList.toggle('paused', !!it.paused); i.className = 'w' + Math.max(0, Math.min(100, it.pct)); }
           if (['meta', 'downloading', 'processing'].indexOf(it.state) >= 0) busy = true;
         });
         if (changed) { location.reload(); return; }           // готово / помилка — оновити кнопки

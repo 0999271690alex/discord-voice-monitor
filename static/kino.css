@@ -181,6 +181,8 @@ code.k-url { display: block; box-sizing: border-box; font-size: 14px; line-heigh
 
 /* Керування: прогрес, Толока, стани кнопок */
 .k-item .k-pbar { display: block; margin-top: 6px; }
+.card > .bar { display: block; width: 100%; margin: 8px 0; }
+.bar.paused i, .kn-dl .bar.paused i, .kn-hb .bar.paused i, .kn-tbl .bar.paused i { background: #8b909a; opacity: .75; transition: none; animation: none; }
 .k-item .k-pbar[hidden] { display: none; }
 .k-item .k-pbar i { transition: width .6s ease; }
 .k-seed { color: var(--good, #8fe388); }

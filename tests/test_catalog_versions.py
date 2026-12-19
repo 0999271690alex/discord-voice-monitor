@@ -14,7 +14,8 @@ def load_functions(ready_groups):
         "re": re,
         "_ready_groups": ready_groups,
         "kino_engine": SimpleNamespace(group_key=lambda row: row["hash"]),
-        "K": SimpleNamespace(meta_of=lambda row: row.get("meta", {}), quality=lambda _: "1080p"),
+        "K": SimpleNamespace(meta_of=lambda row: row.get("meta", {}), quality=lambda _: "1080p", pause_kind=lambda row: row.get("pause"),
+                       PAUSE_TEXT={"auto": ("чекає, поки диск встигне", "")}),
         "on_tv": lambda: False,
         "card": lambda href, it, tag="", sub="", extra="": (href, tag, sub),
         "plural": lambda n, one, few, many: f"{n} {few}",
@@ -97,6 +98,20 @@ class CatalogVersionsTests(unittest.TestCase):
         self.assertIn("версії", tag)
         self.assertNotEqual(tag, "4K")
         self.assertEqual(render(*result[1], {}, True)[0], "/kino/manage/3")
+
+    def test_paused_download_card_says_pause(self):
+        busy = row(5, tmdb=98, state="downloading")
+        busy["pct"] = 0.45
+        _, render = load_functions(lambda *a: [])
+        _, tag, sub = render(busy, [busy], {}, True)
+        self.assertIn("45%", tag)
+        self.assertIn("качається", sub)
+        busy["pause"] = "auto"
+        _, tag, sub = render(busy, [busy], {}, True)
+        self.assertEqual(tag, "На паузі 45%")
+        self.assertIn("чекає, поки диск встигне", sub)
+        self.assertNotIn("на паузі", sub)
+        self.assertNotIn("качається", sub)
 
 
 if __name__ == "__main__":

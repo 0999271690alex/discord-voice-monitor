@@ -507,8 +507,9 @@ def card(href: str, it, tag: str = "", sub: str = "", extra: str = "") -> str:
 def item_card(it, grp: list, seen: dict, catalog_versions: bool = False) -> str:
     if it["state"] != "ready":                         # лише качається: відкриваємо сторінку прогресу, дивитись ще нема чого
         pct = int(100 * (it["pct"] or 0))
-        return card(f"/kino/manage/{it['id']}", it, f"⬇ {pct}%",
-                    " · ".join(b for b in (str(it["year"] or ""), "качається") if b))
+        paused = K.pause_kind(it)
+        return card(f"/kino/manage/{it['id']}", it, f"На паузі {pct}%" if paused else f"⬇ {pct}%",
+                    " · ".join(b for b in (str(it["year"] or ""), K.PAUSE_TEXT[paused][0] if paused else "качається") if b))
     files = [f for x in grp for f in K.meta_of(x).get("files", [])]
     tag = ""
     version_count = len({kino_engine.group_key(x) for x in grp}) if catalog_versions and it["kind"] == "movie" else 1
@@ -592,7 +593,7 @@ def _busy_html(gid: int) -> str:
     rows = []
     for it in busy:
         what, pct, show_bar = K.item_status(it)
-        progress_bar = f'<span class="bar"><i class="w{pct}"></i></span>' if show_bar else ''
+        progress_bar = K.bar_html(it, pct) if show_bar else ''
         rows.append(f'<a class="kn-dl" href="/kino/manage/{it["id"]}"><b>{esc(it["title"])}</b>'
                     f'<span class="kn-cs">{esc(what)} · {esc(W.dirs.name(it["added_by"]))}</span>'
                     f'{progress_bar}</a>')

@@ -1582,6 +1582,10 @@ async def resume_seeding() -> int:
     hs = json.loads(core.db.meta(AUTO_KEY) or "[]")
     await q.resume_many(hs)
     core.db.set_meta(AUTO_KEY, "[]")
+    try:                                                # прибрати позначку «на паузі» одразу, не чекаючи тіку бота
+        core.db.x("UPDATE kino_items SET speed=0 WHERE speed<0")
+    except Exception as e:                              # noqa: BLE001 — косметика, не ламаємо відновлення
+        core.log.warning("kino resume: скидання позначки паузи: %s", e)
     return len(hs)
 DISK = os.getenv("KINO_DISK", "sdb")                 # диск кінозалу (той самий, що роздає)
 
@@ -1629,10 +1633,30 @@ def disk_watch(prev: tuple | None) -> tuple | None:
     return cur
 
 
+def resume_pending() -> bool:
+    """Є торенти, зупинені автопаузою, а вручну (hold) нічого не тримає — їх треба відновити, щойно ніхто не дивиться."""
+    try:
+        return core.db.meta(HOLD_KEY) != "1" and bool(json.loads(core.db.meta(AUTO_KEY) or "[]"))
+    except ValueError:
+        return False
+
+
+def _ensure_loop() -> None:
+    if _thr["task"] is None or _thr["task"].done():
+        _thr["task"] = asyncio.get_running_loop().create_task(_throttle_loop())
+
+
 def watching_ping() -> None:
     _thr["last"] = time.monotonic()
-    if WATCH_UP_KB > 0 and (_thr["task"] is None or _thr["task"].done()):
-        _thr["task"] = asyncio.get_running_loop().create_task(_throttle_loop())
+    if WATCH_UP_KB > 0:
+        _ensure_loop()
+
+
+async def _resume_after_restart() -> None:
+    """Сайт перезапустили, поки торенти стояли на автопаузі: цикл, що мав їх відновити, помер разом із процесом,
+    а список у БД лишився. Запускаємо цикл — він побачить, що ніхто не дивиться, і відновить."""
+    if resume_pending():
+        _ensure_loop()
 
 
 PAUSE_RETRY = (20, 60, 180)                          # с до наступної спроби, якщо qBittorrent не відповів на паузу
@@ -1694,12 +1718,19 @@ async def _throttle_loop() -> None:
                 await q.call("POST", "/transfer/toggleSpeedLimitsMode")
                 core.db.set_meta("qbit_throttle", "0")
                 core.log.warning("kino: ніхто не дивиться — роздачі без обмежень")
-                return
-            elif not busy:
-                return
+                if not resume_pending():
+                    return
+            elif not busy and not resume_pending():
+                return                                     # не виходимо, поки не відновили зупинене (qBittorrent міг мовчати)
         except (kino.KinoError, httpx.HTTPError, ValueError) as e:
             core.log.warning("kino throttle: %s", e)
         await asyncio.sleep(20)
+
+
+try:                                                  # сумісно зі старим і новим FastAPI/Starlette
+    app.router.on_startup.append(_resume_after_restart)
+except AttributeError:
+    app.add_event_handler("startup", _resume_after_restart)
 
 
 @app.get("/kino/m/{tok}/{iid:int}/{n:int}/{name}")
@@ -2823,12 +2854,14 @@ async def kino_manage(request: Request, q: str = ""):
     rows = []
     for it in items:
         st, pct, show = item_status(it)
+        pk = pause_kind(it)
+        pt = f' title="{esc(PAUSE_TEXT[pk][1])}"' if pk else ""
         act = f'<a class="k-btn" href="/kino/manage/{it["id"]}">Відкрити</a>'
         if it["state"] == "ready":
             act = f'<a class="k-btn" href="/kino/{it["id"]}">▶ Дивитись</a>'
-        bar = f'<span class="bar k-pbar"{"" if show else " hidden"}><i class="w{pct}"></i></span>'
+        bar = bar_html(it, pct, " k-pbar", not show)
         rows.append(f'<li class="k-item" data-id="{it["id"]}" data-state="{esc(it["state"])}"><div><b>{esc(it["title"])}</b>'
-                    f'<span class="muted small"><span class="k-st">{esc(st)}</span> · {kino.gb(it["size"] or 0)} · '
+                    f'<span class="muted small"><span class="k-st"{pt}>{esc(st)}</span> · {kino.gb(it["size"] or 0)} · '
                     f'{esc(W.dirs.name(it["added_by"]))}</span>{bar}</div>'
                     f'<div class="k-acts">{act}<form method="post" action="/kino/manage/{it["id"]}/delete" class="k-del">'
                     f'<input type="hidden" name="csrf" value="{esc(tok)}"><button type="submit" class="k-x" '
@@ -2850,6 +2883,32 @@ PROCESS_STAGE_UA = {
 }
 
 
+def _auto_paused(it) -> bool:
+    """Торент зупинили ми (автопауза): статус не залежить від того, коли бот востаннє опитав qBittorrent."""
+    h = it["hash"] if "hash" in it.keys() else None
+    if not h:
+        return False
+    try:
+        return h in json.loads(core.db.meta(AUTO_KEY) or "[]")
+    except ValueError:
+        return False
+
+
+PAUSE_TEXT = kino.PAUSE_TEXT      # вид паузи → (коротко в рядку, повне пояснення); спільне з bot.py
+
+
+def pause_kind(it) -> str | None:
+    """Чому цей запис на паузі, саме ДЛЯ ЗАПИСУ: auto — його зупинила автопауза; hold — він у списку зупинених,
+    а роздачі вимкнено вручну (автопаузу вже ніхто не зніме); qbit — пауза поза нашим списком (speed=-1 від бота)."""
+    if it["state"] != "downloading":
+        return None
+    if _auto_paused(it):
+        return "hold" if core.db.meta(HOLD_KEY) == "1" else "auto"
+    if "speed" in it.keys() and (it["speed"] or 0) < 0:
+        return "qbit"
+    return None
+
+
 def item_status(it) -> tuple[str, int, bool]:
     """→ (текст статусу, відсоток, чи показувати смужку) — однаково для сторінки і живого оновлення."""
     pct = int(100 * (it["pct"] or 0))
@@ -2860,7 +2919,10 @@ def item_status(it) -> tuple[str, int, bool]:
     bar = it["state"] == "downloading"
     if bar:
         st += f" {pct}%"
-    if it["state"] == "downloading":
+    pk = pause_kind(it)
+    if pk:                                                           # без emoji: ⏸ є не в усіх шрифтах Android/TV
+        st = f"На паузі {pct}% · {PAUSE_TEXT[pk][0]}"
+    elif it["state"] == "downloading":
         if it["speed"]:
             st += f" · {it['speed'] / 2**20:.1f} МБ/с".replace(".", ",")
         if 0 < (it["eta"] or 0) < 8640000:
@@ -2872,6 +2934,12 @@ def item_status(it) -> tuple[str, int, bool]:
     return st, pct, bar
 
 
+def bar_html(it, pct: int, extra: str = "", hidden: bool = False) -> str:
+    """Смужка прогресу; на паузі — з класом paused (сіра, без руху)."""
+    paused = " paused" if pause_kind(it) else ""
+    return f'<span class="bar{extra}{paused}"{" hidden" if hidden else ""}><i class="w{pct}"></i></span>'
+
+
 @app.get("/kino/api/progress")
 async def kino_progress(request: Request):
     """Стан записів для живого оновлення сторінки керування (без перезавантаження)."""
@@ -2881,7 +2949,9 @@ async def kino_progress(request: Request):
     for it in core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND state!='removed' ORDER BY id DESC LIMIT 60",
                         (W.guild_id(),)):
         text, pct, bar = item_status(it)
-        out.append({"id": it["id"], "state": it["state"], "text": text, "pct": pct, "bar": bar})
+        pk = pause_kind(it)
+        out.append({"id": it["id"], "state": it["state"], "text": text, "pct": pct, "bar": bar, "paused": bool(pk),
+                    "title": PAUSE_TEXT[pk][1] if pk else ""})
     return JSONResponse({"items": out}, headers={"Cache-Control": "no-store"})
 
 
@@ -3259,10 +3329,12 @@ async def kino_manage_item(request: Request, iid: int):
                 f'</form></section>')
     elif st in ("downloading", "processing"):
         status_text, pct, show_bar = item_status(it)
-        progress_bar = f'<span class="bar"><i class="w{pct}"></i></span>' if show_bar else ''
+        pk = pause_kind(it)
+        progress_bar = bar_html(it, pct) if show_bar else ''
+        note = PAUSE_TEXT[pk][1] if pk else "Можна закрити сторінку — бот напише в Discord, коли буде готово."
         body = (f'<section class="card"><p><b>{esc(status_text)}</b></p>{progress_bar}'
-                f'<p class="muted small">Можна закрити сторінку — бот напише в Discord, коли буде готово.</p></section>')
-        refresh = 10
+                f'<p class="muted small">{esc(note)}</p></section>')
+        refresh = 60 if pk else 10                        # на паузі нічого не змінюється щохвилини — не смикаємо сторінку
     elif st == "ready":
         body = f'<section class="card"><p>✅ Готово!</p><p><a class="btn" href="/kino/{iid}">▶ Дивитись</a></p></section>'
     elif st == "error":
