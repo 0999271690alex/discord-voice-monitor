@@ -138,6 +138,7 @@
 .m-lists, .m-history { margin-top:22px }
 .m-sec-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px }
 .m-sec-head h2 { margin:0 }
+.m-sec-acts { display:flex; gap:8px; flex-wrap:wrap }
 .m-muted { margin:8px 0; color:var(--text-2); font-size:14px }
 .m-chip { min-height:44px; padding:0 18px; border-radius:40px; background:var(--surface-3); color:var(--text); font-size:14px; font-weight:650 }
 .m-chip:hover:not(:disabled), .m-chip.is-on, .m-chip-main { background:var(--accent); color:var(--accent-ink) }

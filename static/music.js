@@ -434,6 +434,7 @@
         face.alt = '';
         face.width = face.height = 32;
         face.decoding = 'async';
+        face.addEventListener('error', function () { if (face.parentNode) face.parentNode.removeChild(face); });
         face.src = data.requester.avatar;
         who.appendChild(face);
       }

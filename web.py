@@ -1791,7 +1791,8 @@ async def music_lists(request: Request):
     user, deny = await gate(request)
     if deny:
         return musiccontrol.error("forbidden", 403)
-    data = musiclists.overview(core.db, guild_id(), int(request.session.get("uid") or 0), dirs.name)
+    uid = int(request.session.get("uid") or 0)
+    data = musiclists.overview(core.db, guild_id(), uid, dirs.name, dirs.is_admin(guild_id(), uid))
     return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
 
 
@@ -1802,7 +1803,8 @@ async def music_list_one(lid: int, request: Request):
     user, deny = await gate(request)
     if deny:
         return musiccontrol.error("forbidden", 403)
-    data = musiclists.detail(core.db, guild_id(), int(request.session.get("uid") or 0), lid, dirs.name)
+    uid = int(request.session.get("uid") or 0)
+    data = musiclists.detail(core.db, guild_id(), uid, lid, dirs.name, dirs.is_admin(guild_id(), uid))
     if data is None:
         return musiclists.fail("missing", 404)
     return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
@@ -1814,8 +1816,9 @@ async def music_lists_post(action: str, request: Request):
     user, deny = await gate(request)
     if deny:
         return musiccontrol.error("forbidden", 403)
-    result = await musiclists.post(action, request, int(request.session.get("uid") or 0), guild_id(), core.db,
-                                   core.music_q, dirs.name)
+    uid = int(request.session.get("uid") or 0)
+    result = await musiclists.post(action, request, uid, guild_id(), core.db, core.music_q, dirs.name,
+                                   dirs.is_admin(guild_id(), uid))
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"}) if isinstance(result, dict) else result
 
 

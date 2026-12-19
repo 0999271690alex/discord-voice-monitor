@@ -56,7 +56,7 @@
     }).then(function (response) {
       return response.json();
     }).catch(function () {
-      return {ok: false, text: 'Сайт не відповів. Спробуй ще раз.'};
+      return {ok: false, text: 'Сайт не відповів. Перевір звʼязок і спробуй ще раз.'};
     });
   }
   function getJson(url) {
@@ -80,6 +80,7 @@
     var summary = result.list;
     if (result.id && !summary) {                                  // видалено
       state.mine = state.mine.filter(function (item) { return item.id !== result.id; });
+      state.friends = state.friends.filter(function (item) { return item.id !== result.id; });
       delete state.items[result.id];
       delete state.open[result.id];
       return render();
@@ -163,6 +164,7 @@
     var text = el(toggle, 'span', 'm-list-text');
     el(text, 'span', 'm-list-name', item.name);
     var meta = item.count + ' ' + tracksWord(item.count);
+    if (item.source) meta += ' · з YouTube';
     meta += item.mine ? (item.shared ? ' · бачать друзі' : ' · тільки ти') : ' · від ' + item.author;
     el(text, 'span', 'm-list-meta', meta);
     el(toggle, 'span', 'm-list-caret', open ? '▴' : '▾').setAttribute('aria-hidden', 'true');
@@ -202,6 +204,11 @@
       var by = el(panel, 'p', 'm-list-by', 'Автор: ');
       var link = el(by, 'a', '', item.author);
       if (/^\d{1,20}$/.test(String(item.author_id))) link.href = '/u/' + item.author_id;
+      if (item.can_delete) {                                      // лише адмін і лише для показаного імпорту з YouTube
+        var adminBar = el(panel, 'div', 'm-list-bar');
+        button(adminBar, 'm-chip m-chip-danger', 'Видалити', 'Видалити плейлист: ' + item.name, 'del' + item.id)
+          .addEventListener('click', function () { deleteDialog(item); });
+      }
     }
     if (!items.length) {
       el(panel, 'p', 'm-muted', item.mine ? 'У плейлисті ще нема треків. Додай їх кнопкою «＋ У плейлист» біля треку в добірках або історії.' : 'У плейлисті нема треків.');
@@ -338,6 +345,75 @@
   function limitText() {
     return 'Плейлистів вже ' + state.limits.lists + ': це максимум. Видали непотрібний або вибери один зі своїх.';
   }
+  // «Імпорт з YouTube»: лише посилання, решту (хости, list=, ліміти) перевіряє сервер.
+  function importDialog() {
+    var imported = state.mine.filter(function (item) { return item.source; }).length;
+    var full = state.mine.length >= state.limits.lists ? 'Плейлистів вже ' + state.limits.lists + ': це максимум. Видали непотрібний і спробуй ще раз.'
+      : imported >= (state.limits.imports || 10) ? 'Плейлистів з YouTube вже ' + (state.limits.imports || 10) + ': це максимум. Видали непотрібний і спробуй ще раз.' : '';
+    if (full) {                                                    // порожній діалог не відкриваємо: причина видна просто в ньому
+      openModal('Імпорт з YouTube', function (box) {
+        el(box, 'p', '', full);
+        var close = button(box, 'm-chip m-chip-main', 'Зрозуміло');
+        close.addEventListener('click', closeModal);
+        return close;
+      });
+      return;
+    }
+    openModal('Імпорт з YouTube', function (box) {
+      el(box, 'p', 'm-modal-hint', 'Встав посилання на плейлист YouTube або YouTube Music. Він має бути відкритий для всіх або ' +
+        'доступний за посиланням. Візьмемо до ' + state.limits.items + ' треків. Це копія на сьогодні: пізніші зміни на YouTube ' +
+        'сюди не потраплять.').id = 'm-import-hint';
+      var form = el(box, 'form', 'm-modal-form');
+      var label = el(form, 'label', '', 'Посилання на плейлист');
+      var input = el(form, 'input');
+      input.id = 'm-import-url';
+      label.htmlFor = input.id;
+      input.type = 'text';
+      input.inputMode = 'url';
+      input.maxLength = 300;
+      input.placeholder = 'youtube.com/playlist?list=…';
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.setAttribute('autocapitalize', 'off');
+      var err = el(form, 'p', 'm-modal-err');
+      err.id = 'm-import-err';
+      err.setAttribute('role', 'alert');
+      input.setAttribute('aria-describedby', 'm-import-hint ' + err.id);
+      var row = el(form, 'div', 'm-modal-row');
+      var submit = button(row, 'm-chip m-chip-main', 'Імпортувати');
+      submit.type = 'submit';
+      button(row, 'm-chip', 'Скасувати').addEventListener('click', closeModal);
+      var busy = false;
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        if (busy) return;
+        var url = input.value.trim();
+        if (!url) { err.textContent = 'Встав посилання на плейлист.'; input.focus(); return; }
+        err.textContent = '';
+        if (inflight) { err.textContent = 'Зачекай, попередня дія ще виконується.'; return; }
+        busy = inflight = true;
+        submit.disabled = true;
+        submit.textContent = 'Імпортую…';
+        api('import', {url: url}).then(function (result) {
+          busy = inflight = false;
+          if (!modal || modal.box !== box) { if (result.text) notify(result.text); if (result.ok) merge(result); return; }
+          if (!result.ok) {
+            submit.disabled = false;
+            submit.textContent = 'Імпортувати';
+            err.textContent = result.text || 'Не вдалося імпортувати. Спробуй ще раз.';
+            input.focus();
+            return;
+          }
+          closeModal();
+          notify(result.text);
+          state.open[result.list.id] = false;
+          focusKey = 't' + result.list.id;
+          merge(result);
+        });
+      });
+      return input;
+    });
+  }
   function newListDialog() {
     if (state.mine.length >= state.limits.lists) { notify(limitText()); return; }
     openModal('Новий плейлист', function (box) {
@@ -360,7 +436,8 @@
   }
   function deleteDialog(item) {
     openModal('Видалити плейлист?', function (box) {
-      el(box, 'p', '', '«' + item.name + '» зникне разом з усіма треками.' + (item.shared ? ' Друзі теж його більше не побачать.' : '') +
+      el(box, 'p', '', '«' + item.name + '» зникне разом з усіма треками.' +
+        (!item.mine ? ' Автор: ' + item.author + '. У автора цей плейлист зникне.' : item.shared ? ' Друзі теж його більше не побачать.' : '') +
         ' Це не можна скасувати.');
       var row = el(box, 'div', 'm-modal-row');
       var yes = button(row, 'm-chip m-chip-danger', 'Видалити плейлист');
@@ -441,6 +518,8 @@
   });
   var newButton = document.getElementById('m-list-new');
   if (newButton) newButton.addEventListener('click', newListDialog);
+  var importButton = document.getElementById('m-list-import');
+  if (importButton) importButton.addEventListener('click', importDialog);
 
   var nowBox = document.getElementById('m-now');
   var acts = document.getElementById('m-now-acts');

@@ -8,7 +8,8 @@ import asyncio
 import re
 import time
 from functools import partial
-from urllib.parse import urlsplit
+import threading
+from urllib.parse import parse_qs, urlsplit
 
 CACHE_TTL = 1800          # с: скільки добірки вважаємо свіжими
 PARTIAL_TTL = 180        # с: коли добірок менше за очікувані — добираємо швидше
@@ -17,6 +18,10 @@ WAIT_LIMIT = 8            # с: скільки сторінка чекає он�
 TRACKS_PER_PICK = 15
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _PLAYLIST_ID = re.compile(r"[A-Za-z0-9_-]{2,80}")
+IMPORT_MAX = 200          # скільки треків беремо з чужого плейлиста
+IMPORT_TIMEOUT = 30       # с на весь імпорт (окремі запити до YouTube мають ще й свої 3+5 с)
+IMPORT_HOSTS = frozenset({"youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be"})
+LINK_MAX = 300
 
 # Назви добірок англійською перекладаємо вручну: ключ → що показуємо.
 CHART_TITLES = {"Trending 20 Ukraine": "Тренди України"}
@@ -89,8 +94,8 @@ def _client():
     return YTMusic(requests_session=session, location="UA")
 
 
-def _tracks(client, playlist_id):
-    data = client.get_playlist(playlist_id, limit=TRACKS_PER_PICK)
+def _parse_tracks(data, limit):
+    """Відповідь get_playlist → (обкладинка, треки): без недоступних, без відео без id, без повторів."""
     cover, tracks, seen = _cover(data.get("thumbnails")), [], set()
     for item in data.get("tracks") or []:
         if not isinstance(item, dict) or item.get("isAvailable") is False:
@@ -103,9 +108,13 @@ def _tracks(client, playlist_id):
                            if isinstance(a, dict) and a.get("name"))
         tracks.append({"id": vid, "title": str(title)[:200], "artist": artist[:160],
                        "cover": _cover(item.get("thumbnails"))})
-        if len(tracks) == TRACKS_PER_PICK:
+        if len(tracks) == limit:
             break
     return cover, tracks
+
+
+def _tracks(client, playlist_id):
+    return _parse_tracks(client.get_playlist(playlist_id, limit=TRACKS_PER_PICK), TRACKS_PER_PICK)
 
 
 def _subtitle(tracks) -> str:
@@ -231,3 +240,103 @@ def resolve(token) -> str | None:
     if isinstance(token, str) and _VIDEO_ID.fullmatch(token) and (token in _known or token in _known_prev):
         return "https://www.youtube.com/watch?v=" + token
     return None
+
+
+# ─── Імпорт плейлиста за посиланням ─────────────────────────────────────────
+
+class PlaylistError(Exception):
+    """code: "closed" — закритий або не знайдений; "empty" — нема треків, які можна додати;
+    "down" — YouTube не відповів чи відповів помилкою сервера; "busy" — вже йдуть два імпорти."""
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def parse_playlist_link(raw) -> str | None:
+    """Посилання від людини → id плейлиста або None. Лише https, 4 хости YouTube, без логіна й порту, обовʼязково один list=.
+    Саму адресу далі ніхто не відкриває: з неї береться тільки id для ytmusicapi."""
+    if not isinstance(raw, str):
+        return None
+    url = raw.strip()
+    # Адреса без https:// (youtube.com/playlist?list=…) — дописуємо схему ДО розбору, і лише для наших хостів
+    if url.lower().startswith(tuple(h + "/" for h in IMPORT_HOSTS)):
+        url = "https://" + url
+    if not 20 <= len(url) <= LINK_MAX or not url.isascii() or any(c.isspace() or c < " " or c == "\\" for c in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host, port = (parts.hostname or "").lower(), parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or host not in IMPORT_HOSTS or port is not None or parts.netloc.lower() != host:
+        return None
+    ids = parse_qs(parts.query).get("list") or []
+    if len(ids) != 1 or not _PLAYLIST_ID.fullmatch(ids[0]):
+        return None
+    return ids[0]
+
+
+_STATUS = re.compile(r"HTTP (\d{3})")
+
+
+def _closed_or_down(exc) -> str:
+    """Помилка get_playlist → "down" (мережа, 429, 5xx, нема бібліотеки) чи "closed" (404/403/400, не знайдено, збій розбору)."""
+    import requests
+    if isinstance(exc, (requests.RequestException, ImportError, TimeoutError, OSError)):
+        return "down"
+    match = _STATUS.search(str(exc)[:200]) if type(exc).__name__ == "YTMusicServerError" else None
+    if match and (match.group(1) == "429" or match.group(1).startswith("5")):
+        return "down"
+    return "closed"
+
+
+def _fetch(playlist_id):
+    """У потоці: get_playlist без входу. Закритий/нема → PlaylistError("closed"), мережа/5xx/429 → "down", нема треків → "empty"."""
+    try:
+        data = _client().get_playlist(playlist_id, limit=IMPORT_MAX)
+    except Exception as exc:                # текст винятку не показуємо й не логуємо: у ньому може бути чужий вміст
+        raise PlaylistError(_closed_or_down(exc)) from None
+    if not isinstance(data, dict) or not isinstance(data.get("tracks"), list):
+        raise PlaylistError("closed")
+    _, tracks = _parse_tracks(data, IMPORT_MAX)
+    if not tracks:
+        raise PlaylistError("empty")
+    count = data.get("trackCount")
+    count = count if type(count) is int and count > 0 else len(data.get("tracks") or [])
+    return {"title": str(data.get("title") or ""), "total": max(count, len(tracks)), "tracks": tracks}
+
+
+IMPORT_THREADS = 2
+_live = 0                          # потоки _fetch, що ще працюють (після таймауту потік доживає сам)
+_live_lock = threading.Lock()
+
+
+def _fetch_counted(playlist_id):
+    global _live
+    try:
+        return _fetch(playlist_id)
+    finally:
+        with _live_lock:
+            _live -= 1
+
+
+async def load_playlist(playlist_id) -> dict:
+    """{"title", "total", "tracks": [{id, title, artist, cover}]}, не більше IMPORT_MAX треків. Не блокує event loop.
+    Поки живі IMPORT_THREADS потоки (разом із тими, що лишились після таймауту), нові імпорти → PlaylistError("busy")."""
+    global _live
+    with _live_lock:
+        if _live >= IMPORT_THREADS:
+            raise PlaylistError("busy")
+        _live += 1
+    try:
+        future = asyncio.get_running_loop().run_in_executor(None, _fetch_counted, playlist_id)
+    except BaseException:
+        with _live_lock:
+            _live -= 1
+        raise
+    future.add_done_callback(lambda f: f.cancelled() or f.exception())     # щоб запізнілий збій не лишив попередження
+    try:
+        # shield: після таймауту чи відключення клієнта потік доробляє сам і сам зменшує лічильник
+        return await asyncio.wait_for(asyncio.shield(future), IMPORT_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise PlaylistError("down") from None

@@ -32,7 +32,8 @@ CONFIRM = ('<div id="m-confirm" role="alertdialog" aria-label="Підтверд�
 
 LISTS = ('<section class="card m-lists" id="m-lists" aria-labelledby="m-lists-h" hidden>'
          '<div class="m-sec-head"><h2 id="m-lists-h">Мої плейлисти</h2>'
-         '<button type="button" class="m-chip" id="m-list-new">＋ Новий плейлист</button></div>'
+         '<div class="m-sec-acts"><button type="button" class="m-chip" id="m-list-import">Імпорт з YouTube</button>'
+         '<button type="button" class="m-chip" id="m-list-new">＋ Новий плейлист</button></div></div>'
          '<div id="m-lists-mine" class="m-lcards"></div></section>'
          '<section class="card m-lists" id="m-friends" aria-labelledby="m-friends-h" hidden>'
          '<h2 id="m-friends-h">Плейлисти друзів</h2><div id="m-lists-friends" class="m-lcards"></div></section>')
