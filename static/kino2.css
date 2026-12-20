@@ -1576,3 +1576,5 @@ html:not(.tv) .kn-grid.kn-gg { grid-template-columns: repeat(2, minmax(0, 1fr));
 @media (min-width: 1800px) { html:not(.tv) .kn-grid.kn-gg { grid-template-columns: repeat(10, minmax(0, 1fr)); } }
 html:not(.tv) .kn-gg .kn-cn { overflow-wrap: anywhere; }
 .kn-main .k-ctl .k-sel select#kspeed { min-width: 0; }
+.kn-fadd { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0 0; }
+.kn-fadd .kn-hint { margin: 0; }

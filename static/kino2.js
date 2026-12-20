@@ -1283,3 +1283,29 @@ document.addEventListener('click', function (e) {
     if (isOpen() && to && !box.contains(to)) setOpen(false);
   });
 })();
+
+// «📎 Додати .torrent файлом» на сторінці Пошуку: файл іде з пристрою людини (сайт торента може бути за Cloudflare)
+(function () {
+  var btn = document.getElementById('knfbtn'), inp = document.getElementById('knfile'), msg = document.getElementById('knfmsg');
+  if (!btn || !inp) return;
+  var busy = false;
+  function say(t) { if (msg) msg.textContent = t; }
+  btn.addEventListener('click', function () { if (!busy) inp.click(); });
+  inp.addEventListener('change', function () {
+    var f = inp.files && inp.files[0];
+    inp.value = '';
+    if (!f || busy) return;
+    if (!/\.torrent$/i.test(f.name) || f.size > 5 * 1024 * 1024) { say('Потрібен файл .torrent (до 5 МБ).'); return; }
+    busy = true; btn.disabled = true; say('Читаю файл…');
+    fetch('/kino/manage/add-file', { method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/x-bittorrent', 'X-CSRF': inp.dataset.csrf || '' }, body: f })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'Сервер відповів не так, як чекали.' }; }); })
+      .then(function (d) {
+        if (d && d.ok && /^\/kino\/manage\/\d+$/.test(d.url || '')) { say('Додано — відкриваю…'); location.href = d.url; return; }
+        say('❌ ' + ((d && d.error) || 'Не вдалось додати.'));
+        if (d && d.url === '/kino/space') { setTimeout(function () { location.href = '/kino/space'; }, 1500); return; }
+        busy = false; btn.disabled = false;
+      })
+      .catch(function () { say('❌ Немає зв\'язку з сервером. Спробуй ще раз.'); busy = false; btn.disabled = false; });
+  });
+})();

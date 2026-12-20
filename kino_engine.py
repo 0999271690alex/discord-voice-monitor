@@ -68,7 +68,9 @@ def find_link(text: str) -> str | None:
     return None
 
 
-def _bdec(b: bytes, i: int):
+def _bdec(b: bytes, i: int, depth: int = 0):
+    if depth > 40:
+        raise ValueError("bencode: надто глибоко")
     c = b[i:i + 1]
     if c == b"i":
         j = b.index(b"e", i)
@@ -77,19 +79,21 @@ def _bdec(b: bytes, i: int):
         i += 1
         out = []
         while b[i:i + 1] != b"e":
-            v, i = _bdec(b, i)
+            v, i = _bdec(b, i, depth + 1)
             out.append(v)
         return out, i + 1
     if c == b"d":
         i += 1
         d = {}
         while b[i:i + 1] != b"e":
-            k, i = _bdec(b, i)
-            v, i = _bdec(b, i)
+            k, i = _bdec(b, i, depth + 1)
+            v, i = _bdec(b, i, depth + 1)
             d[k] = v
         return d, i + 1
     j = b.index(b":", i)
     n = int(b[i:j])
+    if n < 0:                                      # від'ємна довжина зациклювала розбір на місці
+        raise ValueError("bencode: від'ємна довжина")
     return b[j + 1:j + 1 + n], j + 1 + n
 
 
@@ -186,10 +190,7 @@ async def resolve(link: str, client: httpx.AsyncClient) -> dict:
         raise kino.KinoError("не розумію це посилання (треба magnet, сторінку Толоки або .torrent)")
     if not await asyncio.to_thread(_public_host, u.hostname):
         raise kino.KinoError("це посилання веде у локальну мережу — не беру")
-    # деякі сайти (uakino) віддають .torrent лише «браузерам» — не різко «python-httpx»: хідлінк-захист, не капча
-    r = await client.get(link, timeout=30, follow_redirects=False,
-                         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                                                "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"})
+    r = await client.get(link, timeout=30, follow_redirects=False)
     loc = r.headers.get("location", "")
     if r.status_code in (301, 302, 303, 307, 308) and loc.startswith("magnet:"):
         return {"torrent": None, "magnet": loc, "release": magnet_info(loc)["name"] or "magnet"}

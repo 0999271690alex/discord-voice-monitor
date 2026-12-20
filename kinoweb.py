@@ -3333,6 +3333,53 @@ async def kino_manage_add(request: Request):
     return RedirectResponse(f"/kino/manage/{iid}", status_code=303)
 
 
+TORRENT_FILE_MAX = 5 * 2**20      # .torrent файл — зазвичай кілька десятків КБ; більше 5 МБ не беремо
+
+
+@app.post("/kino/manage/add-file")
+async def kino_manage_add_file(request: Request):
+    """Додати роздачу готовим .torrent-файлом (його людина скачала сама, напр. там, де сервер не проходить захист сайту).
+    Тіло запиту — сам файл; CSRF — заголовок X-CSRF. Відповідь JSON {ok, url | error}."""
+    if not same_origin(request):
+        return JSONResponse({"ok": False, "error": "Чужий запит."}, status_code=403)
+    user, deny = await kgate(request)
+    if deny:
+        return JSONResponse({"ok": False, "error": "Потрібен вхід — онови сторінку."}, status_code=401)
+    if not secrets.compare_digest(request.headers.get("x-csrf", ""), request.session.get("kcsrf", "") or "-"):
+        return JSONResponse({"ok": False, "error": "Сторінка застаріла — онови її й спробуй ще раз."}, status_code=403)
+    try:
+        if int(request.headers.get("content-length") or 0) > TORRENT_FILE_MAX:
+            raise ValueError
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > TORRENT_FILE_MAX:
+                raise ValueError
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "Файл надто великий для .torrent."}, status_code=413)
+    data = bytes(body)
+    try:
+        if not data.startswith(b"d"):
+            raise ValueError
+        info = await asyncio.to_thread(kino_engine.torrent_info, data)      # розбір не блокує сайт
+        if not info.get("name") or (info.get("size") or 0) <= 0:
+            raise ValueError
+        src = {"torrent": data, "magnet": None, "release": info["name"]}
+        iid = await kino_engine.add(core.db, W.guild_id(), user["id"], src)
+    except kino.NoSpace as e:
+        request.session["kspace"] = [int(e.short), "/kino/find"]
+        return JSONResponse({"ok": False, "url": "/kino/space", "error": "Не вистачає місця — відкриваю, що можна прибрати."},
+                            status_code=507)
+    except kino.KinoError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+        return JSONResponse({"ok": False, "error": "Це не схоже на .torrent-файл."}, status_code=400)
+    if kino.warn_2k(item(iid)["release"] or ""):
+        flash(request, kino.warn_2k(item(iid)["release"] or ""))
+    spawn(kino_engine.finish(core.db, iid))
+    return JSONResponse({"ok": True, "url": f"/kino/manage/{iid}"})
+
+
 @app.get("/kino/manage/{iid:int}", response_class=HTMLResponse)
 async def kino_manage_item(request: Request, iid: int):
     user, deny = await kgate(request)

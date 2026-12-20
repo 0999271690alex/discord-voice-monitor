@@ -1578,6 +1578,9 @@ async def kino_find(request: Request, q: str = ""):
            '<div id="knsgw" class="kn-sg" hidden><div id="knsg" class="kn-sgl" role="listbox" aria-label="Підказки пошуку"></div>'
            '<div id="knsgx" class="kn-sgx"></div></div></div>'
            '<div id="knst" class="kn-sr" role="status" aria-live="polite"></div>'
+           f'<p class="kn-fadd"><button type="button" class="kn-btn kn-ghost" id="knfbtn">📎 Додати .torrent файлом</button>'
+           f'<input type="file" id="knfile" accept=".torrent,application/x-bittorrent" hidden data-csrf="{esc(K.csrf_token(request))}">'
+           '<span class="kn-hint" id="knfmsg" role="status" aria-live="polite"></span></p>'
            '<div id="knfl" class="kn-res kn-resp" aria-live="polite"></div>')
     empty = not (link or bad_link or q)
     if link:                                           # посилання замість назви: лише рядок «Качати»
