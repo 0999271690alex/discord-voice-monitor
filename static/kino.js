@@ -1880,7 +1880,7 @@ function kinoSeekSteps(seekBy) {
   });
 })();
 
-// Банер для старої версії програми KinoTV: на кожен запуск програми 30 с не зникає — або «Оновити», або чекаєш і йдеш далі.
+// Банер для старої версії програми KinoTV: раз на запуск програми: «Оновити» або «Продовжити без оновлення».
 // Версію знаємо з User-Agent («KinoTV/1 v16»; старі збірки без номера = 1), останню — з meta kn-app-latest.
 (function () {
   var m = /KinoTV\/\d+(?: v(\d+))?/.exec(navigator.userAgent || '');
@@ -1898,23 +1898,12 @@ function kinoSeekSteps(seekBy) {
   box.className = 'k-oldapp-box';
   var h = document.createElement('h2'); h.id = 'koldt'; h.textContent = '⬆️ Є нова версія програми';
   var p = document.createElement('p');
-  p.textContent = 'У тебе стара версія програми. У ній не працює спільна швидкість перегляду, і поки ти в кімнаті, іншим теж не вдасться її змінити. Оновлення займе кілька хвилин, вхід і прогрес збережуться. Продовжити без оновлення можна за 30 секунд.';
+  p.textContent = 'У тебе стара версія програми. У ній не працює спільна швидкість перегляду, і поки ти в кімнаті, іншим теж не вдасться її змінити. Оновлення займе кілька хвилин, вхід і прогрес збережуться.';
   var upd = document.createElement('a');
   upd.className = 'btn'; upd.href = '/kino/app'; upd.textContent = '⬇️ Оновити програму';
   var go = document.createElement('button');
-  go.type = 'button'; go.className = 'k-btn'; go.disabled = true;
-  var t0 = Date.now();                                  // сторінки з автооновленням перезавантажуються — рахуємо від першого показу
-  try { var s0 = +sessionStorage.getItem('kn-oldapp-t0'); if (s0 && t0 - s0 < 120000) t0 = s0; else sessionStorage.setItem('kn-oldapp-t0', String(t0)); } catch (e) {}
-  var left = Math.max(0, 30 - Math.floor((Date.now() - t0) / 1000));
-  if (left === 0) go.disabled = false;
-  function label() { go.textContent = left > 0 ? 'Продовжити без оновлення (' + left + ' с)' : 'Продовжити без оновлення'; }
-  label();
-  var t = left > 0 ? setInterval(function () {
-    left = Math.max(0, 30 - Math.floor((Date.now() - t0) / 1000)); label();
-    if (left <= 0) { clearInterval(t); go.disabled = false; }
-  }, 1000) : 0;
+  go.type = 'button'; go.className = 'k-btn'; go.textContent = 'Продовжити без оновлення';
   go.addEventListener('click', function () {
-    if (go.disabled) return;
     try { sessionStorage.setItem('kn-oldapp-done', '1'); } catch (e) {}
     wrap.remove();
   });
