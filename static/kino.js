@@ -752,7 +752,7 @@ function kinoSeekSteps(seekBy) {
 
   function expected() {
     if (!st) return 0;
-    return st.pos + (st.playing ? (performance.now() - st.recv) / 1000 : 0);
+    return st.pos + (st.playing ? (performance.now() - st.recv) / 1000 * (st.rate || 1) : 0);
   }
   function send(o) { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(o)); return true; } return false; }
   function goEpisode(href) {
@@ -845,7 +845,7 @@ function kinoSeekSteps(seekBy) {
   v.addEventListener('emptied', function () { stallDrop(); started = false; });
   function local(type) {               // своя дія: одразу оновлюємо стан, щоб не «відскакувало»
     if (!room || !st) return;
-    st = { playing: type === 'play' ? true : type === 'pause' ? false : st.playing, pos: v.currentTime, recv: performance.now() };
+    st = { playing: type === 'play' ? true : type === 'pause' ? false : st.playing, pos: v.currentTime, recv: performance.now(), rate: st.rate || 1 };
     if (send({ t: type, pos: v.currentTime })) { mineN++; mineT = performance.now(); }   // не дійшло — й відлуння не буде
   }
   // Свої дії ще летять до сервера: стани, які він розіслав ДО них (і відлуння попередніх своїх), уже застарілі —
@@ -873,6 +873,34 @@ function kinoSeekSteps(seekBy) {
   // Розійшлись на кілька секунд — НЕ стрибаємо (стрибок = нове місце вантажиться = картинка на секунду застигає),
   // а плавно доганяємо швидкістю 0,9–1,1×. Стрибок — лише коли далеко або людина сама перемотала / поставила паузу.
   var FAR = 4;
+  // Швидкість: спільна в кімнаті (1–2×). Плавне доганяння рахуємо від неї (±5–10 %). lastSet — що виставили ми самі,
+  // щоб відрізнити від швидкості, яку людина змінила в меню браузера.
+  var lastSet = 1, lastLoadAt = 0, RATES = [1, 1.25, 1.5, 1.75, 2];
+  var rateBtn = document.getElementById('krate');
+  function rateOf() { return (room && st && st.rate) || 1; }
+  function setPR(x) { lastSet = x; if (Math.abs(v.playbackRate - x) > 1e-6) v.playbackRate = x; }
+  function rateLabel(r) { return '⚡ ×' + String(Math.round(r * 100) / 100).replace('.', ','); }
+  function rateShow() { if (rateBtn) rateBtn.textContent = rateLabel(room ? rateOf() : v.playbackRate || 1); }
+  function sendRate(r) {
+    if (room && st) {
+      if (!send({ t: 'rate', rate: r })) return;
+      st.pos = expected(); st.recv = performance.now(); st.rate = r;     // свою зміну показуємо одразу
+      v.defaultPlaybackRate = r; setPR(r);
+    } else { v.defaultPlaybackRate = r; setPR(r); }
+    rateShow();
+  }
+  if (rateBtn) rateBtn.addEventListener('click', function () {
+    var cur = room ? rateOf() : (v.playbackRate || 1), i = 0;
+    for (var k = 0; k < RATES.length; k++) if (RATES[k] <= cur + 0.01) i = k;
+    sendRate(RATES[(i + 1) % RATES.length]);
+  });
+  ['loadstart', 'loadedmetadata', 'emptied'].forEach(function (ev) { v.addEventListener(ev, function () { lastLoadAt = performance.now(); }); });
+  v.addEventListener('ratechange', function () {      // швидкість із меню браузера → теж на всю кімнату
+    var r = v.playbackRate;
+    if (Math.abs(r - lastSet) < 1e-6) return;           // це наша підгонка
+    if (!room || !st || swBusy || swQuiet() || v.readyState < 2 || performance.now() - lastLoadAt < 1500) { if (!room) rateShow(); return; }
+    sendRate(Math.min(2, Math.max(0.5, Math.round(r * 20) / 20)));
+  });
   function apply(why) {
     if (!st || v.readyState < 1 || swQuiet()) return;
     var exp = expected();
@@ -883,7 +911,8 @@ function kinoSeekSteps(seekBy) {
     }
     if (st.playing && v.paused && !blocked) tryPlay();
     else if (!st.playing && !v.paused) v.pause();
-    if (!st.playing) v.playbackRate = 1;
+    v.defaultPlaybackRate = rateOf(); setPR(rateOf());
+    rateShow();
   }
   v.addEventListener('loadedmetadata', function () { apply('load'); });
   goBtn.addEventListener('click', function () {
@@ -930,15 +959,16 @@ function kinoSeekSteps(seekBy) {
     var d = v.currentTime - expected();
     if (st.playing) {
       if (v.paused) { if (!blocked) tryPlay(); return; }
+      var R = rateOf();
       if (Math.abs(d) > FAR) {
         if (performance.now() - lastJump < 4000) return;   // попередній стрибок ще вантажиться
-        v.playbackRate = 1;
+        setPR(R);
         diag('jump', d, 'tick');
         jump(expected(), d < 0);
       }
-      else if (Math.abs(d) > 1.0) v.playbackRate = d > 0 ? 0.9 : 1.1;
-      else if (Math.abs(d) > 0.3) v.playbackRate = d > 0 ? 0.95 : 1.05;
-      else v.playbackRate = 1;
+      else if (Math.abs(d) > 1.0) setPR(R * (d > 0 ? 0.9 : 1.1));
+      else if (Math.abs(d) > 0.3) setPR(R * (d > 0 ? 0.95 : 1.05));
+      else setPR(R);
     } else {
       if (!v.paused) v.pause();
       if (Math.abs(d) > 0.5) jump(expected(), false);
@@ -962,7 +992,7 @@ function kinoSeekSteps(seekBy) {
   }
 
   var histEl = document.getElementById('khist');
-  var HIST = { pause: ['⏸', 'пауза'], play: ['▶', 'далі'], seek: ['⏩', 'перемотка'] };
+  var HIST = { pause: ['⏸', 'пауза'], play: ['▶', 'далі'], seek: ['⏩', 'перемотка'], rate: ['⚡', 'швидкість'] };
   function showHist(list) {
     if (!histEl) return;
     histEl.hidden = !room || !list.length;
@@ -973,7 +1003,7 @@ function kinoSeekSteps(seekBy) {
     list.slice().reverse().forEach(function (h) {
       var k = HIST[h.t] || ['•', h.t], li = document.createElement('li');
       var at = new Date(h.at * 1000);
-      li.textContent = k[0] + ' ' + h.name + ' — ' + k[1] + ' на ' + fmt(h.pos) + ' · о ' +
+      li.textContent = k[0] + ' ' + h.name + ' — ' + k[1] + (h.t === 'rate' && h.rate ? ' ×' + String(h.rate).replace('.', ',') : '') + ' на ' + fmt(h.pos) + ' · о ' +
         String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0');
       ol.appendChild(li);
     });
@@ -984,6 +1014,7 @@ function kinoSeekSteps(seekBy) {
     try { d = JSON.parse(e.data); } catch (x) { return; }
     if (d.t === 'pong') { rtt = performance.now() - d.c; return; }
     if (d.t === 'welcome') { myCid = d.cid; return; }
+    if (d.t === 'rate_unsupported') { toast('У кімнаті хтось зі старою версією — швидкість не змінити. Хай оновить сторінку.'); return; }
     if (d.t === 'drop') { if (mineN) mineN--; return; }          // сервер відкинув дію (забагато за 5 с) — відлуння не чекаємо
     if (d.t === 'react') { fly(d.e, d.by === me ? '' : d.name); bump(d.pos); return; }
     if (d.t === 'auto_next_unsupported') {
@@ -1005,8 +1036,9 @@ function kinoSeekSteps(seekBy) {
     if (d.t === 'end') { document.dispatchEvent(new CustomEvent('kn-end', { detail: d })); return; }
     if (d.t !== 'state') return;
     var old = stale(d);
-    var pos = d.pos + (d.playing ? rtt / 2000 : 0);
-    if (!old) st = { playing: d.playing, pos: pos, recv: performance.now() };
+    var rate = d.rate > 0 ? d.rate : 1;
+    var pos = d.pos + (d.playing ? rtt / 2000 * rate : 0);
+    if (!old) st = { playing: d.playing, pos: pos, recv: performance.now(), rate: rate };
     var names = d.who.map(function (p) { return p.id; });
     if (d.why === 'join' || d.why === 'leave') {
       d.who.forEach(function (p) { if (who.length && who.indexOf(p.id) < 0 && p.id !== me) toast('👋 ' + p.name + ' приєднується'); });
@@ -1015,6 +1047,7 @@ function kinoSeekSteps(seekBy) {
       if (d.why === 'pause') toast('⏸ ' + d.byName + ' — пауза');
       else if (d.why === 'play') toast('▶ ' + d.byName + ' — далі');
       else if (d.why === 'seek') toast('⏩ ' + d.byName + ' → ' + fmt(d.pos));
+      else if (d.why === 'rate') toast('⚡ ' + d.byName + ' — швидкість ×' + String(rate).replace('.', ','));
     }
     who = names;
     showPeers(d.who);
@@ -1046,7 +1079,7 @@ function kinoSeekSteps(seekBy) {
       retry = 0;
       lastMsg = performance.now();
       send({ t: 'hello', pos: v.currentTime > 1 ? v.currentTime : resume, playing: !!(st && st.playing),
-        auto_next_v1: true, follow_episodes: followsEpisodes });
+        auto_next_v1: true, rate_v1: true, follow_episodes: followsEpisodes });
       send({ t: 'ping', c: performance.now() });
       clearInterval(pingTimer);
       pingTimer = setInterval(function () {
@@ -1076,7 +1109,7 @@ function kinoSeekSteps(seekBy) {
     roomBtn.textContent = on ? '👥 Разом' : '👤 Сам(-а)';
     refreshFollow();
     if (on) connect();
-    else { st = null; clearTimeout(retryTimer); drop(); v.playbackRate = 1; over.hidden = true; showPeers([]); showHist([]); }
+    else { st = null; clearTimeout(retryTimer); drop(); v.defaultPlaybackRate = 1; setPR(1); rateShow(); over.hidden = true; showPeers([]); showHist([]); }
   }
   roomBtn.addEventListener('click', function () { setRoom(!room); });
   setRoom(room);

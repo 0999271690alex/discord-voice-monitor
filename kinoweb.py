@@ -1221,6 +1221,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
  <button type="button" class="k-room" id="kroom" aria-pressed="true" title="Пауза, перемотка й старт — у всіх однаково">👥 Разом</button>
  <span class="k-peers" id="kpeers"></span>
  <span class="k-sp"></span>
+ <button type="button" class="k-btn" id="krate" title="Швидкість перегляду: у кімнаті однакова в усіх">⚡ ×1</button>
  <label class="k-sel">🔊 <select id="kaudio" aria-label="Озвучка">{audio_opts}</select></label>
  <label class="k-sel">💬 <select id="ksubs" aria-label="Субтитри">{sub_opts}</select></label>
  <button type="button" class="k-btn" id="kpip" hidden title="Віконце поверх інших програм">⧉ Поверх</button>
@@ -2095,11 +2096,13 @@ class Room:
         self.pos = 0.0
         self.at = time.monotonic()
         self.by = 0
+        self.rate = 1.0                      # спільна швидкість перегляду (1–2×): позиція їде rate с за секунду
         self.by_cid = 0                      # id З'ЄДНАННЯ автора останньої дії (один uid може бути на ПК, ТВ і в другій вкладці)
         self.seek_at = -1e9                  # monotonic останньої перемотки (для SEEK_HOLD)
         self.peers: dict[WebSocket, int] = {}
         self.auto_next_peers: set[WebSocket] = set()
         self.follow_episode_peers: set[WebSocket] = set()
+        self.rate_peers: set[WebSocket] = set()      # клієнти, що розуміють спільну швидкість
         self.last_episode_change: tuple | None = None
         self.auto_next_at = -1e9
         self.pending = 0                       # з'єднання, що ще очікують hello
@@ -2107,7 +2110,25 @@ class Room:
 
     def now_pos(self) -> float:
         # at може бути в майбутньому (SEEK_HOLD): до того часу позиція стоїть
-        return self.pos + (max(0.0, time.monotonic() - self.at) if self.playing else 0.0)
+        return self.pos + (max(0.0, time.monotonic() - self.at) * self.rate if self.playing else 0.0)
+
+    @staticmethod
+    def snap_rate(x) -> float | None:
+        """Швидкість від клієнта → число 0,5…2 із кроком 0,05; None — не число."""
+        if type(x) not in (int, float) or x != x:
+            return None
+        return round(min(2.0, max(0.5, float(x))) * 20) / 20
+
+    def set_rate(self, rate: float, uid: int, cid: int = 0) -> bool:
+        """Нова швидкість для всіх. Позицію фіксуємо ТУТ (за старою швидкістю), далі їдемо за новою.
+        Якщо позиція ще стоїть (SEEK_HOLD) — лишаємо її як є. True — щось змінилось."""
+        if rate == self.rate:
+            return False
+        now = time.monotonic()
+        if now >= self.at:
+            self.pos, self.at = self.now_pos(), now
+        self.rate, self.by, self.by_cid = rate, uid, cid
+        return True
 
     def hold(self) -> float:
         """Скільки секунд позиція ще стоїть на місці (усі довантажують нове місце), 0 — їде."""
@@ -2140,7 +2161,7 @@ class Room:
 
     def state(self, why: str = "") -> dict:
         uids = list(dict.fromkeys(self.peers.values()))
-        return {"t": "state", "playing": self.playing, "pos": round(self.now_pos(), 3), "hold": self.hold(),
+        return {"t": "state", "playing": self.playing, "pos": round(self.now_pos(), 3), "hold": self.hold(), "rate": self.rate,
                 "viewers": len(self.peers),
                 "by": str(self.by), "cid": self.by_cid,
                 "byName": W.dirs.name(self.by) if self.by else "", "why": why,
@@ -2159,6 +2180,7 @@ class Room:
             self.peers.pop(ws, None)
             self.auto_next_peers.discard(ws)
             self.follow_episode_peers.discard(ws)
+            self.rate_peers.discard(ws)
 
 
 rooms: dict[tuple, Room] = {}
@@ -2194,6 +2216,7 @@ def rooms_save(force: bool = False, drop: tuple | None = None) -> None:
     for (iid, n), r in rooms.items():
         if r.peers:
             snap[f"{iid}/{n}"] = {"playing": r.playing, "pos": round(r.now_pos(), 3), "by": r.by, "wall": wall,
+                                  "rate": r.rate,
                                   "hist": r.hist[-40:]}
     try:
         tmp = ROOMS_FILE + ".tmp"
@@ -2211,8 +2234,9 @@ def rooms_restore(key: tuple) -> dict | None:
     age = time.time() - v.get("wall", 0)
     if not 0 <= age < ROOMS_TTL:
         return None
-    pos = float(v.get("pos", 0)) + (age if v.get("playing") else 0.0)
-    return {"playing": bool(v.get("playing")), "pos": pos, "by": int(v.get("by") or 0),
+    rate = Room.snap_rate(v.get("rate"))
+    pos = float(v.get("pos", 0)) + (age * (rate or 1.0) if v.get("playing") else 0.0)
+    return {"playing": bool(v.get("playing")), "pos": pos, "by": int(v.get("by") or 0), "rate": rate or 1.0,
             "hist": [h for h in v.get("hist") or [] if isinstance(h, dict)][-40:]}
 
 
@@ -2353,6 +2377,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
             old = rooms_restore(key)                     # сайт щойно перезапустився — продовжуємо як було
             if old:
                 room.playing, room.pos, room.at, room.by = old["playing"], clamp(old["pos"]), time.monotonic(), old["by"]
+                room.rate = old.get("rate") or 1.0
                 room.hist = old["hist"]
                 _auto_next_starts.pop(key, None)
             else:
@@ -2362,6 +2387,10 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 playing = reserved[2] if valid else hello.get("playing") is True
                 room.playing, room.pos, room.at, room.by = (playing, start, time.monotonic(), 0)
         room.peers[ws] = uid
+        if hello.get("rate_v1") is True:
+            room.rate_peers.add(ws)
+        elif live and room.rate != 1.0:                  # старий клієнт не вміє швидкість — повертаємо кімнату на ×1
+            room.set_rate(1.0, 0)
         if hello.get("auto_next_v1") is True:
             room.auto_next_peers.add(ws)
             if hello.get("follow_episodes") is True:
@@ -2390,6 +2419,8 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 continue
             stamps = [s for s in stamps if now - s < 5] + [now]
             if len(stamps) > 20:                       # хтось клацає як скажений — ігноруємо
+                if t == "rate":
+                    await ws.send_json(room.state("sync"))
                 if t in ("play", "pause", "seek"):     # але кажемо плеєру, що дію відкинуто: він чекає її відлуння
                     await ws.send_json({"t": "drop", "a": t, "cid": cid})
                 continue
@@ -2451,6 +2482,18 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 if t != "seek":
                     if live:
                         kinofun.live_update(iid, n, room, force=True)
+            elif t == "rate" and live:
+                r = room.snap_rate(d.get("rate"))
+                if r is not None and not all(p in room.rate_peers for p in room.peers):
+                    await ws.send_json({"t": "rate_unsupported"})
+                    await ws.send_json(room.state("sync"))
+                elif r is None or not room.set_rate(r, uid, cid):
+                    await ws.send_json(room.state("sync"))
+                else:
+                    room.hist = (room.hist + [{"t": "rate", "name": W.dirs.name(uid), "pos": round(room.now_pos()),
+                                               "at": int(time.time()), "rate": r}])[-40:]
+                    await room.broadcast("rate")
+                    rooms_save(force=True)
             elif t == "auto_next" and live:
                 if ws not in room.follow_episode_peers:
                     continue
@@ -2531,6 +2574,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
         room.peers.pop(ws, None)
         room.auto_next_peers.discard(ws)
         room.follow_episode_peers.discard(ws)
+        room.rate_peers.discard(ws)
         if live and not restarting:
             try:
                 roomlog(iid, n, uid, "leave", room.now_pos())
