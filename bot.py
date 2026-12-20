@@ -6143,6 +6143,15 @@ def live_view(iid: int, n: int) -> discord.ui.View | None:
     return v
 
 
+def live_poster(url: str | None) -> discord.Embed | None:
+    """Постер фільму/серіалу під повідомленням «Зараз дивляться» (лише повна адреса — Діскорд сам її завантажує)."""
+    if url and url.startswith("/") and WEB_URL:
+        url = WEB_URL.rstrip("/") + url
+    if not url or not url.startswith("https://"):
+        return None
+    return discord.Embed(color=KINO_COLOR).set_thumbnail(url=url)
+
+
 def names_of(g: discord.Guild, uids: list[int]) -> str:
     return ", ".join(discord.utils.escape_markdown(m.display_name if (m := g.get_member(u)) else "хтось") for u in uids)
 
@@ -6151,7 +6160,7 @@ def names_of(g: discord.Guild, uids: list[int]) -> str:
 async def kino_live_loop():
     now = now_ts()
     try:
-        rows = db.q("SELECT l.*, k.title, k.kind, k.meta, k.guild_id FROM kino_live l JOIN kino_items k ON k.id=l.item_id "
+        rows = db.q("SELECT l.*, k.title, k.kind, k.meta, k.guild_id, k.poster FROM kino_live l JOIN kino_items k ON k.id=l.item_id "
                     "WHERE l.ts>?", (now - LIVE_STALE,))
     except sqlite3.Error:
         rows = []
@@ -6175,7 +6184,8 @@ async def kino_live_loop():
             if not ch:
                 continue
             try:
-                msg = await ch.send(text, view=live_view(r["item_id"], r["n"]))
+                msg = await ch.send(text, view=live_view(r["item_id"], r["n"]),
+                                    embed=live_poster(r["poster"]))
             except discord.HTTPException:
                 continue
             KINO_LIVE[key] = {"msg": msg, "uids": set(uids), "all": set(uids), "started": r["started"] or now,
