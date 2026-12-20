@@ -90,16 +90,18 @@ public class PlayerActivity extends Activity {
         final boolean playing;
         final double pos;
         final double hold;                 // скільки секунд від отримання годинник кімнати ще стоїть на pos (<0 — уже йде)
+        final double rate;                 // спільна швидкість кімнати (0,5–2), 1 за замовчуванням
         final long recv;
 
         Room(boolean playing, double pos) {
-            this(playing, pos, 0);
+            this(playing, pos, 0, 1);
         }
 
-        Room(boolean playing, double pos, double hold) {
+        Room(boolean playing, double pos, double hold, double rate) {
             this.playing = playing;
             this.pos = pos;
             this.hold = hold;
+            this.rate = rate > 0 ? rate : 1;
             this.recv = SystemClock.elapsedRealtime();
         }
     }
@@ -154,9 +156,19 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
         fp.setMargins(dp(24), dp(24), m, m);
         root.addView(followButton, fp);
+        speedButton = overlayButton();
+        speedButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        speedButton.setContentDescription("Швидкість перегляду");
+        updateSpeedButton();
+        speedButton.setOnClickListener(v -> showSpeedMenu());
+        speedButton.setVisibility(View.GONE);
+        FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        sp.setMargins(0, dp(24), 0, 0);
+        root.addView(speedButton, sp);
         view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) vis -> {
             mute.setVisibility(vis == View.VISIBLE && !ffFirst ? View.VISIBLE : View.GONE);
             followButton.setVisibility(vis == View.VISIBLE && seed == null && isSeries ? View.VISIBLE : View.GONE);
+            speedButton.setVisibility(vis == View.VISIBLE && seed == null ? View.VISIBLE : View.GONE);
             if (vis == View.VISIBLE) shownAt = SystemClock.elapsedRealtime();
             else focusSkip();                                    // панель сховалась — фокус на кнопку поверх відео
         });
@@ -196,6 +208,8 @@ public class PlayerActivity extends Activity {
                 .setPreferredAudioLanguages("uk", "en")
                 .build());
         player.addListener(listener);
+        speedSet = 1f;
+        if (base() != 1f) speed(base());                         // новий програвач (після «Нема звуку?») — та сама швидкість
         view.setPlayer(player);
         // кнопки ▶/⏸ у віконці поверх програм і на екрані блокування; пауза звідти йде в кімнату, як з пульта
         // id — унікальний: два програвачі одночасно (подвійне «Дивитись», «Нема звуку?») з однаковим id падали
@@ -291,6 +305,8 @@ public class PlayerActivity extends Activity {
         sharedNext = together;
         showSkip(0);
         closeWs();
+        localRate = 1;                                           // як на сайті: нова серія — швидкість ×1
+        speed(1f);
         loadIid = targetIid;                                     // iid міняємо лише в start(), коли нове відео вже встановлене
         load(targetN);
     }
@@ -499,6 +515,16 @@ public class PlayerActivity extends Activity {
         }
 
         @Override
+        public void onPlaybackParametersChanged(androidx.media3.common.PlaybackParameters pp) {
+            // швидкість змінила людина (меню ⚙ Media3, кнопка ⚡, віконце/блокування), а не наша підгонка
+            if (closed || Math.abs(pp.speed - speedSet) < 1e-3 || ignoring() || switching || problem) return;
+            long nowMs = SystemClock.elapsedRealtime();
+            if (nowMs - lastChosen < 1000) { h.post(() -> { if (!closed) speed(base()); }); return; }   // не частіше разу на секунду
+            lastChosen = nowMs;
+            chosen(pp.speed);
+        }
+
+        @Override
         public void onPositionDiscontinuity(Player.PositionInfo o, Player.PositionInfo nw, int reason) {
             if (reason != Player.DISCONTINUITY_REASON_SEEK || ignoring() || st == null) return;
             if (Math.abs(pos() - expected()) > 1.5) local("seek");
@@ -552,11 +578,82 @@ public class PlayerActivity extends Activity {
         return player.getCurrentPosition() / 1000.0;
     }
 
+    // ── Швидкість перегляду (0,5–2×) ────────────────────────────────────────
+    // Спільна швидкість кімнати — в st.rate; без кімнати (чи поки вона не відповіла) — своя, localRate.
+    // speedSet — що виставили ми самі (підгонка, база): будь-яка інша зміна плеєра — вибір людини.
+    private static final float[] RATES = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f};
+    private float speedSet = 1f, localRate = 1f;
+    private double prevRate = 1;
+    private long lastChosen;
+    private Button speedButton;
+    private android.app.AlertDialog speedDialog;
+
+    private float base() {
+        return st != null ? (float) st.rate : localRate;
+    }
+
+    /** Програмно виставити швидкість (не вибір людини, у кімнату не шлеться). */
+    private void speed(float x) {
+        speedSet = x;
+        if (Math.abs(player.getPlaybackParameters().speed - x) > 1e-3) player.setPlaybackSpeed(x);
+        updateSpeedButton();
+    }
+
+    private static String rateText(double r) {
+        String t = String.format(java.util.Locale.US, "%.2f", r).replaceAll("0+$", "").replaceAll("\\.$", "");
+        return "×" + t.replace('.', ',');
+    }
+
+    private void updateSpeedButton() {
+        if (speedButton != null) speedButton.setText("⚡ " + rateText(base()));
+    }
+
+    /** Людина обрала швидкість: у кімнаті — для всіх, інакше лише в себе. */
+    private void chosen(double r) {
+        if (seed != null) {                                      // роздачі: швидкість не підтримується — повертаємо ×1
+            localRate = 1;
+            h.post(() -> { if (!closed) speed(1f); });
+            return;
+        }
+        r = Math.min(2, Math.max(0.5, Math.round(r * 20) / 20.0));
+        if (st != null && ws != null && open) {
+            prevRate = st.rate;
+            st = new Room(st.playing, expected(), 0, r);          // свою зміну показуємо одразу
+            send(obj("t", "rate", "rate", r));
+        } else {
+            localRate = (float) r;
+        }
+        final float fr = base();
+        h.post(() -> { if (!closed) speed(fr); });               // не всередині виклику плеєра
+        updateSpeedButton();
+    }
+
+    private void showSpeedMenu() {
+        if (closed || problem || seed != null) return;
+        String[] labels = new String[RATES.length];
+        int cur = 2;
+        double b = base(), bd = 9;
+        for (int i = 0; i < RATES.length; i++) {
+            labels[i] = rateText(RATES[i]) + (RATES[i] == 1f ? " (звичайна)" : "");
+            if (Math.abs(RATES[i] - b) < bd) { bd = Math.abs(RATES[i] - b); cur = i; }
+        }
+        if (speedDialog != null) speedDialog.dismiss();
+        speedDialog = new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(st != null ? "Швидкість для всіх у кімнаті" : "Швидкість")
+                .setSingleChoiceItems(labels, cur, (dlg, which) -> {
+                    dlg.dismiss();
+                    if (Math.abs(RATES[which] - base()) > 1e-6) chosen(RATES[which]);
+                })
+                .create();
+        speedDialog.setOnDismissListener(d -> { speedDialog = null; hideBars(); });
+        speedDialog.show();
+    }
+
     private double expected() {
         if (st == null) return 0;
         if (!st.playing) return st.pos;
         // після перемоту/старту сервер «тримає» годинник на pos ще hold с (поки всі довантажуються)
-        return st.pos + Math.max(0, (SystemClock.elapsedRealtime() - st.recv) / 1000.0 - st.hold);
+        return st.pos + Math.max(0, (SystemClock.elapsedRealtime() - st.recv) / 1000.0 - st.hold) * st.rate;
     }
 
     private boolean ignoring() {
@@ -592,7 +689,7 @@ public class PlayerActivity extends Activity {
     private void local(String type) {
         if (st == null) return;
         boolean playing = "play".equals(type) || (!"pause".equals(type) && st.playing);
-        st = new Room(playing, pos());
+        st = new Room(playing, pos(), 0, st.rate);
         send(obj("t", type, "pos", pos()));
     }
 
@@ -621,7 +718,7 @@ public class PlayerActivity extends Activity {
             jump(exp + (st.playing ? 1 : 0), false);   // +1 с на довантаження
         }
         if (player.getPlayWhenReady() != st.playing) player.setPlayWhenReady(st.playing);
-        if (!st.playing) player.setPlaybackSpeed(1f);
+        speed(base());                                           // база кімнати; підгонку додає tick
     }
 
     /** Раз на секунду: плавна підгонка (0,95×/1,05×) або стрибок, і збереження позиції. */
@@ -642,13 +739,13 @@ public class PlayerActivity extends Activity {
                 if (!player.getPlayWhenReady()) { ignore(600); player.setPlayWhenReady(true); return; }
                 if (Math.abs(d) > FAR) {
                     if (jumpedRecently()) return;               // попередній стрибок ще вантажиться
-                    player.setPlaybackSpeed(1f);
+                    speed(base());
                     diag("jump", d, "tick");
                     jump(expected(), d < 0);
                 }
-                else if (Math.abs(d) > 1.0) player.setPlaybackSpeed(d > 0 ? 0.9f : 1.1f);
-                else if (Math.abs(d) > 0.3) player.setPlaybackSpeed(d > 0 ? 0.95f : 1.05f);
-                else player.setPlaybackSpeed(1f);
+                else if (Math.abs(d) > 1.0) speed(base() * (d > 0 ? 0.9f : 1.1f));
+                else if (Math.abs(d) > 0.3) speed(base() * (d > 0 ? 0.95f : 1.05f));
+                else speed(base());
             } else {
                 if (player.getPlayWhenReady()) { ignore(600); player.setPlayWhenReady(false); }
                 if (Math.abs(d) > 0.5 && !jumpedRecently()) jump(expected(), false);
@@ -683,7 +780,7 @@ public class PlayerActivity extends Activity {
                     retry = 0;
                     open = true;
                     send(obj("t", "hello", "pos", pos() > 1 ? pos() : resume,
-                            "auto_next_v1", true, "follow_episodes", followEpisodes));
+                            "auto_next_v1", true, "rate_v1", true, "follow_episodes", followEpisodes));
                     h.removeCallbacks(pinger);
                     if (bg) return;                              // у фоні не пінгуємо — повернемось, тоді й почнемо
                     ping();
@@ -727,9 +824,10 @@ public class PlayerActivity extends Activity {
         h.removeCallbacks(pinger);
         ws = null;
         open = false;
+        if (st != null && seed == null) localRate = (float) st.rate;   // обрив: швидкість не стрибає на ×1
         st = null;
         myCid = 0;
-        player.setPlaybackSpeed(1f);
+        speed(base());                                           // кімнати нема — лишається власна швидкість
         if (code == 4403) {
             // сервер так само (403, не 401) відповідає, коли вхід закінчився: перевіряємо, чи сесія ще жива
             Net.getJson(apiPath(n), j -> {
@@ -802,6 +900,14 @@ public class PlayerActivity extends Activity {
             }
             return;
         }
+        if ("rate_unsupported".equals(t)) {
+            toast("У кімнаті хтось зі старою версією — швидкість не змінити. Хай оновить програму.");
+            if (st != null) {                                    // повертаємо те, що було до нашого вибору
+                st = new Room(st.playing, expected(), 0, prevRate);
+                speed(base());
+            }
+            return;
+        }
         if ("pong".equals(t)) {
             rttMs = SystemClock.elapsedRealtime() - d.optLong("c");
             return;
@@ -813,7 +919,9 @@ public class PlayerActivity extends Activity {
         // Без hold (старі сервери) — 0: виходить pos + rtt/2 + скільки минуло, як і раніше.
         double hold = d.optDouble("hold", 0);
         if (Double.isNaN(hold) || hold < 0) hold = 0;
-        st = new Room(playing, d.optDouble("pos"), playing ? hold - rttMs / 2000.0 : 0);
+        double rate = d.optDouble("rate", 1);
+        if (Double.isNaN(rate) || rate < 0.25 || rate > 4 || seed != null) rate = 1;   // роздачі: швидкості кімнати нема
+        st = new Room(playing, d.optDouble("pos"), playing ? hold - rttMs / 2000.0 : 0, rate);
 
         JSONArray list = d.optJSONArray("who");
         Set<String> now = new HashSet<>();
@@ -841,6 +949,7 @@ public class PlayerActivity extends Activity {
             if ("pause".equals(why)) toast("⏸ " + name + " — пауза");
             else if ("play".equals(why)) toast("▶ " + name + " — далі");
             else if ("seek".equals(why)) toast("⏩ " + name + " перемотує");
+            else if ("rate".equals(why)) toast("⚡ " + name + " — швидкість " + rateText(st.rate));
         }
         who.clear();
         who.addAll(now);
@@ -851,7 +960,7 @@ public class PlayerActivity extends Activity {
         if (firstState) {
             firstState = false;
             if (now.size() <= 1 && !playing) {                   // у кімнаті сам — просто стартуємо
-                st = new Room(true, st.pos);
+                st = new Room(true, st.pos, 0, st.rate);
                 send(obj("t", "play", "pos", st.pos));
             } else if (now.size() > 1) {
                 toast("👥 З тобою дивляться: " + (now.size() - 1));
@@ -1236,7 +1345,7 @@ public class PlayerActivity extends Activity {
         showSkip(0);
         ignore(1000);                                            // пауза лише в себе — у кімнату не шлемо
         player.setPlayWhenReady(false);
-        player.setPlaybackSpeed(1f);
+        speed(base());
         view.hideController();
         view.setUseController(false);
         problemText.setText(msg);
@@ -1335,7 +1444,7 @@ public class PlayerActivity extends Activity {
         bg = true;
         ignore(1000);
         player.setPlayWhenReady(false);
-        player.setPlaybackSpeed(1f);
+        speed(base());
         h.removeCallbacks(tick);
         h.removeCallbacks(pinger);                               // не «дивиться» для сервера, телефон не будимо
         h.removeCallbacks(retryPrep);
@@ -1354,6 +1463,7 @@ public class PlayerActivity extends Activity {
         savePos(true);
         flushStalls();                                           // що назбиралось — поки з'єднання ще живе
         closed = true;
+        if (speedDialog != null) speedDialog.dismiss();
         h.removeCallbacksAndMessages(null);
         closeWs();
         if (session != null) session.release();
