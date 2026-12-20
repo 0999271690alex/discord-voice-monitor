@@ -325,6 +325,67 @@ def main() -> int:
                 F.append("resume")
             print("\n" + ("✓ усе гаразд" if not F else f"✗ помилок: {len(F)}"))
             return 1 if F else 0
+        if "--join" in sys.argv:
+            # Кімната вже є (друг стоїть на ROOM с, пауза), а в мене збережене «продовжити» з RES с. Заходжу в «Разом»:
+            # hls.js сам ставить плеєр на startPosition=RES (після loadedmetadata) — це НЕ перемотка людини. Раніше плеєр
+            # слав seek на RES і тягнув усю кімнату на мою особисту позицію (журнал 20.12 19:59:58: «Fluffy seek 330»
+            # через 1 с після join, у coco «jump -330 (seek) на 0с»).
+            import web as _W
+            _W.dirs.role_names[776] = _W.KINOLOH_ROLE
+            _W.dirs.members[D.OLYA]["roles"] = [776]
+            core = D.GL["core"]
+            ROOM, RES = 0.0, 150
+            R.c.call("Page.addScriptToEvaluateOnNewDocument", source=
+                     "window.__out=[];var _s=WebSocket.prototype.send;WebSocket.prototype.send=function(d){"
+                     "try{var o=JSON.parse(d);if(o.t!=='ping')window.__out.push(o.t+(o.pos!=null?'@'+Math.round(o.pos):''));}catch(e){}"
+                     "return _s.call(this,d);};var _t0=performance.now();"
+                     "['loadedmetadata','seeking','seeked','playing','canplay'].forEach(function(e){document.addEventListener(e,function(x){"
+                     "if(x.target&&x.target.tagName==='VIDEO')window.__out.push(e+'@'+x.target.currentTime.toFixed(1)+'/'+Math.round(performance.now()-_t0));},true);});"
+                     "var _m=Object.getOwnPropertyDescriptor(WebSocket.prototype,'onmessage');Object.defineProperty(WebSocket.prototype,'onmessage',{configurable:true,"
+                     "get:function(){return _m.get.call(this);},set:function(f){_m.set.call(this,f&&function(e){try{var o=JSON.parse(e.data);"
+                     "if(o.t==='state')window.__out.push('ST:'+o.why+'@'+Math.round(o.pos)+'/'+Math.round(performance.now()-_t0));}catch(x){}return f(e);});}});")
+            fails = 0
+            for playing in (False, True):
+                core.db.x("INSERT OR REPLACE INTO kino_watch(uid, item_id, n, pos, dur, ts) VALUES(?,?,?,?,?,?)",
+                          (D.OWNER, iid, 0, RES, DUR, int(time.time())))
+                K.rooms.clear()
+                try:
+                    os.remove(K.ROOMS_FILE)
+                except OSError:
+                    pass
+                R.c.call("Page.navigate", url=base + "/kino")
+                time.sleep(0.5)
+                ev("localStorage.setItem('kino-solo', '0')")
+                friend = Twin(base, iid, D.COOKIE(D.OLYA))           # друг уже в кімнаті
+                friend.say(t="hello", pos=ROOM, playing=playing)
+                t0 = time.time()
+                time.sleep(0.6)
+                R.c.call("Page.navigate", url=base + f"/kino/{iid}")
+                for _ in range(60):
+                    time.sleep(0.25)
+                    try:
+                        if ev("!!document.querySelector('#kp video')"):
+                            break
+                    except RuntimeError:
+                        pass
+                ev("(function(){var b=document.getElementById('knplay'); if(b) b.click();})()")
+                ev("document.querySelector('#kp video').muted = true")
+                time.sleep(8)
+                pc = ev("document.querySelector('#kp video').currentTime")
+                sent = ev("JSON.stringify(window.__out||[])")
+                seeks = [m for m in friend.got if m.get("t") == "state" and m.get("why") == "seek"]
+                rp = friend.room_pos()
+                exp_room = ROOM + ((time.time() - t0) if playing else 0)
+                ok = not seeks and rp is not None and rp < ROOM + 10 and pc < exp_room + 6   # headless може не дати автостарт — тоді плеєр стоїть на місці кімнати
+                print(("OK  " if ok else "✗   ") + f"захід у кімнату ({'грає' if playing else 'пауза'}) з resume {RES} с, кімната {ROOM:.0f} с: "
+                      f"плеєр {pc:.1f}, кімната {rp}, seek у кімнату: {len(seeks)}, надіслано {sent}")
+                fails += not ok
+                friend.s.close()
+                time.sleep(0.5)
+            if fails:
+                F.append("join")
+            print("\n" + ("✓ усе гаразд" if not F else f"✗ помилок: {len(F)}"))
+            return 1 if F else 0
         if "--peer" in sys.argv or "--android" in sys.argv:
             # Другий ГЛЯДАЧ З ІНШОГО АКАУНТА (телефон) сидить у кімнаті; ПК перемотує смугою. Раніше «Разом» тестувалось наодинці
             # (peers==1), а сервер гасить play/pause з розбіжною позицією лише коли в кімнаті є інші.

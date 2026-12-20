@@ -930,8 +930,15 @@ function kinoSeekSteps(seekBy) {
   // і відкотив би всю кімнату.
   var seekingAt = -1e9;
   v.addEventListener('seeking', function () { seekingAt = performance.now(); });
+  // Старт на особистому «продовжити»: hls.js (startPosition) чи нативний плеєр сам ставить плеєр на resume — уже ПІСЛЯ
+  // loadedmetadata, коли стан кімнати міг прийти. Це не перемотка людини: раніше вона йшла в кімнату як seek і тягнула
+  // всіх на мою особисту позицію (20.12: друг зайшов — кімната з 0 стрибнула на його 330 с). Вікно — лише до першого
+  // canplay: стартовий стрибок завжди раніше (до нього на новому місці нема даних), далі всі перемотки — людські.
+  var startSeek = resume > 0;
+  function isStartSeek() { return startSeek && Math.abs(v.currentTime - resume) < 3; }
+  v.addEventListener('canplay', function () { startSeek = false; });
   function movedByUser() {
-    return !jumping && !swQuiet() && (v.seeking || performance.now() - seekingAt < 800) && Math.abs(v.currentTime - expected()) > 1.5;
+    return !jumping && !swQuiet() && !isStartSeek() && (v.seeking || performance.now() - seekingAt < 800) && Math.abs(v.currentTime - expected()) > 1.5;
   }
   v.addEventListener('play', function () {
     if (room && st && !st.playing && !swBusy) { if (movedByUser()) local('seek'); local('play'); }
@@ -950,6 +957,11 @@ function kinoSeekSteps(seekBy) {
   });
   v.addEventListener('seeked', function () {
     if (swQuiet()) { jumping = false; return; }          // повернення на місце після зміни версії — не перемотка людини
+    if (isStartSeek()) {                                // плеєр сам став на «продовжити»: у кімнаті — на місце кімнати
+      startSeek = false; jumping = false;
+      if (room && st) apply('start');
+      return;
+    }
     if (jumping) {                                      // це плеєр сам наздоганяв — не людина; але лише якщо місце збігається
       jumping = false;                                  // й стрибок свіжий: інакше це справжня перемотка людини
       if (performance.now() - lastJump < 8000 && Math.abs(v.currentTime - jumpTo) < 2.5) return;
