@@ -875,25 +875,28 @@ function kinoSeekSteps(seekBy) {
   var FAR = 4;
   // Швидкість: спільна в кімнаті (1–2×). Плавне доганяння рахуємо від неї (±5–10 %). lastSet — що виставили ми самі,
   // щоб відрізнити від швидкості, яку людина змінила в меню браузера.
-  var lastSet = 1, lastLoadAt = 0, RATES = [1, 1.25, 1.5, 1.75, 2];
-  var rateBtn = document.getElementById('krate');
+  var lastSet = 1, lastLoadAt = 0;
+  var rateBtn = document.getElementById('kspeed');
   function rateOf() { return (room && st && st.rate) || 1; }
   function setPR(x) { lastSet = x; if (Math.abs(v.playbackRate - x) > 1e-6) v.playbackRate = x; }
-  function rateLabel(r) { return '⚡ ×' + String(Math.round(r * 100) / 100).replace('.', ','); }
-  function rateShow() { if (rateBtn) rateBtn.textContent = rateLabel(room ? rateOf() : v.playbackRate || 1); }
+  function rateShow() {
+    if (!rateBtn) return;
+    var r = room ? rateOf() : v.playbackRate || 1, best = rateBtn.options[0], bd = 9;
+    for (var k = 0; k < rateBtn.options.length; k++) {
+      var dd = Math.abs(+rateBtn.options[k].value - r);
+      if (dd < bd) { bd = dd; best = rateBtn.options[k]; }
+    }
+    rateBtn.value = best.value;
+  }
   function sendRate(r) {
     if (room && st) {
-      if (!send({ t: 'rate', rate: r })) return;
+      if (!send({ t: 'rate', rate: r })) { rateShow(); return; }
       st.pos = expected(); st.recv = performance.now(); st.rate = r;     // свою зміну показуємо одразу
       v.defaultPlaybackRate = r; setPR(r);
     } else { v.defaultPlaybackRate = r; setPR(r); }
     rateShow();
   }
-  if (rateBtn) rateBtn.addEventListener('click', function () {
-    var cur = room ? rateOf() : (v.playbackRate || 1), i = 0;
-    for (var k = 0; k < RATES.length; k++) if (RATES[k] <= cur + 0.01) i = k;
-    sendRate(RATES[(i + 1) % RATES.length]);
-  });
+  if (rateBtn) rateBtn.addEventListener('change', function () { sendRate(parseFloat(rateBtn.value) || 1); });
   ['loadstart', 'loadedmetadata', 'emptied'].forEach(function (ev) { v.addEventListener(ev, function () { lastLoadAt = performance.now(); }); });
   v.addEventListener('ratechange', function () {      // швидкість із меню браузера → теж на всю кімнату
     var r = v.playbackRate;
