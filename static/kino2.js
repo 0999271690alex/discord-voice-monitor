@@ -1172,7 +1172,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     each(row.querySelectorAll('.kn-live'), function (c) {
       if (keep[c.getAttribute('data-key')]) return;
       if (c === a) gone = c.nextElementSibling || c.previousElementSibling;
-      row.removeChild(c);
+      if (c.parentNode) c.parentNode.removeChild(c);
     });
     if (gone && keep[gone.getAttribute('data-key')]) go(gone);
     else if (had && !live.contains(document.activeElement)) go(firstMain());
@@ -1218,7 +1218,22 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
       .then(function (j) {
         clearTimeout(rel); busy = false;
         if (!j) return;
+        var fa = document.activeElement, fk = null, fv = false;          // клавіатурний фокус не губимо при оновленні
+        if (fa && live.contains(fa)) {
+          fv = fa.classList.contains('kn-lvoice');
+          var cell = fa.closest('[data-key]');
+          fk = cell ? cell.getAttribute('data-key') : null;
+        }
         live.innerHTML = j.html || '';
+        if (fk) {
+          var all = live.querySelectorAll('[data-key]');
+          for (var q = 0; q < all.length; q++) {
+            if (all[q].getAttribute('data-key') !== fk) continue;
+            var t = fv ? all[q].querySelector('.kn-lvoice') : (all[q].classList.contains('kn-live') ? all[q] : all[q].querySelector('.kn-live'));
+            if (t && t.focus) t.focus({ preventScroll: true });
+            break;
+          }
+        }
         var empty = !j.keys || !j.keys.length;
         if (empty) live.classList.add('kn-lempty'); else live.classList.remove('kn-lempty');
       })

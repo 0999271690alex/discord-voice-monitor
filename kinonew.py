@@ -774,17 +774,44 @@ def _live_card(d: dict) -> str:
             f'<span class="kn-lbar"><i class="w{pct}"></i></span></a>')
 
 
-def live_inner(uid: int) -> tuple[str, list[str]]:
-    """Вміст секції «Зараз дивляться друзі» і ключі кімнат (для оновлення кожні 15 с, /kino/api/live)."""
+def voice_url(uids: list[int]) -> str:
+    """Посилання на голосовий канал Discord, де зараз сидить найбільше глядачів кімнати ("" — нікого у войсі)."""
+    if not uids:
+        return ""
+    try:
+        gid = W.guild_id()
+        qs = ",".join("?" * len(uids))
+        rows = core.db.q(f"SELECT channel_id, COUNT(*) c, MAX(start) s FROM sessions "
+                         f"WHERE guild_id=? AND end IS NULL AND user_id IN ({qs}) GROUP BY channel_id "
+                         f"ORDER BY c DESC, s DESC LIMIT 1", (gid, *uids))
+    except Exception:                                   # кнопка — другорядна: збій БД не ламає Афішу
+        return ""
+    if not rows or not gid or not rows[0]["channel_id"]:
+        return ""
+    return f"https://discord.com/channels/{int(gid)}/{int(rows[0]['channel_id'])}"
+
+
+def _live_cell(d: dict) -> str:
+    """Картка в обгортці + кнопка «У голосовий» поруч (вкладені <a> недопустимі). Лише поза ТВ."""
+    url = voice_url(d["uids"])
+    btn = (f'<a class="kn-lvoice" href="{esc(url)}" target="_blank" rel="noopener noreferrer" '
+           f'aria-label="У голосовий канал Discord: {esc(d["it"]["title"])}">🎧 У голосовий</a>' if url else "")
+    return f'<div class="kn-lcell" data-key="{esc(d["key"])}">{_live_card(d)}{btn}</div>'
+
+
+def live_inner(uid: int, voice: bool = False) -> tuple[str, list[str]]:
+    """Вміст секції «Зараз дивляться друзі» і ключі кімнат (для оновлення кожні 15 с, /kino/api/live).
+    voice=True (сайт, не ТВ): картки в обгортці з кнопкою «У голосовий»."""
     lst = live_rooms(uid)
     if not lst:
         return '<p class="kn-lnone"><span class="kn-dot"></span>Зараз ніхто не дивиться</p>', []
+    cell = _live_cell if voice else _live_card
     return ('<h2><span class="kn-dot"></span>Зараз дивляться друзі</h2><div class="kn-lrow">'
-            + "".join(_live_card(d) for d in lst) + '</div>'), [d["key"] for d in lst]
+            + "".join(cell(d) for d in lst) + '</div>'), [d["key"] for d in lst]
 
 
 def live_html(uid: int, tv: bool = True) -> str:
-    inner, keys = live_inner(uid)
+    inner, keys = live_inner(uid, voice=not tv)
     return (f'<section class="kn-sec kn-livesec{" kn-tvonly" if tv else ""}{"" if keys else " kn-lempty"}" id="knlive" '
             f'aria-label="Зараз дивляться друзі">{inner}</section>')
 
