@@ -6135,12 +6135,22 @@ def kino_ep_label(it: sqlite3.Row, n: int) -> str:
     return f"S{s_ or 1:02d}E{e_:02d}" if e_ and s_ else (f"серія {e_}" if e_ else "")
 
 
-def live_view(iid: int, n: int) -> discord.ui.View | None:
+def live_view(iid: int, n: int, voice_url: str | None = None) -> discord.ui.View | None:
     if not WEB_URL:
         return None
     v = discord.ui.View(timeout=None)
     v.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="👀 Приєднатись", url=f"{WEB_URL}/kino/{iid}?n={n}"))
+    if voice_url:
+        v.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="🎧 У голосовий", url=voice_url))
     return v
+
+
+def live_voice_url(g: discord.Guild, uids: list[int]) -> str | None:
+    """Голосовий канал, де зараз сидить більшість глядачів (посилання відкриває його в Діскорді)."""
+    chans = [m.voice.channel.id for u in uids if (m := g.get_member(u)) and m.voice and m.voice.channel]
+    if not chans:
+        return None
+    return f"https://discord.com/channels/{g.id}/{max(set(chans), key=chans.count)}"
 
 
 def live_embed(r, ep: str, names: str, n: int, mins: int, done: bool = False) -> discord.Embed:
@@ -6202,17 +6212,22 @@ async def kino_live_loop():
             if not ch:
                 continue
             try:
-                msg = await ch.send(embed=emb, view=live_view(r["item_id"], r["n"]))
+                vurl = live_voice_url(g, uids)
+                msg = await ch.send(embed=emb, view=live_view(r["item_id"], r["n"], vurl))
             except discord.HTTPException:
                 continue
             KINO_LIVE[key] = {"msg": msg, "uids": set(uids), "all": set(uids), "started": r["started"] or now,
-                              "what": what, "g": g, "r": dict(r), "ep": ep, "playing": r["playing"]}
-        elif set(uids) != st["uids"] or r["playing"] != st["playing"]:
+                              "what": what, "g": g, "r": dict(r), "ep": ep, "playing": r["playing"], "vurl": vurl, "edited": now}
+        else:
+            st["all"].update(uids)               # хто хоч раз був — потрапить у підсумок
+        if st is not None and now - st["edited"] >= 45 and (
+                set(uids) != st["uids"] or r["playing"] != st["playing"] or live_voice_url(g, uids) != st["vurl"]):
+            st["edited"] = now                    # не частіше разу на 45 с: інакше впираємось у ліміт Діскорда (429)
             st["uids"] = set(uids)
+            st["vurl"] = live_voice_url(g, uids)
             st["playing"] = r["playing"]
-            st["all"] |= set(uids)
             try:
-                await st["msg"].edit(embed=emb)
+                await st["msg"].edit(embed=emb, view=live_view(r["item_id"], r["n"], st["vurl"]))
             except discord.HTTPException:
                 pass
     for key in [k for k in KINO_LIVE if k not in alive]:          # кімната закрилась
