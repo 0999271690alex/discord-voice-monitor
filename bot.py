@@ -2041,9 +2041,9 @@ ROLE_DEFS = [
     RoleDef("sofa", "🛋️ Диван Войсович", 0xF1C40F, "найбільше часу в голосових (від 1 год)",
             "Диван уже прийняв форму його тіла. Вони тепер одне ціле.",
             lambda w: w.total, 3600, lambda v, w: f"{fmt_dur(v)} у войсі"),
-    RoleDef("grass", "🧟 Траву бачив на фото", 0x2ECC71, "найбільше часу онлайн у Discord (від 1 год)",
+    RoleDef("grass", "🧟 Траву бачив на фото", 0x2ECC71, "найбільше часу онлайн у Discord (від 1 год, лише серед тих, хто хоч раз був у войсі)",
             "Остання зустріч з сонцем — березень. Сонце досі питає, де він.",
-            lambda w: w.online, 3600, lambda v, w: f"{fmt_dur(v)} онлайн"),
+            lambda w: w.online, 3600, lambda v, w: f"{fmt_dur(v)} онлайн", eligible=lambda w: w.total > 0),
     RoleDef("vampire", "🦇 Вампір без пульсу", 0x8E44AD, "найбільше часу у войсі з 00:00 до 05:00 (від 1 год)",
             "О 3-й ночі всі сплять. Крім нього. І сусідів, яким він заважає.",
             lambda w: w.night, 3600, lambda v, w: f"{fmt_dur(v)} уночі"),
@@ -2107,7 +2107,7 @@ _ROLE = {d.key: d for d in ROLE_DEFS}
 # (назва, тип приколу, значення, як показати, додаткова умова)
 LB_ITEMS = [
     ("⏱️ Час у войсі", "total", lambda w: w.total, lambda v, w: fmt_dur(v), None),
-    ("🟢 Онлайн у Discord", "online", lambda w: w.online, lambda v, w: fmt_dur(v), None),
+    ("🟢 Онлайн у Discord", "online", lambda w: w.online, lambda v, w: fmt_dur(v), lambda w: w.total > 0),
     ("🏃 Найдовша сесія", "session", lambda w: w.longest, lambda v, w: fmt_dur(v), None),
     ("🚽 Найдовше без перерви й без муту", "talk", lambda w: w.best_talk, lambda v, w: fmt_dur(v), None),
     ("🌙 Уночі (00–05)", "night", lambda w: w.night, lambda v, w: fmt_dur(v), None),
