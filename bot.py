@@ -6143,13 +6143,27 @@ def live_view(iid: int, n: int) -> discord.ui.View | None:
     return v
 
 
-def live_poster(url: str | None) -> discord.Embed | None:
-    """Постер фільму/серіалу під повідомленням «Зараз дивляться» (лише повна адреса — Діскорд сам її завантажує)."""
+def live_embed(r, ep: str, names: str, n: int, mins: int, done: bool = False) -> discord.Embed:
+    """Картка «Зараз дивляться» / «Подивились»: постер, опис, хто, як давно, на паузі чи йде."""
+    title = r["title"] + (f" · {ep}" if ep else "")
+    e = discord.Embed(color=0x57F287 if done else KINO_COLOR,
+                      title=("✅ Подивились: " if done else "🍿 Зараз дивляться: ") + title[:200])
+    ov = (r["overview"] or "").strip()
+    if ov:
+        e.description = "*" + discord.utils.escape_markdown(ov[:180].rstrip()) + ("…" if len(ov) > 180 else "") + "*"
+    e.add_field(name=("👥 Дивились" if done else f"👥 Дивляться ({n})"), value=(names or "—")[:1000], inline=False)
+    # поки йде — відносний час, який Діскорд оновлює сам; по закінченню — точна тривалість
+    e.add_field(name="⏱ Тривалість" if done else "⏱ Почали",
+                value=fmt_dur(mins * 60) if done or not r["started"] else f"<t:{int(r['started'])}:R>", inline=True)
+    if not done:
+        e.add_field(name="Стан", value="▶️ іде" if r["playing"] else "⏸ пауза", inline=True)
+        e.set_footer(text="Місце ще є — тисни «Приєднатись»")
+    url = r["poster"]
     if url and url.startswith("/") and WEB_URL:
         url = WEB_URL.rstrip("/") + url
-    if not url or not url.startswith("https://"):
-        return None
-    return discord.Embed(color=KINO_COLOR).set_thumbnail(url=url)
+    if url and url.startswith("https://"):
+        e.set_thumbnail(url=url)
+    return e
 
 
 def names_of(g: discord.Guild, uids: list[int]) -> str:
@@ -6160,7 +6174,7 @@ def names_of(g: discord.Guild, uids: list[int]) -> str:
 async def kino_live_loop():
     now = now_ts()
     try:
-        rows = db.q("SELECT l.*, k.title, k.kind, k.meta, k.guild_id, k.poster FROM kino_live l JOIN kino_items k ON k.id=l.item_id "
+        rows = db.q("SELECT l.*, k.title, k.kind, k.meta, k.guild_id, k.poster, k.overview FROM kino_live l JOIN kino_items k ON k.id=l.item_id "
                     "WHERE l.ts>?", (now - LIVE_STALE,))
     except sqlite3.Error:
         rows = []
@@ -6175,7 +6189,11 @@ async def kino_live_loop():
         ep = kino_ep_label(r, r["n"])
         what = f"**{discord.utils.escape_markdown(r['title'])}**" + (f" · {ep}" if ep else "")
         st = KINO_LIVE.get(key)
-        text = f"🍿 Зараз дивляться {what}: {names_of(g, uids)}"
+        try:
+            emb = live_embed(r, ep, names_of(g, uids), len(uids), 1)
+        except Exception:  # noqa: BLE001 — одна дивна кімната не має зупиняти цикл
+            log.exception("live_embed failed")
+            continue
         if st is None:
             if now - (r["started"] or now) < LIVE_MIN_AGE or not r["playing"]:
                 continue
@@ -6184,26 +6202,28 @@ async def kino_live_loop():
             if not ch:
                 continue
             try:
-                msg = await ch.send(text, view=live_view(r["item_id"], r["n"]),
-                                    embed=live_poster(r["poster"]))
+                msg = await ch.send(embed=emb, view=live_view(r["item_id"], r["n"]))
             except discord.HTTPException:
                 continue
             KINO_LIVE[key] = {"msg": msg, "uids": set(uids), "all": set(uids), "started": r["started"] or now,
-                              "what": what, "g": g}
-        elif set(uids) != st["uids"]:
+                              "what": what, "g": g, "r": dict(r), "ep": ep, "playing": r["playing"]}
+        elif set(uids) != st["uids"] or r["playing"] != st["playing"]:
             st["uids"] = set(uids)
+            st["playing"] = r["playing"]
             st["all"] |= set(uids)
             try:
-                await st["msg"].edit(content=text)
+                await st["msg"].edit(embed=emb)
             except discord.HTTPException:
                 pass
     for key in [k for k in KINO_LIVE if k not in alive]:          # кімната закрилась
         st = KINO_LIVE.pop(key)
         mins = max(1, (now - st["started"]) // 60)
         try:
-            await st["msg"].edit(content=f"✅ Подивились {st['what']} ({fmt_dur(mins * 60)}): "
-                                         f"{names_of(st['g'], sorted(st['all']))}", view=None)
-        except discord.HTTPException:
+            names = names_of(st["g"], sorted(st["all"]))
+            await st["msg"].edit(content=None, embed=live_embed(st["r"], st["ep"], names, len(st["all"]), mins, done=True),
+                                 view=None)
+        except Exception:  # noqa: BLE001
+            log.exception("live final edit failed")
             pass
     # статус бота: найбільша кімната
     best = max(rows, key=lambda r: len(json.loads(r["uids"] or "[]")), default=None)
