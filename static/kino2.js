@@ -1302,6 +1302,11 @@ document.addEventListener('click', function (e) {
       .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'Сервер відповів не так, як чекали.' }; }); })
       .then(function (d) {
         if (d && d.ok && /^\/kino\/manage\/\d+$/.test(d.url || '')) { say('Додано — відкриваю…'); location.href = d.url; return; }
+        if (d && d.dup && /^\/kino\/manage\/\d+$/.test(d.url || '') && msg) {        // уже є в кінозалі — даємо посилання на нього
+          msg.textContent = 'ℹ️ ' + (d.error || 'Цей торент вже є в кінозалі') + ' · ';
+          var a = document.createElement('a'); a.href = d.url; a.textContent = 'Відкрити в кінозалі'; msg.appendChild(a);
+          busy = false; btn.disabled = false; return;
+        }
         say('❌ ' + ((d && d.error) || 'Не вдалось додати.'));
         if (d && d.url === '/kino/space') { setTimeout(function () { location.href = '/kino/space'; }, 1500); return; }
         busy = false; btn.disabled = false;

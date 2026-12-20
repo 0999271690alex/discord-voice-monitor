@@ -3323,6 +3323,9 @@ async def kino_manage_add(request: Request):
         iid = await kino_engine.add(core.db, W.guild_id(), user["id"], src)
     except kino.NoSpace as e:
         return no_space(request, e)
+    except kino_engine.Duplicate as e:                             # уже є: не додаємо вдруге, а ведемо до наявного
+        flash(request, f"ℹ️ {e}")
+        return RedirectResponse(f"/kino/manage/{e.iid}", status_code=303)
     except (kino.KinoError, httpx.HTTPError) as e:
         flash(request, f"❌ {e}")
         return RedirectResponse(back, status_code=303)
@@ -3372,6 +3375,8 @@ async def kino_manage_add_file(request: Request):
         request.session["kspace"] = [int(e.short), "/kino/find"]
         return JSONResponse({"ok": False, "url": "/kino/space", "error": "Не вистачає місця — відкриваю, що можна прибрати."},
                             status_code=507)
+    except kino_engine.Duplicate as e:
+        return JSONResponse({"ok": False, "dup": True, "url": f"/kino/manage/{e.iid}", "error": str(e)}, status_code=409)
     except kino.KinoError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):

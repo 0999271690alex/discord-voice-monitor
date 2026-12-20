@@ -54,6 +54,7 @@ RE_HEVC = re.compile(r"\b(h\.?265|hevc|x265)\b", re.I)
 RE_AVC = re.compile(r"\b(h\.?264|avc|x264)\b", re.I)
 RE_HDR = re.compile(r"\b(hdr10\+?|hdr|dv|dolby ?vision)\b", re.I)
 RE_UKR = re.compile(r"(\d)?x?\s*ukr", re.I)
+RE_HARDSUB = re.compile(r"(?<![a-z0-9])(?:hc|hardsubs?|hard[\s._-]?coded|hardcoded)(?![a-z0-9])", re.I)   # вшиті субтитри
 RE_YEAR = re.compile(r"\((\d{4})(?:[-–]\d{4})?\)")
 RE_SEASON = re.compile(r"\(\s*S\s*(\d+)(?:\s*[-–]\s*(\d+))?|\bS(\d{1,2})(?:E\d+)?\b|(\d+)\s*сезон|сезон\w*\s*(\d+)"
                        r"|\bseasons?\s*\d+|\bсері[їя]\s*\d+\s*[-–]", re.I)
@@ -169,6 +170,10 @@ def tags_for(r: Release) -> list[str]:
         out.append(f"{r.ukr}×UA" if r.ukr > 1 else "UA")
     if r.hdr:
         out.append("HDR")
+    if not r.ukr and not r.voices:           # у назві укр. нема, а в описі (Толока) озвучок теж не знайдено
+        out.append("⚠️ в назві нема укр. озвучки")
+    if RE_HARDSUB.search(r.title or ""):
+        out.append("⚠️ вшиті субтитри")
     return out
 
 

@@ -57,6 +57,18 @@ def now() -> int:
     return int(time.time())
 
 
+# Підказка, коли бот не може сам узяти торент зі сторінки/посилання (сайт за захистом, не віддає файл тощо)
+SITE_HINT = ("Бот не зміг відкрити цей сайт. Скачай .torrent у браузері й додай його кнопкою «📎 Додати .torrent файлом» "
+             "на сторінці «Пошук» (на телефоні чи комп'ютері).")
+
+
+class Duplicate(kino.KinoError):
+    """Цей торент (hash) уже є в кінозалі — вдруге не додаємо. iid/title — наявний запис."""
+    def __init__(self, iid: int, title: str, active: bool = False):
+        self.iid, self.title, self.active = iid, title, active
+        super().__init__(("Цей торент вже качається: " if active else "Цей торент вже є в кінозалі: ") + title)
+
+
 # ─── Посилання ──────────────────────────────────────────────────────────────
 
 def find_link(text: str) -> str | None:
@@ -190,12 +202,15 @@ async def resolve(link: str, client: httpx.AsyncClient) -> dict:
         raise kino.KinoError("не розумію це посилання (треба magnet, сторінку Толоки або .torrent)")
     if not await asyncio.to_thread(_public_host, u.hostname):
         raise kino.KinoError("це посилання веде у локальну мережу — не беру")
-    r = await client.get(link, timeout=30, follow_redirects=False)
+    try:
+        r = await client.get(link, timeout=30, follow_redirects=False)
+    except httpx.HTTPError:
+        raise kino.KinoError(SITE_HINT)
     loc = r.headers.get("location", "")
     if r.status_code in (301, 302, 303, 307, 308) and loc.startswith("magnet:"):
         return {"torrent": None, "magnet": loc, "release": magnet_info(loc)["name"] or "magnet"}
     if r.status_code != 200 or not r.content.startswith(b"d") or len(r.content) > 10_000_000:
-        raise kino.KinoError(f"за посиланням немає .torrent ({r.status_code})")
+        raise kino.KinoError(SITE_HINT)
     return {"torrent": r.content, "magnet": None, "release": torrent_info(r.content)["name"]}
 
 
@@ -474,7 +489,15 @@ def _err(db, iid: int, msg: str) -> None:
     db.x("UPDATE kino_items SET state='error', error=? WHERE id=?", (msg[:300], iid))
 
 
+_ADD_LOCK = asyncio.Lock()           # перевірка дубля й INSERT розділені await-ами: два однакових додавання разом не пройдуть
+
+
 async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> int:
+    async with _ADD_LOCK:
+        return await _add(db, gid, uid, src, tmdb)
+
+
+async def _add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> int:
     """Створити запис і віддати торент qBittorrent (на паузі). Список файлів дочекається finish()."""
     info = torrent_info(src["torrent"]) if src.get("torrent") else magnet_info(src["magnet"])
     release = src.get("release") or info["name"] or "роздача"
@@ -492,10 +515,12 @@ async def add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> in
     if p["is3d"]:
         raise kino.KinoError("це 3D-версія — шукай звичайну")
     if dups:
-        if any(d["state"] in ACTIVE for d in dups):
-            raise kino.KinoError("ця роздача вже качається — дочекайся, тоді зможеш докачати інші серії")
+        d0 = next((d for d in dups if d["state"] in ACTIVE), dups[0])
+        dt = (d0["title"] or d0["release"] or "роздача") + (f" ({d0['year']})" if d0["year"] else "")
+        if d0["state"] in ACTIVE:
+            raise Duplicate(d0["id"], dt, active=True)
         if not pack:
-            raise kino.KinoError("цей фільм уже є в кінозалі")
+            raise Duplicate(d0["id"], dt)
         # серіал: докачуємо інші серії новим записом. qBittorrent не прийме ту саму роздачу двічі, тому старий
         # торент знімаємо, АЛЕ БЕЗ ФАЙЛІВ: новий кладемо в ту саму теку — він перевірить уже скачані серії
         # і роздаватиме їх далі разом з новими (раніше оригінали стирались і роздача зникала).

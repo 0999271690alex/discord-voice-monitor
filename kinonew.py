@@ -1550,7 +1550,8 @@ async def kino_api_find(request: Request, q: str = ""):
 _RE_BARE_TOLOKA = re.compile(r"(?:www\.)?toloka\.to/", re.I)
 _RE_LINKISH = re.compile(r"magnet:|toloka\.to|\.torrent\b|^https?://", re.I)
 BAD_LINK = ("Це не схоже на посилання на роздачу. Встав адресу сторінки роздачі на Толоці (toloka.to/t123456), "
-            "magnet-посилання або адресу .torrent-файлу.")
+            "magnet-посилання або адресу .torrent-файлу. Роздача на іншому сайті? Скачай .torrent у браузері "
+            "й натисни «📎 Додати .torrent файлом» під рядком пошуку.")
 
 
 @app.get("/kino/find", response_class=HTMLResponse)
@@ -1642,7 +1643,9 @@ async def manage_tv(request: Request, user: dict, q: str) -> HTMLResponse:
             k_ = secrets.token_urlsafe(9)
             K._found[k_] = (now, user["id"], r)
             sd = _seeds_ua(r.seeders)
-            sub = " · ".join(b for b in (" ".join(kino.tags_for(r)[:3]), kino.gb(r.size), sd) if b)
+            tg = kino.tags_for(r)
+            tg = tg[:3] + [t for t in tg[3:] if t.startswith("⚠️")]       # попередження (без укр. озвучки, вшиті субтитри) не ховаємо
+            sub = " · ".join(b for b in (" ".join(tg), kino.gb(r.size), sd) if b)
             rows.append(f'<form method="post" action="/kino/manage/add" class="kn-addf" data-tvconfirm="Поставити «{esc(r.title[:80])}» '
                         f'на скачку?" data-tvok="Додати"><input type="hidden" name="csrf" value="{esc(tok)}">'
                         f'<input type="hidden" name="pick" value="{k_}"><button type="submit" class="kn-hrow kn-arow"{" data-start" if i == 0 else ""}>'

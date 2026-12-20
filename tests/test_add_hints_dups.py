@@ -1,0 +1,129 @@
+"""Додавання торентів: підказка «скачай .torrent сам», теги-попередження, дублі за infohash."""
+import asyncio
+import unittest
+
+import kino
+import kino_engine
+
+TORRENT = b"d4:infod6:lengthi1000e4:name3:abc12:piece lengthi16384e6:pieces20:" + b"x" * 20 + b"ee"
+
+
+class Resp:
+    def __init__(self, code, content=b"", headers=None):
+        self.status_code, self.content, self.headers = code, content, headers or {}
+
+
+class Client:
+    def __init__(self, resp=None, exc=None):
+        self.resp, self.exc = resp, exc
+
+    async def get(self, *a, **k):
+        if self.exc:
+            raise self.exc
+        return self.resp
+
+
+class FakeDb:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def q(self, sql, args=()):
+        return self.rows
+
+
+def run(c):
+    return asyncio.run(c)
+
+
+class ResolveHintTests(unittest.TestCase):
+    def setUp(self):
+        self._ph = kino_engine._public_host
+        kino_engine._public_host = lambda h: True
+
+    def tearDown(self):
+        kino_engine._public_host = self._ph
+
+    def resolve(self, client, link="https://site.example/x.torrent"):
+        return run(kino_engine.resolve(link, client))
+
+    def test_403_gives_hint(self):
+        with self.assertRaises(kino.KinoError) as cm:
+            self.resolve(Client(Resp(403, b"<html>cf</html>")))
+        self.assertIn("Додати .torrent файлом", str(cm.exception))
+
+    def test_html_200_gives_hint(self):
+        with self.assertRaises(kino.KinoError) as cm:
+            self.resolve(Client(Resp(200, b"<html>")))
+        self.assertIn("Скачай .torrent", str(cm.exception))
+
+    def test_network_error_gives_hint(self):
+        import httpx
+        with self.assertRaises(kino.KinoError) as cm:
+            self.resolve(Client(exc=httpx.ConnectError("x")))
+        self.assertIn("Скачай .torrent", str(cm.exception))
+
+    def test_good_torrent_ok(self):
+        self.assertEqual(self.resolve(Client(Resp(200, TORRENT)))["release"], "abc")
+
+    def test_private_host_still_blocked(self):
+        kino_engine._public_host = lambda h: False
+        with self.assertRaises(kino.KinoError) as cm:
+            self.resolve(Client(Resp(200, TORRENT)))
+        self.assertIn("локальну мережу", str(cm.exception))
+
+
+class TagTests(unittest.TestCase):
+    def tags(self, title):
+        r = kino.Release(title=title, link="x", size=1, seeders=5, peers=5, **kino.parse_release(title))
+        return kino.tags_for(r)
+
+    def test_no_ukr_warns(self):
+        self.assertIn("⚠️ в назві нема укр. озвучки", self.tags("Movie (2020) WEB-DL 1080p Eng"))
+        self.assertIn("⚠️ в назві нема укр. озвучки", self.tags("Movie (2020) WEB-DL 1080p Eng | sub Ukr/Eng"))
+
+    def test_ukr_no_warning(self):
+        self.assertNotIn("⚠️ в назві нема укр. озвучки", self.tags("Movie (2020) WEB-DL 1080p Ukr/Eng"))
+
+    def test_hardsub(self):
+        self.assertIn("⚠️ вшиті субтитри", self.tags("Digger.2026.HC.1080p.WEB-DL.UKRsub"))
+        self.assertIn("⚠️ вшиті субтитри", self.tags("Movie 2020 1080p Hardsub"))
+        self.assertNotIn("⚠️ вшиті субтитри", self.tags("Movie (2020) WEB-DL 1080p Ukr/Eng"))
+        self.assertNotIn("⚠️ вшиті субтитри", self.tags("Archer (2020) 1080p Ukr"))   # «hc» лише як окреме слово
+
+    def test_score_unchanged(self):
+        a = kino.Release(title="a", link="x", size=1, seeders=5, peers=5, **kino.parse_release("Movie (2020) 1080p Ukr"))
+        self.assertEqual(kino.score(a), 30 + 15 + 5 * 0.6 + 0)
+
+
+class DuplicateTests(unittest.TestCase):
+    def add(self, rows, src=None):
+        return run(kino_engine.add(FakeDb(rows), 1, 1, src or {"torrent": TORRENT, "magnet": None, "release": "Movie (2020) 1080p Ukr"}))
+
+    def row(self, **kw):
+        d = {"id": 7, "kind": "movie", "state": "ready", "seeding": 0, "title": "Фільм", "year": 2020, "release": "r", "hash": "h"}
+        d.update(kw)
+        return d
+
+    def test_movie_dup_torrent(self):
+        with self.assertRaises(kino_engine.Duplicate) as cm:
+            self.add([self.row()])
+        self.assertEqual(cm.exception.iid, 7)
+        self.assertEqual(str(cm.exception), "Цей торент вже є в кінозалі: Фільм (2020)")
+
+    def test_active_dup(self):
+        with self.assertRaises(kino_engine.Duplicate) as cm:
+            self.add([self.row(state="downloading")])
+        self.assertTrue(cm.exception.active)
+        self.assertIn("качається", str(cm.exception))
+
+    def test_magnet_dup(self):
+        m = "magnet:?xt=urn:btih:" + "a" * 40 + "&dn=Movie+2020"
+        with self.assertRaises(kino_engine.Duplicate):
+            self.add([self.row()], {"torrent": None, "magnet": m, "release": "Movie (2020) 1080p Ukr"})
+
+    def test_is_kino_error(self):
+        self.assertTrue(issubclass(kino_engine.Duplicate, kino.KinoError))
+
+
+if __name__ == "__main__":
+    unittest.main()
