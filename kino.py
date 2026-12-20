@@ -84,12 +84,21 @@ class Release:
     voices: list[str] = field(default_factory=list)   # озвучки з опису на Толоці, по порядку доріжок
 
 
+RE_UKR_SUB = re.compile(r"ukr[\s._-]*subs?\w*", re.I)                         # «UKRsub», «Ukr sub»
+RE_SUB_LANGS = re.compile(r"\bsubs?\b[\s._:=-]*(?:[a-z]{3}\s*[/,+&]\s*)*[a-z]{3}\b", re.I)   # «sub Ukr/Eng»
+
+
+def strip_subs(t: str) -> str:
+    """Назва релізу без згадок про СУБТИТРИ: «UKRsub» і «sub Ukr/Eng» — це не українська озвучка."""
+    return RE_SUB_LANGS.sub(" ", RE_UKR_SUB.sub(" ", t))
+
+
 def parse_release(title: str) -> dict:
     t = title
     m = RE_RES.search(t)
     res = int(m.group(1)) if m else 0
     ukr = 0
-    for m2 in RE_UKR.finditer(t):
+    for m2 in RE_UKR.finditer(strip_subs(t)):
         ukr = max(ukr, int(m2.group(1) or 1))
     y = RE_YEAR.search(t)
     return {
