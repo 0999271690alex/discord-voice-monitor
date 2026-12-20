@@ -186,7 +186,10 @@ async def resolve(link: str, client: httpx.AsyncClient) -> dict:
         raise kino.KinoError("не розумію це посилання (треба magnet, сторінку Толоки або .torrent)")
     if not await asyncio.to_thread(_public_host, u.hostname):
         raise kino.KinoError("це посилання веде у локальну мережу — не беру")
-    r = await client.get(link, timeout=30, follow_redirects=False)
+    # деякі сайти (uakino) віддають .torrent лише «браузерам» — не різко «python-httpx»: хідлінк-захист, не капча
+    r = await client.get(link, timeout=30, follow_redirects=False,
+                         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                                "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"})
     loc = r.headers.get("location", "")
     if r.status_code in (301, 302, 303, 307, 308) and loc.startswith("magnet:"):
         return {"torrent": None, "magnet": loc, "release": magnet_info(loc)["name"] or "magnet"}
