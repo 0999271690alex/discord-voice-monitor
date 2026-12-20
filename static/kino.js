@@ -1017,7 +1017,7 @@ function kinoSeekSteps(seekBy) {
     try { d = JSON.parse(e.data); } catch (x) { return; }
     if (d.t === 'pong') { rtt = performance.now() - d.c; return; }
     if (d.t === 'welcome') { myCid = d.cid; return; }
-    if (d.t === 'rate_unsupported') { toast('У кімнаті хтось зі старою версією — швидкість не змінити. Хай оновить сторінку.'); return; }
+    if (d.t === 'rate_unsupported') { toast('У когось у кімнаті стара версія, тому швидкість перегляду не змінити. Хай оновить сайт або програму.'); return; }
     if (d.t === 'drop') { if (mineN) mineN--; return; }          // сервер відкинув дію (забагато за 5 с) — відлуння не чекаємо
     if (d.t === 'react') { fly(d.e, d.by === me ? '' : d.name); bump(d.pos); return; }
     if (d.t === 'auto_next_unsupported') {
@@ -1878,4 +1878,50 @@ function kinoSeekSteps(seekBy) {
     if (window.innerHeight < baseH - 100) shrunk = true;
     else if (shrunk && window.innerHeight >= baseH - 20) lock(armed);
   });
+})();
+
+// Банер для старої версії програми KinoTV: на кожен запуск програми 30 с не зникає — або «Оновити», або чекаєш і йдеш далі.
+// Версію знаємо з User-Agent («KinoTV/1 v16»; старі збірки без номера = 1), останню — з meta kn-app-latest.
+(function () {
+  var m = /KinoTV\/\d+(?: v(\d+))?/.exec(navigator.userAgent || '');
+  var meta = document.querySelector('meta[name="kn-app-latest"]');
+  if (!m || !meta) return;
+  var mine = m[1] ? +m[1] : 1, latest = +meta.content;
+  if (!(latest > mine) || location.pathname === '/kino/app') return;
+  try { if (sessionStorage.getItem('kn-oldapp-done') === '1') return; } catch (e) {}
+  var wrap = document.createElement('div');
+  wrap.className = 'k-oldapp';
+  wrap.setAttribute('role', 'alertdialog');
+  wrap.setAttribute('aria-modal', 'true');
+  wrap.setAttribute('aria-labelledby', 'koldt');
+  var box = document.createElement('div');
+  box.className = 'k-oldapp-box';
+  var h = document.createElement('h2'); h.id = 'koldt'; h.textContent = '⬆️ Є нова версія програми';
+  var p = document.createElement('p');
+  p.textContent = 'У тебе стара версія програми. У ній не працює спільна швидкість перегляду, і поки ти в кімнаті, іншим теж не вдасться її змінити. Оновлення займе кілька хвилин, вхід і прогрес збережуться. Продовжити без оновлення можна за 30 секунд.';
+  var upd = document.createElement('a');
+  upd.className = 'btn'; upd.href = '/kino/app'; upd.textContent = '⬇️ Оновити програму';
+  var go = document.createElement('button');
+  go.type = 'button'; go.className = 'k-btn'; go.disabled = true;
+  var t0 = Date.now();                                  // сторінки з автооновленням перезавантажуються — рахуємо від першого показу
+  try { var s0 = +sessionStorage.getItem('kn-oldapp-t0'); if (s0 && t0 - s0 < 120000) t0 = s0; else sessionStorage.setItem('kn-oldapp-t0', String(t0)); } catch (e) {}
+  var left = Math.max(0, 30 - Math.floor((Date.now() - t0) / 1000));
+  if (left === 0) go.disabled = false;
+  function label() { go.textContent = left > 0 ? 'Продовжити без оновлення (' + left + ' с)' : 'Продовжити без оновлення'; }
+  label();
+  var t = left > 0 ? setInterval(function () {
+    left = Math.max(0, 30 - Math.floor((Date.now() - t0) / 1000)); label();
+    if (left <= 0) { clearInterval(t); go.disabled = false; }
+  }, 1000) : 0;
+  go.addEventListener('click', function () {
+    if (go.disabled) return;
+    try { sessionStorage.setItem('kn-oldapp-done', '1'); } catch (e) {}
+    wrap.remove();
+  });
+  var row = document.createElement('div'); row.className = 'k-oldapp-row';
+  row.appendChild(upd); row.appendChild(go);
+  box.appendChild(h); box.appendChild(p); box.appendChild(row);
+  wrap.appendChild(box);
+  document.body.appendChild(wrap);
+  upd.focus();
 })();

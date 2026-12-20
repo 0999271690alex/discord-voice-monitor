@@ -1120,6 +1120,8 @@ def kpage(title: str, body: str, user: dict | None, status: int = 200, player: b
         extra += f'<meta http-equiv="refresh" content="{int(refresh)}">'
     if player:
         extra += f'<script src="{W.asset("hls.min.js")}" defer></script>'
+    if not plain:                                    # банер «стара програма» (kino.js); без входу нема куди вести «Оновити»
+        extra += f'<meta name="kn-app-latest" content="{APP_LATEST}">'
     extra += f'<script src="{W.asset("kino.js")}" defer></script>'
     doc = resp.body.decode().replace("</head>", extra + "\n</head>", 1)
     if uid or plain:
@@ -1221,7 +1223,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
  <button type="button" class="k-room" id="kroom" aria-pressed="true" title="Пауза, перемотка й старт — у всіх однаково">👥 Разом</button>
  <span class="k-peers" id="kpeers"></span>
  <span class="k-sp"></span>
- <label class="k-sel" title="Швидкість перегляду: у кімнаті однакова в усіх">⚡ <select id="kspeed" aria-label="Швидкість"><option value="0.5">×0,5</option><option value="0.75">×0,75</option><option value="1">×1</option><option value="1.25">×1,25</option><option value="1.5">×1,5</option><option value="1.75">×1,75</option><option value="2">×2</option></select></label>
+ <label class="k-sel" title="Швидкість перегляду. У кімнаті спільна: змінюєш для всіх.">⚡ <select id="kspeed" aria-label="Швидкість перегляду"><option value="0.5">×0,5</option><option value="0.75">×0,75</option><option value="1">×1</option><option value="1.25">×1,25</option><option value="1.5">×1,5</option><option value="1.75">×1,75</option><option value="2">×2</option></select></label>
  <label class="k-sel">🔊 <select id="kaudio" aria-label="Озвучка">{audio_opts}</select></label>
  <label class="k-sel">💬 <select id="ksubs" aria-label="Субтитри">{sub_opts}</select></label>
  <button type="button" class="k-btn" id="kpip" hidden title="Віконце поверх інших програм">⧉ Поверх</button>

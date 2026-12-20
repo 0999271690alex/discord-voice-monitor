@@ -717,7 +717,8 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
   }
   function layer() {                                      // відкритий «шар» поверх сторінки — фокус лише в ньому
-    return document.querySelector('dialog[open]') ||
+    return document.querySelector('.k-oldapp .k-oldapp-box') ||     // банер «стара програма» — фокус лише в ньому
+      document.querySelector('dialog[open]') ||
       document.querySelector('.kn-sov:not([hidden]) .kn-sbox') ||
       document.querySelector('details.kn-more[open] .kn-box') ||
       document.querySelector('details.kn-dots[open] .kn-menu');
@@ -1003,6 +1004,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
 
   // «Назад» пульта: програма спершу питає сторінку; true — сторінка впоралась сама
   window.knBack = function () {
+    if (document.querySelector('.k-oldapp')) return true;         // банер «стара програма»: «Назад» його не оминає
     var dlg = document.querySelector('dialog[open]');
     if (dlg) { dlg.close(); return true; }
     var sov = document.querySelector('.kn-sov:not([hidden])');
@@ -1091,6 +1093,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   // Початковий фокус — ніколи не на смузі меню. Сторінка фільму/роздачі: ▶ (#knplay) — завжди він, навіть якщо
   // kino.js уже поставив фокус на .k-seedplay чи кнопку плеєра (ми ставимо після load — виграємо детерміновано).
   function start() {
+    if (document.querySelector('.k-oldapp')) return;              // фокус уже в банері
     pruneKeys();
     var h = (load(KEY) || '').split('	')[0], el = null, pill = (load('knpill') || '').split('|');
     store('knpill', null);
