@@ -123,6 +123,7 @@ systemctl daemon-reload && systemctl enable --now voicemon-web
 | `DB_PATH` | `data/voice.db` | база SQLite |
 | `MUSIC_DB` | `/opt/music-bot/data/plays.db` | база музичного бота (лише читання) |
 | `WEB_URL`, `DISCORD_CLIENT_SECRET` | — | для сайту |
+| `MUSIC_CHAT` | `music` | назва текстового каналу, де посилання на YouTube, YouTube Music, SoundCloud чи Spotify заграє без команди (потрібен `KINO_READ_CHAT=1`); бот лишає там закріплену підказку |
 | `STEAM_API_KEY` | — | для ігор зі Steam ([ключ](https://steamcommunity.com/dev/apikey)); у профілях Steam «Інформація про ігри» має бути відкрита |
 | `WG_APP_ID` | — | для World of Tanks ([developers.wargaming.net](https://developers.wargaming.net/applications/) → Add application, тип Server) |
 | `WG_REGION` | `eu` | сервер WoT: `eu`, `na` або `asia` |

@@ -35,6 +35,7 @@ import kino_auto_state
 import kino_engine
 import srvmon
 import kinorecs
+import musiccontrol
 import pubg
 import statham
 import steam
@@ -710,6 +711,13 @@ async def on_ready():
         await seed_audit(g)
         if first:
             await ensure_statham_channel(g)
+            try:
+                if bot.intents.message_content:
+                    await ensure_music_hint(g)
+                else:
+                    log.warning("music chat: KINO_READ_CHAT не 1 — бот не бачить текст повідомлень, підказку в #%s не ставлю", MUSIC_CHAT)
+            except Exception:  # noqa: BLE001 — підказка не варта падіння on_ready
+                log.exception("music hint failed in %s", g.id)
     log.info("logged in as %s (%d guilds, %d in voice, %d online)",
              bot.user, len(bot.guilds), len(tracker.open), len(presence.open))
 
@@ -6266,6 +6274,77 @@ async def kino_live_loop():
 @kino_live_loop.before_loop
 async def _kino_live_wait():
     await bot.wait_until_ready()
+
+
+# ─── Музичний чат: посилання в каналі MUSIC_CHAT заграє без команди (потрібен KINO_READ_CHAT=1) ─
+
+MUSIC_CHAT = os.getenv("MUSIC_CHAT", "music")
+MUSIC_HINT = ("🎵 Музика: встав сюди посилання на YouTube, YouTube Music, SoundCloud чи Spotify, "
+              "і воно заграє без команди. Спершу зайди в голосовий канал. /play теж працює.")
+_NO_PINGS = discord.AllowedMentions.none()
+
+
+def music_channel(g: discord.Guild) -> discord.TextChannel | None:
+    return discord.utils.get(g.text_channels, name=MUSIC_CHAT)
+
+
+async def ensure_music_hint(g: discord.Guild) -> None:
+    """Одне закріплене повідомлення бота в каналі MUSIC_CHAT. Id у meta music_hint:<gid> як «канал:повідомлення»:
+    є — оновлюємо текст, зникло — надсилаємо знову."""
+    ch = music_channel(g)
+    if ch is None:
+        return
+    key = f"music_hint:{g.id}"
+    view = site_view("/music", "🎵 Музика на сайті")
+    msg = None
+    saved = db.meta(key)
+    if saved:
+        try:
+            cid, mid = (int(x) for x in saved.split(":"))
+        except ValueError:
+            cid = mid = 0
+        if cid == ch.id and mid:
+            try:
+                msg = await ch.fetch_message(mid)
+                await msg.edit(content=MUSIC_HINT, view=view, allowed_mentions=_NO_PINGS)
+            except discord.NotFound:
+                msg = None
+    if msg is None:
+        msg = await ch.send(MUSIC_HINT, **({"view": view} if view else {}), allowed_mentions=_NO_PINGS)
+        db.set_meta(key, f"{ch.id}:{msg.id}")
+    if not msg.pinned:
+        try:
+            await msg.pin(reason="підказка музичного чату")
+        except discord.Forbidden:
+            log.info("music hint: no manage_messages in #%s (%s) — pin skipped", ch.name, g.id)
+        except discord.HTTPException as e:
+            log.warning("music hint: pin failed in %s: %s", g.id, e)
+
+
+@bot.listen("on_message")
+async def music_link_drop(msg: discord.Message):
+    """Усе повідомлення = одне посилання на музику в каналі MUSIC_CHAT → той самий /play музичного бота, що й сайт."""
+    if (msg.author.bot or not msg.guild or not bot.intents.message_content
+            or getattr(msg.channel, "name", None) != MUSIC_CHAT or not musiccontrol.chat_link(msg.content)):
+        return
+    try:
+        note = await msg.reply("⏳ Шукаю трек…", mention_author=False)
+    except discord.HTTPException:
+        log.warning("music chat: can't reply in %s", msg.channel.id)
+        return
+    try:
+        res = await musiccontrol.play_from_chat(msg.author.id, msg.guild.id, msg.content)
+    except Exception:  # noqa: BLE001 — людині відповідаємо в будь-якому разі
+        log.exception("music chat: play failed")
+        res = {"ok": False, "text": musiccontrol.error_text("offline")}
+    try:
+        if res["ok"]:
+            await note.edit(content="🎶 " + res["text"], view=site_view("/music", "🎵 Музика на сайті"),
+                            allowed_mentions=_NO_PINGS)
+        else:
+            await note.edit(content="⚠ " + res["text"], delete_after=60, allowed_mentions=_NO_PINGS)
+    except discord.HTTPException:
+        log.warning("music chat: can't edit reply in %s", msg.channel.id)
 
 
 # ─── «Хочу подивитись X» у каналі кінозалу (потрібен Message Content Intent: KINO_READ_CHAT=1) ─

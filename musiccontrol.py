@@ -39,13 +39,20 @@ _recent = {}
 _pending = set()
 
 
-def error(code, status, channel=""):
+def error_text(code, channel=""):
+    """Код помилки → текст для людини (сайт і чат у Діскорді говорять однаково)."""
     if code == "busy":
-        text = (f"Бот вже грає в #{channel}. Зайди туди або дочекайся, поки він звільниться." if channel
+        return (f"Бот вже грає в #{channel}. Зайди туди або дочекайся, поки він звільниться." if channel
                 else "Бот вже грає в іншому каналі.")
-    else:
-        text = _errors.get(code, _errors["offline"])
-    return JSONResponse({"ok": False, "error": code, "text": text}, status_code=status)
+    return _errors.get(code, _errors["offline"])
+
+
+def error(code, status, channel=""):
+    return JSONResponse({"ok": False, "error": code, "text": error_text(code, channel)}, status_code=status)
+
+
+def _fail(code, status, channel=""):
+    return {"ok": False, "error": code, "text": error_text(code, channel), "status": status, "channel": channel}
 
 
 def _tracks_word(n):
@@ -125,21 +132,34 @@ async def _guard(request, uid):
     return data, None
 
 
-def _throttle(uid):
-    """Не частіше одного запиту за 3 с і не два одночасно. Той самий облік для ▶ і для вставленого посилання."""
+def _too_soon(uid):
+    """Не частіше одного запиту за 3 с і не два одночасно. Той самий облік для ▶, вставленого посилання й чату."""
     now = time.monotonic()
     for cache in (_last, _recent):
         for key in list(cache):
             if now - cache[key] >= 10:
                 del cache[key]
     if uid in _pending or uid in _last and now - _last[uid] < 3:
-        return error("rate", 429)
+        return True
     _last[uid] = now
-    return None
+    return False
+
+
+def _throttle(uid):
+    return error("rate", 429) if _too_soon(uid) else None
 
 
 async def _send(uid, gid, url, key, whole=False, items=None):
-    """Передати посилання боту (він сам вибирає канал за станом учасника) і розібрати відповідь.
+    """Обгортка для сайту: те саме, що _request, але помилка — JSONResponse зі статусом."""
+    result = await _request(uid, gid, url, key, whole, items)
+    if result["ok"]:
+        return result
+    return error(result["error"], result["status"], result.get("channel", ""))
+
+
+async def _request(uid, gid, url, key, whole=False, items=None):
+    """Передати посилання боту (він сам вибирає канал за станом учасника) і розібрати відповідь → dict.
+    Успіх: {"ok": True, state, pos, channel, count, text}; помилка: {"ok": False, error, text, status, channel}.
     items — готовий список треків власного плейлиста (до 100): бот ставить їх по порядку без пошуку."""
     _pending.add(uid)
     try:
@@ -153,15 +173,15 @@ async def _send(uid, gid, url, key, whole=False, items=None):
             res = await client.post(base + "/play", json=body)
         result = res.json()
         if not isinstance(result, dict):
-            return error("offline", 502)
+            return _fail("offline", 502)
         channel = str(result.get("channel") or "")
         if not res.is_success or not result.get("ok"):
             code = result.get("error")
-            return error(code if code in _errors or code == "busy" else "offline",
+            return _fail(code if code in _errors or code == "busy" else "offline",
                          res.status_code if res.status_code >= 400 else 502, channel)
         state, pos = result.get("state"), result.get("pos")
         if state not in ("started", "queued"):
-            return error("offline", 502)
+            return _fail("offline", 502)
         _recent[key] = time.monotonic()
         count = result.get("count") if type(result.get("count")) is int and result["count"] > 0 else 1
         title = " ".join(str(result.get("title") or "").split())[:80]
@@ -175,9 +195,9 @@ async def _send(uid, gid, url, key, whole=False, items=None):
         return {"ok": True, "state": state, "pos": pos, "channel": channel, "count": count, "text": text}
     except (httpx.TimeoutException, asyncio.TimeoutError):
         _recent[key] = time.monotonic()
-        return error("timeout", 504)
+        return _fail("timeout", 504)
     except (httpx.HTTPError, ValueError):
-        return error("offline", 502)
+        return _fail("offline", 502)
     finally:
         _pending.discard(uid)
 
@@ -219,6 +239,32 @@ async def add(request, uid, gid):
         return error("duplicate", 429)
     whole = is_playlist(url)
     return await _send(uid, gid, url if whole else single_track(url), key, whole=whole)
+
+
+def chat_link(content):
+    """Повідомлення в музичному чаті = рівно одне посилання (можна в <…>, щоб Діскорд не робив превʼю) → чиста
+    адреса або None. Текст навколо посилання не підходить: людина просто розмовляє."""
+    if not isinstance(content, str):
+        return None
+    text = content.strip()
+    if text.startswith("<") and text.endswith(">"):
+        text = text[1:-1]
+    return None if "<" in text or ">" in text else clean_url(text)    # «url>» без пари — це не посилання
+
+
+async def play_from_chat(uid, gid, content):
+    """Те саме, що add() для сайту, але з чату Діскорду → dict {"ok", "text", ...} (без сесії й CSRF: автора вже
+    підтвердив Діскорд). Ті самі ліміти rate/duplicate, що й на сайті."""
+    url = chat_link(content)
+    if not url:
+        return _fail("bad url", 400)
+    if _too_soon(uid):
+        return _fail("rate", 429)
+    key = (uid, url)
+    if key in _recent:
+        return _fail("duplicate", 429)
+    whole = is_playlist(url)
+    return await _request(uid, gid, url if whole else single_track(url), key, whole=whole)
 
 
 def _text(value, limit):
