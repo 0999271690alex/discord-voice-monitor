@@ -529,7 +529,7 @@ def watchers(iid: int, n: int | None = None) -> list:
 def poster_html(it, cls: str = "") -> str:
     grad = f"g{it['id'] % 8 + 1}"
     img = (f'<img src="{esc(it["poster"])}" alt="" loading="lazy" decoding="async">'
-           if (it["poster"] or "").startswith(("https://image.tmdb.org/", "/kino/seed/poster/")) else "")
+           if kino_engine.poster_src(it["poster"]) else "")
     return f'<div class="k-poster {grad} {cls}">{img}<span class="k-ttl">{esc(it["title"])}</span></div>'
 
 
@@ -590,7 +590,7 @@ def seed_item(x: dict) -> tuple[dict, str]:
     p = kino.parse_release(x["name"])
     title = tm.get("title") or tl.get("title") or kino_engine.guess_title(x["name"])[0] or x["name"]
     year = tm.get("year") or p.get("year")
-    it = {"id": int(x["hash"][:6], 16), "title": title, "year": year, "poster": tm.get("poster") or tl.get("poster"),
+    it = {"id": int(x["hash"][:6], 16), "title": title, "year": year, "poster": kino_engine.poster_src(tm.get("poster")) or kino_engine.poster_src(tl.get("poster")) or None,
           "overview": tm.get("overview") or tl.get("overview") or "", "tmdb_id": tm.get("id"),
           "kind": tm.get("kind") or ("series" if p["series"] else "movie")}
     return it, title + (f" ({year})" if year else "")
@@ -3120,7 +3120,7 @@ async def kino_torrents(request: Request):
         def poster(h: str, cls: str) -> str:
             p = posters.get(h) or ""
             return (f'<img class="{cls}" src="{esc(p)}" alt="" loading="lazy" decoding="async">'
-                    if p.startswith(("https://image.tmdb.org/", "/kino/seed/poster/")) else f'<span class="{cls} k-tp0"></span>')
+                    if kino_engine.poster_src(p) else f'<span class="{cls} k-tp0"></span>')
         top = sorted(ts, key=lambda t: -(t.get("uploaded") or 0))[:5]
         if top and (top[0].get("uploaded") or 0) > 0:
             cards = "".join(

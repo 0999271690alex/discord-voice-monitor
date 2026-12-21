@@ -1032,6 +1032,31 @@ def seed_tid(t: dict) -> str | None:
 SEED_POSTERS = os.path.join(os.path.dirname(os.path.abspath(
     os.getenv("DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "voice.db"))), "seedposters")
 POSTER_HOSTS = ("toloka.to", "img.hurtom.com", "hurtom.com", "thumb.hurtom.com")
+SEED_META_RETRY = 6 * 3600   # скільки чекати, перш ніж знову питати воркер/Толоку про метадані без постера
+
+
+def poster_src(url) -> str:
+    """Постер, який справді можна показати: TMDB — як є; наш /kino/seed/poster/<tid> — лише поки файл є
+    (_unseed прибирає його разом із роздачею). Інакше "" — сторінка покаже заглушку, а не 404."""
+    if not isinstance(url, str):
+        return ""
+    if url.startswith("https://image.tmdb.org/"):
+        return url
+    m = re.fullmatch(r"/kino/seed/poster/(\d{1,9})", url)
+    if m and all(os.path.isfile(os.path.join(SEED_POSTERS, f"{m[1]}{ext}")) for ext in (".img", ".type")):
+        return url
+    return ""
+
+
+def _seed_meta_stale(d: dict) -> bool:
+    """Кеш seed_meta треба оновити: настав час повтору або постер Толоки зник з диска."""
+    try:
+        if d.get("retry_at") and time.time() >= float(d["retry_at"]):
+            return True
+    except (TypeError, ValueError):
+        return True
+    p = (d.get("toloka") or {}).get("poster")
+    return bool(p) and not poster_src(p)
 
 
 async def _save_poster(c: httpx.AsyncClient, url: str | None, tid: str) -> str | None:
@@ -1058,19 +1083,26 @@ async def seed_meta(db, tid: str | None, title: str) -> dict:
     if not tid:
         return {}
     key = f"autoseed_tmdb3:{tid}"
+    old: dict = {}
     raw = db.meta(key)
     if raw:
         try:
-            return json.loads(raw)
+            old = json.loads(raw)
         except ValueError:
-            pass
+            old = {}
+        if not isinstance(old, dict):
+            old = {}
+        if old and not _seed_meta_stale(old):
+            return old
     voices: list = []
     card: dict = {}
     tm = None
+    worker_ok = False
     async with httpx.AsyncClient() as c:
         try:
             info = await kino.worker("POST", "/toloka_info", c, json={"t": int(tid)})
             voices, card = info.get("voices") or [], info.get("card") or {}
+            worker_ok = True
         except (kino.KinoError, httpx.HTTPError, ValueError):
             pass
         try:
@@ -1080,12 +1112,26 @@ async def seed_meta(db, tid: str | None, title: str) -> dict:
             tm = None
         if not tm:
             tm = await find_tmdb(title, c)
-        toloka = {"title": card.get("title") or "", "overview": card.get("plot") or "",
-                  "trailer": card.get("youtube"), "imdb": card.get("imdb"), "poster": None,
-                  **{k: card.get(k) or "" for k in ("genre", "country", "director", "cast", "runtime")}}
-        if not tm or not tm.get("poster"):
+        if not tm:
+            tm = old.get("tmdb")                      # не затирати вже знайдене, якщо TMDB зараз мовчить
+        if worker_ok:
+            toloka = {"title": card.get("title") or "", "overview": card.get("plot") or "",
+                      "trailer": card.get("youtube"), "imdb": card.get("imdb"), "poster": None,
+                      **{k: card.get(k) or "" for k in ("genre", "country", "director", "cast", "runtime")}}
+        elif old.get("toloka"):
+            toloka = {**old["toloka"], "poster": None}
+            voices = old.get("voices") or []
+        else:
+            toloka = {"title": "", "overview": "", "trailer": None, "imdb": None, "poster": None,
+                      **{k: "" for k in ("genre", "country", "director", "cast", "runtime")}}
+        tm_poster = bool(tm and tm.get("poster"))
+        if worker_ok and not tm_poster:
             toloka["poster"] = await _save_poster(c, card.get("poster"), tid)
     d = {"tmdb": tm, "voices": voices, "toloka": toloka}
+    # Воркер не відповів, або постер Толоки був, та не зберігся (а TMDB-постера нема) — спробуємо пізніше.
+    lost = (not worker_ok) or (bool(card.get("poster")) and not toloka.get("poster"))
+    if not tm_poster and lost:
+        d["retry_at"] = time.time() + SEED_META_RETRY
     db.set_meta(key, json.dumps(d, ensure_ascii=False))
     return d
 
