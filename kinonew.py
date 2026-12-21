@@ -774,7 +774,7 @@ def _live_card(d: dict) -> str:
             f'<span class="kn-lbar"><i class="w{pct}"></i></span></a>')
 
 
-def voice_url(uids: list[int]) -> str:
+def voice_url(uids: list[int], app: bool = False) -> str:
     """Посилання на голосовий канал Discord, де зараз сидить найбільше глядачів кімнати ("" — нікого у войсі)."""
     if not uids:
         return ""
@@ -788,30 +788,33 @@ def voice_url(uids: list[int]) -> str:
         return ""
     if not rows or not gid or not rows[0]["channel_id"]:
         return ""
-    return f"https://discord.com/channels/{int(gid)}/{int(rows[0]['channel_id'])}"
+    # у браузері відкриваємо програму Діскорда (discord://); програма KinoTV схему не знає, але https-посилання на канал
+    # віддає назовні, і Діскорд перехоплює його сам
+    base = "https://discord.com" if app else "discord://-"
+    return f"{base}/channels/{int(gid)}/{int(rows[0]['channel_id'])}"
 
 
-def _live_cell(d: dict) -> str:
+def _live_cell(d: dict, app: bool = False) -> str:
     """Картка в обгортці + кнопка «У голосовий» поруч (вкладені <a> недопустимі). Лише поза ТВ."""
-    url = voice_url(d["uids"])
-    btn = (f'<a class="kn-lvoice" href="{esc(url)}" target="_blank" rel="noopener noreferrer" '
+    url = voice_url(d["uids"], app)
+    tgt = ' target="_blank"' if app else ""
+    btn = (f'<a class="kn-lvoice" href="{esc(url)}"{tgt} rel="noopener noreferrer" '
            f'aria-label="У голосовий канал Discord: {esc(d["it"]["title"])}">🎧 У голосовий</a>' if url else "")
     return f'<div class="kn-lcell" data-key="{esc(d["key"])}">{_live_card(d)}{btn}</div>'
 
 
-def live_inner(uid: int, voice: bool = False) -> tuple[str, list[str]]:
+def live_inner(uid: int, voice: bool = False, app: bool = False) -> tuple[str, list[str]]:
     """Вміст секції «Зараз дивляться друзі» і ключі кімнат (для оновлення кожні 15 с, /kino/api/live).
     voice=True (сайт, не ТВ): картки в обгортці з кнопкою «У голосовий»."""
     lst = live_rooms(uid)
     if not lst:
         return '<p class="kn-lnone"><span class="kn-dot"></span>Зараз ніхто не дивиться</p>', []
-    cell = _live_cell if voice else _live_card
     return ('<h2><span class="kn-dot"></span>Зараз дивляться друзі</h2><div class="kn-lrow">'
-            + "".join(cell(d) for d in lst) + '</div>'), [d["key"] for d in lst]
+            + "".join((_live_cell(d, app) if voice else _live_card(d)) for d in lst) + '</div>'), [d["key"] for d in lst]
 
 
-def live_html(uid: int, tv: bool = True) -> str:
-    inner, keys = live_inner(uid, voice=not tv)
+def live_html(uid: int, tv: bool = True, app: bool = False) -> str:
+    inner, keys = live_inner(uid, voice=not tv, app=app)
     return (f'<section class="kn-sec kn-livesec{" kn-tvonly" if tv else ""}{"" if keys else " kn-lempty"}" id="knlive" '
             f'aria-label="Зараз дивляться друзі">{inner}</section>')
 
@@ -825,8 +828,8 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
     parts = [K.take_flash(request), _head("Афіша", "", SEARCH_BOX)]
     if not K.fast_path(request):
         parts.append(K.tailnet_note())
-    _, is_tv = app_ua(request)
-    parts.append(live_html(uid, tv=is_tv))
+    is_app, is_tv = app_ua(request)
+    parts.append(live_html(uid, tv=is_tv, app=is_app))
     parts.append(_continue_html(uid, show_next=True))
     if groups:                                         # мозаїка: найновіше велике + чотири поруч
         top = groups[:5]

@@ -3581,7 +3581,7 @@ async def kino_api_live(request: Request):
         except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError, ValueError):
             pass
         _seed_cache["ts"] = time.monotonic()
-    inner, keys = kinonew.live_inner(user["id"], voice=not kinonew.app_ua(request)[1])
+    inner, keys = kinonew.live_inner(user["id"], voice=not kinonew.app_ua(request)[1], app=kinonew.app_ua(request)[0])
     return JSONResponse({"html": inner, "keys": keys}, headers={"Cache-Control": "no-store"})
 
 
