@@ -774,7 +774,8 @@ async def seed_warnings(db) -> list[dict]:
         if held_until > future or not reason:
             continue
         tid = seed_tid(t)
-        out.append({"hash": h, "added": added, "title": (db.meta(f"autoseed:{tid}") if tid else None) or t.get("name") or "?",
+        out.append({"hash": h, "added": added, "tid": tid,
+                    "title": (db.meta(f"autoseed:{tid}") if tid else None) or t.get("name") or "?",
                     "reason": reason, "uploaded": t.get("uploaded") or 0, "kept": bool(adopted_iid(db, h))})
     return out
 
@@ -1087,6 +1088,26 @@ async def seed_meta(db, tid: str | None, title: str) -> dict:
     d = {"tmdb": tm, "voices": voices, "toloka": toloka}
     db.set_meta(key, json.dumps(d, ensure_ascii=False))
     return d
+
+
+def seed_film(meta: dict | None, tid: str | None, release: str) -> dict:
+    """Картка фільму для попередження про прибирання роздачі: {title, year, url, poster}.
+    url — сторінка TMDB, інакше Толоки; постер — лише з TMDB (постер Толоки за паролем, Діскорд його не покаже)."""
+    meta = meta or {}
+    tm = meta.get("tmdb") or {}
+    tol = meta.get("toloka") or {}
+    title = tm.get("title") or tol.get("title") or ""
+    year = tm.get("year")
+    if not title:
+        title, g_year = guess_title(release or "")
+        year = year or g_year
+    url = ""
+    if isinstance(tm.get("id"), int) and tm["id"] > 0 and tm.get("kind") in ("movie", "series"):
+        url = f"https://www.themoviedb.org/{'movie' if tm['kind'] == 'movie' else 'tv'}/{tm['id']}"
+    elif tid and str(tid).isdigit():
+        url = f"https://toloka.to/t{tid}"
+    poster = tm.get("poster") if str(tm.get("poster") or "").startswith("https://image.tmdb.org/") else ""
+    return {"title": title or "", "year": year, "url": url, "poster": poster}
 
 
 async def seed_list(db) -> list[dict]:

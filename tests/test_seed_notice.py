@@ -123,6 +123,9 @@ class NoticeTests(unittest.IsolatedAsyncioTestCase):
                                          AllowedMentions=SimpleNamespace(none=lambda: None)),
               "SEED_BTNS": {"keep3": None}, "SeedBtn": lambda *a: None,
               "kino": SimpleNamespace(gb=lambda x: "0"), "time": kino_engine.time, "json": json}
+        async def no_film(w):
+            return None
+        ns["seed_film_embed"] = no_film
         class Channel:
             async def send(self, *args, **kwargs):
                 raise RuntimeError("delivery failed")
@@ -167,6 +170,35 @@ class NoticeTests(unittest.IsolatedAsyncioTestCase):
             await kino_engine.autoseed(self.db, 1)
             unseed.assert_not_called()
             self.assertEqual(await kino_engine.seed_warnings(self.db), [])
+
+
+class SeedFilmTests(unittest.TestCase):
+    def test_tmdb_movie(self):
+        meta = {"tmdb": {"id": 603, "kind": "movie", "title": "Матриця", "year": 1999,
+                         "poster": "https://image.tmdb.org/t/p/w500/x.jpg"}, "toloka": {"title": "Інша"}}
+        f = kino_engine.seed_film(meta, "123", "The.Matrix.1999.1080p")
+        self.assertEqual((f["title"], f["year"], f["url"], f["poster"]),
+                         ("Матриця", 1999, "https://www.themoviedb.org/movie/603", "https://image.tmdb.org/t/p/w500/x.jpg"))
+
+    def test_tmdb_series(self):
+        meta = {"tmdb": {"id": 1395, "kind": "series", "title": "Ласкаво просимо", "year": 2011, "poster": None}}
+        f = kino_engine.seed_film(meta, "5", "Show.S01")
+        self.assertEqual(f["url"], "https://www.themoviedb.org/tv/1395")
+        self.assertEqual(f["poster"], "")
+
+    def test_without_tmdb_uses_toloka_and_release_title(self):
+        f = kino_engine.seed_film({"toloka": {"title": "Назва з Толоки", "poster": "/kino/seed/poster/9"}}, "777", "x")
+        self.assertEqual((f["title"], f["url"], f["poster"]), ("Назва з Толоки", "https://toloka.to/t777", ""))
+        g = kino_engine.seed_film({}, "777", "Some.Film.2020.1080p.WEB-DL")
+        self.assertEqual(g["title"], "Some Film")
+        self.assertEqual(g["year"], 2020)
+        self.assertEqual(g["url"], "https://toloka.to/t777")
+
+    def test_nothing_known(self):
+        f = kino_engine.seed_film(None, None, "")
+        self.assertEqual((f["url"], f["poster"]), ("", ""))
+        bad = kino_engine.seed_film({"tmdb": {"id": "x", "kind": "movie", "title": "T", "poster": "http://evil/p.jpg"}}, "abc", "")
+        self.assertEqual((bad["url"], bad["poster"]), ("", ""))
 
 
 if __name__ == "__main__":

@@ -6572,6 +6572,23 @@ class SeedBtn(discord.ui.DynamicItem[discord.ui.Button], template=r"seedk:(?P<ac
             content=f"{base}\n\n{tail}\n-# {discord.utils.escape_markdown(inter.user.display_name)}", view=None)
 
 
+async def seed_film_embed(w: dict) -> discord.Embed | None:
+    """Картка фільму (назва, посилання, постер) під попередженням про прибирання роздачі; без даних — None."""
+    try:
+        meta = await asyncio.wait_for(kino_engine.seed_meta(db, w.get("tid"), w["title"]), 20)
+        film = kino_engine.seed_film(meta, w.get("tid"), w["title"])
+    except Exception as e:  # noqa: BLE001 — картка другорядна, попередження мусить піти й без неї
+        log.warning("seed film card: %s", e)
+        return None
+    if not film["url"] and not film["poster"]:
+        return None
+    name = (film["title"] or w["title"]) + (f" ({film['year']})" if film["year"] else "")
+    e = discord.Embed(color=KINO_COLOR, title="🎬 " + name[:240], url=film["url"] or None)
+    if film["poster"]:
+        e.set_thumbnail(url=film["poster"])
+    return e
+
+
 async def seed_warn_send(gid: int) -> None:
     """Перед автоматичним прибиранням будь-якої роздачі — запит у кіноканал."""
     if not kino_engine.SEED_ON:
@@ -6588,6 +6605,7 @@ async def seed_warn_send(gid: int) -> None:
         v = discord.ui.View(timeout=None)
         for act in SEED_BTNS:
             v.add_item(SeedBtn(act, w["hash"]))
+        film = await seed_film_embed(w)                 # мережа — до блокування кнопок
         async with kino_engine._seed_action_lock:
             # Кнопку могли натиснути, поки черга повідомлень очікувала на відправку.
             if (kino_engine.seed_notice_deadline(db, w["hash"], w["added"]) or
@@ -6600,6 +6618,7 @@ async def seed_warn_send(gid: int) -> None:
             sent = await ch.send(f"🌱 **{title}** — планую прибрати з роздачі не раніше ніж через 12 годин, "
                           f"якщо нічого не натиснеш. Причина: {w['reason']}. "
                           f"Віддали {kino.gb(w['uploaded'])}. {after}\n\nЩо робимо?", view=v,
+                          **({"embed": film} if film else {}),
                           allowed_mentions=discord.AllowedMentions.none())
             # Лише після успішної доставки. За помилки Discord наступний цикл спробує ще раз.
             db.set_meta(f"seednotice:{w['hash']}", json.dumps(
