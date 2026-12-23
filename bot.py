@@ -5518,20 +5518,21 @@ async def kino_make_room(g: discord.Guild, need: int) -> None:
 
 
 async def kino_remove(iid: int, announce: bool = True) -> None:
-    it = kino_item(iid)
-    if not it:
+    if not kino_item(iid):
         return
-    try:
-        if it["hash"] and not kino_engine.torrent_shared(db, it["hash"], iid):
-            await qbit().delete(it["hash"], files=True)
-        async with httpx.AsyncClient() as c:
-            await kino.worker("POST", "/delete", c, json={"id": f"k{iid}"})
-    except (kino.KinoError, httpx.HTTPError) as e:
-        log.warning("kino remove %s: %s", iid, e)
-    kino_engine.watch_handover(db, iid)           # прогрес версії переходить до нового primary групи
-    kino_set(iid, state="removed", seeding=0)
+    await kino_engine.remove(db, iid)             # невдале прибирання файлів він запамʼятає й повторить
     if announce:
         await kino_refresh_msg(iid)
+
+
+KINO_CLEAN: dict = {"task": None}
+
+
+async def kino_clean_run() -> None:
+    try:
+        await kino_engine.cleanup_pending(db)
+    except Exception:  # noqa: BLE001
+        log.exception("kino cleanup")
 
 
 def kino_abandon(iid: int, message: str) -> None:
@@ -6744,6 +6745,8 @@ async def kino_loop():
         last = db.q("SELECT MIN(ts) AS t FROM kino_recs_post")
         if not last or not last[0]["t"] or time.time() - last[0]["t"] > 6 * 86400:
             asyncio.create_task(kino_recs_weekly())
+    if KINO_CLEAN["task"] is None or KINO_CLEAN["task"].done():   # недоприбрані файли видалених — окремо, щоб
+        KINO_CLEAN["task"] = asyncio.create_task(kino_clean_run())  # мовчазний воркер не гальмував прогрес
     # вибір релізу/серій кинули на півдорозі (вікно вибору живе годину) — прибрати, щоб можна було почати знову
     for it in db.q("SELECT id FROM kino_items WHERE state IN ('meta','choosing') AND ts<?", (now_ts() - 75 * 60,)):
         kino_abandon(it["id"], "Час вибору минув. Спробуй додати роздачу ще раз.")
@@ -6766,6 +6769,7 @@ async def kino_loop():
         return
     async with httpx.AsyncClient() as c:
         for it in rows:
+            it = kino_item(it["id"]) or it           # поки чекали на попередні, запис могли видалити
             t = torrents.get(it["hash"] or "")
             try:
                 if it["state"] == "downloading":
@@ -6777,6 +6781,9 @@ async def kino_loop():
                                                                  "stoppedUP", "forcedUP"):
                         await kino.worker("POST", "/prepare", c, json={"id": f"k{it['id']}", "files": kino_files(it, t),
                                                                               "big": True})   # 4K дозволено: воркер не відмовляє за розміром кадру
+                        if (kino_item(it["id"]) or it)["state"] == "removed":   # видалили, поки відповідав воркер
+                            await kino_engine.remove(db, it["id"])
+                            continue
                         kino_set(it["id"], state="processing", pct=0, seeding=1, stage="queued", error=None)
                     else:
                         # картку в Discord оновлюємо, коли з минулого показу набіг 1% або минула хвилина
@@ -6789,6 +6796,8 @@ async def kino_loop():
                         KINO_SHOWN[it["id"]] = (t["progress"], time.monotonic())
                 elif it["state"] == "processing":
                     st = await kino.worker("GET", f"/status?id=k{it['id']}", c)
+                    if (kino_item(it["id"]) or it)["state"] == "removed":   # видалили, поки відповідав воркер
+                        continue
                     if st.get("state") == "done":
                         kino_set(it["id"], state="ready", pct=1, ready_ts=now_ts(), stage=None,
                                  meta=json.dumps(st.get("meta") or {}, ensure_ascii=False))

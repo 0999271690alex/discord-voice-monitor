@@ -30,8 +30,9 @@ quiet_site() {
     [[ ! "$log" =~ api/pos|m3u8|/ws/|/sw/|m4s ]]
 }
 
+# Скрипт — root, а venv, код і .env належать користувачу voicemon: усе звідти виконуємо лише від voicemon.
 busy() {
-    "$PY" - <<'EOF'
+    runuser -u voicemon -- "$PY" -I - <<'EOF'
 import sqlite3
 c = sqlite3.connect("file:data/voice.db?mode=ro", uri=True)
 print(c.execute("SELECT COUNT(*) FROM kino_items WHERE state IN ('meta','choosing')").fetchone()[0])
@@ -117,7 +118,9 @@ fi
 if [ -f tests/smoke.py ]; then
     say "тести на копії бази"
     # Секрети з .env передаємо через середовище, а не аргументами команди: sudo пише аргументи в журнал (journal).
-    OUT=$( export $(grep -v '^#' .env | xargs); timeout --kill-after=5s 3m runuser -u voicemon -- "$PY" tests/smoke.py 2>&1 )
+    # .env читає вже сам voicemon: змінні з нього (LD_PRELOAD, PATH…) не повинні потрапити в root-процес.
+    OUT=$(timeout --kill-after=5s 3m runuser -u voicemon -- \
+        bash -c 'set -f; export $(grep -v "^#" .env | xargs); exec "$1" tests/smoke.py' _ "$PY" 2>&1)
     RC=$?
     echo "$OUT" | grep -E '✓|✗|^  -|Повільно|^ +[0-9]{3} ' | grep -vE '^ +200 ' | sed 's/^/    /'
     [ "$RC" = 0 ] && grep -q '✓ усе гаразд' <<< "$OUT" || rollback "тести не пройшли"
@@ -156,5 +159,7 @@ if [ "${#UNITS[@]}" -gt 1 ]; then
     done
 fi
 trap - EXIT
+grep -qxE 'watchdog[.]py|deploy/(release|auto-release)[.]sh' <<< "$CHANGED" && \
+    say "увага: змінились root-скрипти — їхні копії в /usr/local/libexec/voicemon оновить лише deploy/ship.sh"
 echo "$CHANGED" | grep -qx kino_worker.py && say "увага: змінився kino_worker.py — його треба викласти на CT102 окремо"
 echo "✓ готово: $(G log -1 --format='%h %s')"

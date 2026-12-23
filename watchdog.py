@@ -32,7 +32,9 @@ import time
 import urllib.error
 import urllib.request
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+# Сторож — root, тому запускається з root-копії /usr/local/libexec/voicemon/ (не з /opt, куди може писати бот).
+# Тека бота — лише дані: звідти нічого не імпортуємо й не виконуємо.
+BASE = os.getenv("VOICEMON_DIR", "/opt/voice-monitor")
 STATE = os.getenv("WATCHDOG_STATE", "/var/lib/voicemon-watchdog/state.json")
 DB = os.path.join(BASE, "data", "voice.db")
 HANG_MIN = int(os.getenv("WATCHDOG_HANG_MIN", "6"))
@@ -129,8 +131,9 @@ def meta(key: str) -> str | None:
 def music_alive() -> str | None:
     """Пульс музичного бота (/opt/music-bot пише data/alive щохвилини, поки на зв'язку з Discord)."""
     try:
-        return open(os.getenv("MUSIC_ALIVE", "/opt/music-bot/data/alive")).read().strip() or None
-    except OSError:
+        with open(os.getenv("MUSIC_ALIVE", "/opt/music-bot/data/alive")) as f:
+            return f.read(32).strip() or None
+    except (OSError, ValueError):
         return None
 
 
@@ -315,6 +318,8 @@ def check(st: dict) -> dict[str, str]:
         if seen.get(unit, [None])[0] != pid:
             seen[unit] = [pid, time.time()]
         up_for = time.time() - seen[unit][1]
+        # Пише непривілейований бот: не число — як «нема пульсу», і вміст (раптом це symlink) не потрапляє в журнал.
+        alive = alive if alive and alive.isascii() and alive.isdigit() else None
         if up_for > HANG_MIN * 60 and (not alive or time.time() - int(alive) > HANG_MIN * 60):
             mins = int((time.time() - int(alive)) // 60) if alive else None
             problems[f"{unit}-hang"] = restart(

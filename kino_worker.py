@@ -26,6 +26,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import traceback
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -42,9 +43,19 @@ LANG_NAMES = {"ukr": "Українська", "uk": "Українська", "eng"
               "ru": "Російська", "pol": "Polski", "jpn": "日本語", "fre": "Français", "ger": "Deutsch"}
 
 jobs: dict[str, dict] = {}          # id → стан
-work: "queue.Queue[tuple[str, list[str]]]" = queue.Queue()
+work: "queue.Queue[tuple[str, list[str] | None, dict | None]]" = queue.Queue()   # (id, файли, стан із jobs)
+CURRENT: list[str] = []            # id, над яким зараз працює потік worker()
 BIG: set[str] = set()              # записи, для яких 4K дозволили свідомо (автороздача → «хочу глянути»)
 lock = threading.Lock()
+
+
+class Cancelled(Exception):
+    """Запис видалили (/delete), поки він був у роботі."""
+
+
+def check_cancel(st: dict) -> None:
+    if st.get("cancel"):
+        raise Cancelled()
 
 
 def extract_subtitle(cmd: list[str], destination: str, timeout: int):
@@ -154,9 +165,11 @@ def run_ffmpeg(cmd: list[str], dur: float, st: dict, base: float, share: float, 
                              stdout=subprocess.PIPE, stderr=errf, text=True)
 
         def guard() -> None:
-            while not done.wait(15):
+            while not done.wait(2):
                 now = time.monotonic()
-                if now - t0 > limit:
+                if st.get("cancel"):
+                    why.append("запис видалено")
+                elif now - t0 > limit:
                     why.append(f"перевищено ліміт часу {int(limit // 60)} хв")
                 elif now - mark[0] > stall:
                     why.append(f"немає прогресу {stall // 60} хв")
@@ -200,13 +213,14 @@ def sub_label(rest: str, lang: str) -> str:
 BROWSER_AUDIO = {"aac", "mp3"}         # грають усі браузери без перегонки
 
 
-def convert(item_id: str, rels: list[str]) -> None:
-    st = jobs[item_id]
+def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
+    st = jobs[item_id] if st is None else st      # свій словник: /delete прибирає запис із jobs, поки ми працюємо
     out_root = os.path.join(LIBRARY, item_id)
     os.makedirs(out_root, exist_ok=True)
     files = []
     total = len(rels)
     for n, rel in enumerate(rels):
+        check_cancel(st)
         src = safe_join(DOWNLOADS, rel)
         st.update(state="probing", phase="probing", file=n + 1, files=total)
         info = probe(src)
@@ -240,6 +254,7 @@ def convert(item_id: str, rels: list[str]) -> None:
                 "-hls_flags", "independent_segments", "-master_pl_name", "master.m3u8",
                 "-hls_segment_filename", os.path.join(dst, "s%v_%05d.m4s"),
                 "-var_stream_map", (vmap + " " + amap).strip(), os.path.join(dst, "p%v.m3u8")]
+        check_cancel(st)
         st.update(state="converting", phase="video")
         run_ffmpeg(cmd, info["duration"], st, 100 * n / total, 100 / total * 0.9,
                    transcode=info["vcodec"] not in ("h264", "hevc"))
@@ -252,6 +267,7 @@ def convert(item_id: str, rels: list[str]) -> None:
                     print(f"kino worker: {item_id}/{n}: виправлено дублі PTS у {fixed} сегментах", flush=True)
             except Exception as e:  # noqa: BLE001 — збій ремонту не повинен провалити нарізку
                 print(f"kino worker: ремонт PTS не вдався: {e}", flush=True)
+        check_cancel(st)
         st.update(phase="subtitles")
         subs = []
         for j, s in enumerate(x for x in info["subs"] if x["text"]):
@@ -273,6 +289,7 @@ def convert(item_id: str, rels: list[str]) -> None:
                       "hdr": info["hdr"], "duration": round(info["duration"]),
                       "audio": [{"i": i, "lang": a["lang"], "label": label(a, i + 1)} for i, a in enumerate(audio)],
                       "subs": subs})
+    check_cancel(st)
     try:
         find_intros(out_root, files, st)
     except Exception:  # noqa: BLE001 — без заставки теж можна дивитись
@@ -283,9 +300,11 @@ def convert(item_id: str, rels: list[str]) -> None:
         pass
     ts = int(time.time())
     meta = {"id": item_id, "files": files, "ts": ts, "intro_done": 1, "outro_done": 1, "intro_ts": ts}
-    with open(os.path.join(out_root, "meta.json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False)
-    st.update(state="done", pct=100, meta=meta)
+    with lock:
+        check_cancel(st)
+        with open(os.path.join(out_root, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+        st.update(state="done", pct=100, meta=meta)
 
 
 def fix_master(dst: str, langs: list, width, height, duration) -> bool:
@@ -510,7 +529,8 @@ REDO: dict[str, set[str]] = {}       # id → що шукати заново ({"
 
 def intro_job(item_id: str) -> None:
     """Для вже готових серіалів (перетворених до появи пошуку заставки) і для повторного пошуку (/redetect)."""
-    st = jobs.setdefault(item_id, {})
+    with lock:
+        st = jobs.setdefault(item_id, {})
     out_root = os.path.join(LIBRARY, item_id)
     path = os.path.join(out_root, "meta.json")
     with open(path, encoding="utf-8") as f:
@@ -527,6 +547,7 @@ def intro_job(item_id: str) -> None:
         meta["intro_done"] = meta["outro_done"] = 1
         meta["intro_ts"] = int(time.time())       # сайт бачить, що результат змінився, і переносить його в базу
         with lock:                  # поки шукали, могли видалити сезон — зниклих серій назад не пишемо
+            check_cancel(st)
             meta["files"] = [x for x in meta.get("files") or []
                              if os.path.isdir(os.path.join(out_root, str(x.get("n"))))]
             tmp = path + ".tmp"
@@ -544,7 +565,7 @@ def intro_scan() -> None:
         except (OSError, ValueError):
             continue
         if not (meta.get("intro_done") and meta.get("outro_done")) and len(meta.get("files") or []) > 1:
-            work.put((d, None))
+            work.put((d, None, None))
 
 
 BUSY = threading.Event()                              # зараз щось перекодовуємо / шукаємо заставку
@@ -569,32 +590,81 @@ def self_update() -> None:
 
 def worker() -> None:
     while True:
-        item_id, rels = work.get()
+        item_id, rels, st = work.get()
         BUSY.set()
         try:
-            job(item_id, rels)
+            job(item_id, rels, st)
+        except Exception as e:  # noqa: BLE001 — потік worker() не сміє впасти: тоді стала б уся черга
+            traceback.print_exc()
+            broken = st or jobs.get(item_id)
+            if broken is not None:
+                broken.update(state="error", error=str(e)[:500] or type(e).__name__)
         finally:
             BUSY.clear()
 
 
-def job(item_id: str, rels) -> None:
-    if True:
+def job(item_id: str, rels, st: dict | None = None) -> None:
+    """st — словник, створений разом із позицією в черзі. Якщо в jobs уже не він (видалили) — пропускаємо."""
+    path = os.path.join(LIBRARY, item_id)
+    with lock:
+        if rels is None:
+            if not os.path.exists(os.path.join(path, "meta.json")):
+                REDO.pop(item_id, None)
+                return
+        else:
+            st = jobs.get(item_id) if st is None else st
+            if st is None or st.get("cancel"):
+                return
+        CURRENT[:] = [item_id]
+    try:
         if rels is None:                              # пошук заставки у вже готовому серіалі
             try:
                 intro_job(item_id)
+            except Cancelled:
+                pass
             except Exception as e:  # noqa: BLE001
-                jobs.setdefault(item_id, {}).update(state="done", intro_error=str(e)[:200])
-            return
-        try:
-            convert(item_id, rels)
-        except Exception as e:  # noqa: BLE001 — помилку віддаємо боту текстом
-            phase = jobs[item_id].get("phase")
-            if isinstance(e, subprocess.TimeoutExpired) and phase == "subtitles":
-                error = "Не вдалося обробити субтитри за відведений час. Звернись до адміністратора."
-            else:
-                error = str(e)[:500] or type(e).__name__
-            jobs[item_id].update(state="error", error=error)
-            shutil.rmtree(os.path.join(LIBRARY, item_id), ignore_errors=True)
+                with lock:
+                    if item_id in jobs:
+                        jobs[item_id].update(state="done", intro_error=str(e)[:200])
+        else:
+            try:
+                convert(item_id, rels, st)
+            except Cancelled:
+                pass
+            except Exception as e:  # noqa: BLE001 — помилку віддаємо боту текстом
+                phase = st.get("phase")
+                if isinstance(e, subprocess.TimeoutExpired) and phase == "subtitles":
+                    error = "Не вдалося обробити субтитри за відведений час. Звернись до адміністратора."
+                else:
+                    error = str(e)[:500] or type(e).__name__
+                st.update(state="error", error=error)
+                shutil.rmtree(path, ignore_errors=True)
+    finally:
+        with lock:
+            CURRENT.clear()
+            gone = bool(st and st.get("cancel"))
+            if rels is None:                          # intro_job бере словник із jobs сам
+                gone = not os.path.exists(os.path.join(path, "meta.json"))
+        if gone:                                      # видалили під час роботи: не лишаємо напівготову теку
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def delete_item(item_id: str) -> bool:
+    """/delete: скасувати чергу й роботу, прибрати готове. False — потік ще зупиняється, бот повторить пізніше."""
+    with lock:
+        st = jobs.pop(item_id, None)
+        if st is not None:
+            st["cancel"] = True                       # черга це пропустить, ffmpeg зупинить сторож у run_ffmpeg
+        REDO.pop(item_id, None)
+        BIG.discard(item_id)
+        busy = item_id in CURRENT
+    path = os.path.join(LIBRARY, item_id)
+    shutil.rmtree(path, ignore_errors=True)
+    if busy:
+        return False
+    if os.path.lexists(path):
+        raise OSError("не вдалося видалити теку фільму")
+    return True
 
 
 def du(path: str) -> int:
@@ -838,10 +908,11 @@ class H(BaseHTTPRequestHandler):
                     if jobs.get(item_id, {}).get("state") in ("queued", "probing", "converting", "intro", "outro"):
                         return self.reply(200, jobs[item_id])
                     jobs[item_id] = {"state": "queued", "phase": "queued", "pct": 0}
+                    st = jobs[item_id]
                     if d.get("big"):
                         BIG.add(item_id)
-                work.put((item_id, rels))
-                self.reply(200, jobs[item_id])
+                work.put((item_id, rels, st))
+                self.reply(200, st)
             elif self.path == "/probe":
                 self.reply(200, probe(safe_join(DOWNLOADS, str(d.get("file")))))
             elif self.path == "/toloka":
@@ -858,13 +929,14 @@ class H(BaseHTTPRequestHandler):
                     queued = item_id in REDO
                     REDO.setdefault(item_id, set()).update({"intro", "outro"} if d.get("outro") else {"intro"})
                 if not queued:
-                    work.put((item_id, None))
+                    work.put((item_id, None, None))
                 self.reply(200, {"ok": True, "queue": work.qsize()})
             elif self.path == "/delete":
                 item_id = safe_id(str(d.get("id")))
-                shutil.rmtree(os.path.join(LIBRARY, item_id), ignore_errors=True)
-                jobs.pop(item_id, None)
-                self.reply(200, {"ok": True})
+                if delete_item(item_id):
+                    self.reply(200, {"ok": True})
+                else:
+                    self.reply(409, {"error": "ще перетворюється — зупиняю"})
             elif self.path == "/restart":          # бот-адмін: перезапуск (systemd піднімає знову, Restart=on-failure)
                 if encoding_now() and not d.get("force"):
                     self.reply(409, {"error": "encoding"})

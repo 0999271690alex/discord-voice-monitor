@@ -10,6 +10,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
 import socket
@@ -29,6 +30,7 @@ RE_TORRENT_URL = re.compile(r"https?://[^\s<>\"'`]+\.torrent(?:\?[^\s<>\"'`]*)?"
 RE_BTIH = re.compile(r"xt=urn:btih:([0-9a-f]{40}|[a-z2-7]{32})", re.I)
 
 _qbit: kino.Qbit | None = None
+log = logging.getLogger(__name__)
 
 
 # uid → ліміт у ГБ для цієї людини (None — загальний MAX_GB). Ставить сайт (роль 🍿 Кінолох).
@@ -442,24 +444,80 @@ def watch_handover(db, iid: int) -> None:
         ids = [r["id"] for r in rest]
         watch_sync(db, min(ids), ids + [iid], latest_wins=True)
     except Exception:  # noqa: BLE001
-        import logging
-        logging.getLogger(__name__).exception("kino: watch_handover %s", iid)
+        log.exception("kino: watch_handover %s", iid)
+
+
+CLEAN_KEY = "kinoclean:"    # meta: файли видаленого запису, які ще треба прибрати (торент і/або тека воркера)
+CLEAN_RETRY = 300           # с між спробами
 
 
 async def remove(db, iid: int) -> None:
+    """Прибрати з кінозалу одразу; файли — зараз, а якщо qBittorrent чи воркер мовчить, то пізніше (cleanup_pending)."""
     rows = db.q("SELECT * FROM kino_items WHERE id=?", (iid,))
     if not rows:
         return
     it = rows[0]
-    try:
-        if it["hash"] and not torrent_shared(db, it["hash"], iid):
-            await qbit().delete(it["hash"], files=True)
-        async with httpx.AsyncClient() as c:
-            await kino.worker("POST", "/delete", c, json={"id": f"k{iid}"})
-    except (kino.KinoError, httpx.HTTPError):
-        pass
     watch_handover(db, iid)                      # прогрес версії переходить до нового primary групи
+    todo = {"hash": it["hash"], "torrent": bool(it["hash"]), "worker": True, "at": now(), "next": now() + CLEAN_RETRY}
+    db.set_meta(f"{CLEAN_KEY}{iid}", json.dumps(todo))       # спершу запамʼятати: переживе й падіння процесу
     db.x("UPDATE kino_items SET state='removed', seeding=0 WHERE id=?", (iid,))
+    await _cleanup(db, iid, todo)
+
+
+async def _cleanup(db, iid: int, todo: dict, retry: bool = False, down: set | None = None) -> None:
+    """Одна спроба прибрати файли запису iid. down — хто вже не відповів у цьому проході (вдруге не чекаємо)."""
+    down = set() if down is None else down
+    key = f"{CLEAN_KEY}{iid}"
+    rows = db.q("SELECT state, seeding FROM kino_items WHERE id=?", (iid,))
+    if not rows or rows[0]["state"] not in ("removed", "error") or (rows[0]["state"] == "error" and rows[0]["seeding"]):
+        db.x("DELETE FROM meta WHERE key=?", (key,))         # запис знову живий — нічого його не чіпаємо
+        return
+    if todo.get("torrent") and "qbit" not in down:
+        h = todo["hash"]
+        try:
+            async with _ADD_LOCK:                            # щоб add() не підхопив торент посеред видалення
+                ours = not torrent_shared(db, h, iid)        # докачування, інший запис чи роздавач — не чіпаємо
+                if ours and retry:                           # за цей час той самий торент могли додати заново
+                    t = next((x for x in await qbit().all() if x.get("hash") == h), None)
+                    ours = bool(t and (t.get("added_on") or 0) <= todo["at"] + 60
+                                and SEED_TAG not in (t.get("tags") or "").split(", "))
+                    ours = ours and not torrent_shared(db, h, iid)   # сайт (інший процес) міг додати його, поки чекали
+                if ours:
+                    await qbit().delete(h, files=True)
+            todo["torrent"] = False
+        except (kino.KinoError, httpx.HTTPError, ValueError) as e:
+            down.add("qbit")
+            log.warning("kino remove %s: qBittorrent: %s", iid, e)
+    if todo.get("worker") and "worker" not in down:
+        try:
+            async with httpx.AsyncClient() as c:
+                await kino.worker("POST", "/delete", c, json={"id": f"k{iid}"})
+            todo["worker"] = False
+        except (httpx.HTTPError, ValueError) as e:           # не відповідає взагалі
+            down.add("worker")
+            log.warning("kino remove %s: воркер: %s", iid, e)
+        except kino.KinoError as e:                          # відповів помилкою (ще зупиняє роботу) — інші пробуємо
+            log.warning("kino remove %s: воркер: %s", iid, e)
+    if todo.get("torrent") or todo.get("worker"):
+        todo["next"] = now() + CLEAN_RETRY
+        db.set_meta(key, json.dumps(todo))
+    else:
+        db.x("DELETE FROM meta WHERE key=?", (key,))
+
+
+async def cleanup_pending(db) -> None:
+    """Повторити прибирання, яке не вдалося. Кличе kino_loop у боті."""
+    down: set = set()
+    for r in db.q("SELECT key, value FROM meta WHERE substr(key, 1, ?)=?", (len(CLEAN_KEY), CLEAN_KEY)):
+        try:
+            iid = int(r["key"][len(CLEAN_KEY):])
+            todo = json.loads(r["value"])
+            due = todo["next"] <= now()
+        except (ValueError, KeyError, TypeError):
+            db.x("DELETE FROM meta WHERE key=?", (r["key"],))
+            continue
+        if due:
+            await _cleanup(db, iid, todo, retry=True, down=down)
 
 
 async def free_bytes(db, gid: int) -> int:

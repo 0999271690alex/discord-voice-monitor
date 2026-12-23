@@ -1,6 +1,8 @@
 """Помилка підготовки не дозволяє автороздавачу стерти оригінал."""
 import ast
 import asyncio
+import json
+import logging
 import sqlite3
 import time
 import unittest
@@ -36,8 +38,11 @@ class Database:
 def functions(namespace):
     tree = ast.parse((Path(__file__).resolve().parents[1] / "kino_engine.py").read_text(encoding="utf8"))
     tree.body = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                 and node.name in ("adopted_iid", "seed_claimed", "_unseed", "remove", "_retag_existing", "adopt_seed", "_marker_fresh")]
+                 and node.name in ("adopted_iid", "seed_claimed", "_unseed", "remove", "_cleanup",
+                                                                              "_retag_existing", "adopt_seed", "_marker_fresh")]
     namespace.setdefault("watch_handover", lambda *_: None)    # перенесення прогресу версій тут не перевіряємо
+    namespace.update(json=json, log=logging.getLogger("test"), now=lambda: int(time.time()), _ADD_LOCK=asyncio.Lock(),
+                     CLEAN_KEY="kinoclean:", CLEAN_RETRY=300)
     exec(compile(ast.fix_missing_locations(tree), "<kino_engine>", "exec"), namespace)
 
 

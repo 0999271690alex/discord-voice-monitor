@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Бот-адмін (adminbot.py): окремий користувач, вузькі права, systemd-сервіс. Від root на сервері бота, повторно — безпечно.
-#     bash deploy/adminbot-setup.sh
+# Не запускай копію з /opt/voice-monitor (туди може писати бот): скопіюй зі свого компʼютера в root-теку.
+#     scp deploy/adminbot-setup.sh root@СЕРВЕР:/root/ && ssh root@СЕРВЕР bash /root/adminbot-setup.sh
 # Права: читати журнали (група systemd-journal) і перезапускати рівно ці сервіси через sudo — більше нічого.
 set -euo pipefail
 DIR=/opt/voice-monitor
@@ -50,7 +51,8 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 StateDirectory=adminbot
 StateDirectoryMode=0750
 # без токена не запускаємось (і не крутимось у перезапусках)
-ExecCondition=+/bin/sh -c 'grep -q "^ADMIN_TOKEN=." /etc/adminbot.env'
+# без «+»: .env пише користувач voicemon, і з root-правами його змінні (LD_PRELOAD) давали б root
+ExecCondition=/bin/sh -c 'test -n "\$\$ADMIN_TOKEN"'
 ExecStart=$DIR/venv/bin/python adminbot.py
 Restart=always
 RestartSec=10

@@ -4,5 +4,6 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /opt/voice-monitor/watchdog.py
+# root виконує лише root-копію; оновлює її deploy/ship.sh з компʼютера власника
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/voicemon/watchdog.py
 TimeoutStartSec=170
