@@ -16,6 +16,7 @@ import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -43,22 +44,36 @@ public class MainActivity extends Activity {
         return m != null && m.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
     }
 
-    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        web = new WebView(this);
-        web.setBackgroundColor(Color.rgb(21, 20, 18));
         root = new FrameLayout(this);                 // телефон: не залазити під статус-бар і жести
         root.setBackgroundColor(Color.rgb(21, 20, 18));
-        root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT));
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets.consumeSystemWindowInsets();
         });
         setContentView(root);
+        makeWeb();
+
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            // Android 16+: жест «назад» більше не приходить як KEYCODE_BACK — ловимо через диспетчер
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
+        }
+        if (state == null) web.loadUrl(Net.BASE + (getIntent().getBooleanExtra(EXTRA_RELOGIN, false)
+                ? "/kino/login" : BuildConfig.START_PATH));
+        else web.restoreState(state);
+    }
+
+    /** WebView з усіма налаштуваннями: на старті й заново, якщо його процес-рендерер помер. */
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    private void makeWeb() {
+        web = new WebView(this);
+        web.setBackgroundColor(Color.rgb(21, 20, 18));
+        root.addView(web, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -125,14 +140,17 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
+                if (url.startsWith(Net.BASE)) Crash.send();      // сайт відкрився — віддати звіти про минулі падіння
+            }
+
+            // Без цього смерть рендерера (збій чи нестача памʼяті) мовчки закривала всю програму
+            @android.annotation.TargetApi(26)
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail d) {
+                rendererGone(view, d.didCrash());
+                return true;
             }
         });
-
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            // Android 16+: жест «назад» більше не приходить як KEYCODE_BACK — ловимо через диспетчер
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
-        }
         web.setDownloadListener((url, ua, cd, mime, len) -> {
             Uri du = Uri.parse(url);
             if (Net.HOST.equals(du.getHost()) && du.getPath() != null && du.getPath().startsWith("/kino/sv/")) {
@@ -145,9 +163,35 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Нема браузера — скористайся Downloader", Toast.LENGTH_LONG).show();
             }
         });
-        if (state == null) web.loadUrl(Net.BASE + (getIntent().getBooleanExtra(EXTRA_RELOGIN, false)
-                ? "/kino/login" : BuildConfig.START_PATH));
-        else web.restoreState(state);
+    }
+
+    private static long rendererGoneAt;
+
+    private void rendererGone(WebView dead, boolean crashed) {
+        Crash.save("WebView renderer " + (crashed ? "crashed" : "killed by system (low memory)")
+                + "\nwebview: " + webViewVersion());
+        if (dead != web || isFinishing() || isDestroyed()) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean again = crashed && rendererGoneAt != 0 && now - rendererGoneAt < 30_000;
+        if (crashed) rendererGoneAt = now;
+        fullCb = null;                                           // колбек мертвого WebView не кличемо
+        exitFull();
+        root.removeView(dead);
+        dead.destroy();
+        makeWeb();
+        if (again) {                                             // вдруге поспіль — не крутимо по колу
+            Toast.makeText(getApplicationContext(), "Сторінка кінозалу двічі впала — відкрий програму ще раз",
+                    Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        web.loadUrl(Net.BASE + "/kino");
+    }
+
+    private static String webViewVersion() {
+        if (android.os.Build.VERSION.SDK_INT < 26) return "?";
+        android.content.pm.PackageInfo p = WebView.getCurrentWebViewPackage();
+        return p == null ? "?" : p.versionName;
     }
 
     static final String VLC = "org.videolan.vlc";
