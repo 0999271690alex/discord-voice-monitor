@@ -71,9 +71,14 @@ if [ -n "$there" ] && [ "$here" != "$there" ]; then
         echo "▸ воркер кінозалу: зараз перекодовує — нову версію поставить сам, щойно звільниться"
     else
         echo "▸ воркер кінозалу"
-        $S "$KINO_HOST" 'systemctl restart kino-worker; sleep 20
-            if systemctl is-active --quiet kino-worker && [ ! -f /srv/kino/.worker-trial ]; then echo "✓ воркер оновлено"
-            else echo "✗ воркер: нова версія не встояла — повернуто попередню"; systemctl restart kino-worker; exit 1; fi' || RC=1
+        # Позначку пробного запуску воркер знімає за 15 с ПІСЛЯ стартового обходу бібліотеки, а той буває довгим —
+        # тому чекаємо на неї до 90 с. Хеш: після падіння swap-скрипт повертає стару версію й теж знімає позначку.
+        $S "$KINO_HOST" "systemctl restart kino-worker
+            for i in \$(seq 45); do sleep 2; [ -f /srv/kino/.worker-trial ] || break; done
+            sleep 3
+            if systemctl is-active --quiet kino-worker && [ ! -f /srv/kino/.worker-trial ] \
+                && [ \"\$(cat /opt/kino/kino_worker.py /opt/kino/kino_fmp4.py | sha256sum | cut -c1-64)\" = '$here' ]; then echo '✓ воркер оновлено'
+            else echo '✗ воркер: нова версія не встояла — повернуто попередню'; systemctl restart kino-worker; exit 1; fi" || RC=1
     fi
 fi
 exit $RC
