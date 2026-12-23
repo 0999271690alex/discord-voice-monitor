@@ -885,7 +885,7 @@ def _seed_rank_rows(limit: int | None = None) -> str:
     return "".join(out)
 
 
-def _rank_row(i: int, h: str, r: dict, adopted: dict, peak: float, per: str = "") -> str:
+def _rank_row(i: int, h: str, r: dict, adopted: dict, peak: float) -> str:
     if h in adopted:
         href, state = f"/kino/{adopted[h]}", "✓ у кінозалі"
     elif not r.get("gone"):
@@ -903,7 +903,7 @@ def _rank_row(i: int, h: str, r: dict, adopted: dict, peak: float, per: str = ""
     attrs = f'href="{esc(href)}"' if href else 'href="#gone" data-toast="Цю роздачу вже прибрали"'
     return (f'<a class="kn-hrow kn-rrow{" kn-gone" if not href else ""}" {attrs}><span class="kn-rnum">{i}</span>'
             f'{K.poster_html(it, "kn-hpo")}<span class="kn-hrt"><b>{title}</b>'
-            f'<span class="kn-hrs">{per}усього {kino.gb(up)} · розмір {kino.gb(r.get("size") or 0)}</span>{W.bar(up, peak)}</span>'
+            f'<span class="kn-hrs">усього {kino.gb(up)} · розмір {kino.gb(r.get("size") or 0)}</span>{W.bar(up, peak)}</span>'
             f'<span class="kn-hra">{state}</span></a>')
 
 
@@ -985,6 +985,87 @@ async def kino_fav(request: Request, t: str = "mine"):
 # ─── Рейтинг роздач ─────────────────────────────────────────────────────────
 
 PERIODS = [("week", "Тиждень", 7), ("month", "Місяць", 30), ("all", "Весь час", 0)]
+_RSHOW = 0.05 * 2**30          # менше за це (покаже «0,0 ГБ») — окремим рядком не малюємо
+
+
+def _rgb(n: float) -> str:
+    """Обсяг для «Рейтингу роздач»: нерозривний пробіл, від 100 ГБ без десяткових, від 1000 ГБ — у ТБ."""
+    x = n / 2**30
+    if x >= 999.5:
+        return f"{x / 1024:.1f}".replace(".", ",") + "\u00a0ТБ"
+    return (f"{x:.0f}" if x >= 99.95 else f"{x:.1f}".replace(".", ",")) + "\u00a0ГБ"
+
+
+def _rform(n: int, one: str, few: str, many: str) -> str:
+    """Лише слово у правильній формі (число виділяється окремо)."""
+    return plural(n, one, few, many).split(" ", 1)[1]
+
+
+def _rcompare(ul: float, dl: float) -> tuple[str, bool]:
+    """Рядок «У N раза більше, ніж скачали» і чи підсвічувати його."""
+    if dl <= 2**20:
+        return "", False
+    x = ul / dl
+    if x < 0.95:
+        return "Поки віддали менше, ніж скачали", False
+    if x < 1.05:
+        return "Віддали приблизно стільки ж, скільки скачали", False
+    v = round(x, 1) if x < 9.95 else float(round(x))
+    if v.is_integer():
+        word = plural(int(v), "раз", "рази", "разів")
+    else:
+        word = f"{v:.1f}".replace(".", ",") + " раза"
+    return f"У {word} більше, ніж скачали", True
+
+
+def _rcopies(up: float, size: float) -> str:
+    if not size:
+        return ""
+    if up / size < 0.95:
+        return "менше однієї копії"
+    n = max(1, round(up / size))
+    return f"≈\u00a0{n}\u00a0{_rform(n, 'копія', 'копії', 'копій')}"
+
+
+def _ritem(i: int, h: str, r: dict, up: float, peak: float, total: bool, adopted: dict, tv: bool) -> str:
+    """Місця 1–3 — картка з постером, далі — рядок. Уся картка/рядок — одне посилання; прибрана роздача
+    нікуди не веде (на ТВ — посилання з тостом, щоб пульт міг на ній стати)."""
+    gone = bool(r.get("gone")) and h not in adopted
+    state = ""
+    if h in adopted:
+        href, state = f"/kino/{adopted[h]}", '<span class="kn-have">у кінозалі</span>'
+    elif gone:
+        href, state = "", f"<span>прибрали {time.strftime('%d.%m', time.localtime(r['gone']))}</span>"
+    else:
+        href = f"/kino/seed/{h}"
+        if r.get("pct") is not None and r["pct"] < 1:
+            state = f"<span>ще качаємо, {int(100 * r['pct'])}%</span>"
+    try:                                     # постер і назва — з того самого кешу, що й сторінка роздачі
+        meta = json.loads(core.db.meta(f"autoseed_tmdb3:{r.get('tid')}") or "{}") if r.get("tid") else {}
+    except ValueError:
+        meta = {}
+    it, _ = K.seed_item({"hash": h, "name": r.get("name") or "?", "meta": meta})
+    copies = _rcopies(up, r.get("size") or 0)
+    sub = ((f"<span>{copies}</span>" if copies else "")
+           + (f"<span>усього {_rgb(r.get('up') or 0)}</span>" if total else "") + state)
+    sub = f'<span class="kn-rsu">{sub}</span>' if sub else ""
+    if href:
+        tag, attrs = "a", f' href="{esc(href)}"'
+    elif tv:
+        tag, attrs = "a", ' href="#gone" data-toast="Цю роздачу вже прибрали"'
+    else:
+        tag, attrs = "div", ""
+    if tv and i == 1:
+        attrs += " data-start"
+    cls = " kn-gone" if gone else ""
+    poster = K.poster_html(it)
+    if i <= 3:
+        return (f'<{tag} class="kn-rc{cls}"{attrs}><span class="kn-rcp">{poster}<span class="kn-rcn">{i}</span></span>'
+                f'<span class="kn-rct"><b>{_rgb(up)}</b><span class="kn-rcti">{esc(it["title"])}</span>{sub}</span></{tag}>')
+    year = f' <i>{it["year"]}</i>' if it.get("year") else ""
+    return (f'<{tag} class="kn-rr{cls}"{attrs}><span class="kn-rrn">{i}</span>{poster}'
+            f'<span class="kn-rrb"><span class="kn-rrt"><span>{esc(it["title"])}{year}</span><b>{_rgb(up)}</b></span>'
+            f'{W.bar(up, peak)}{sub}</span></{tag}>')
 
 
 def _snaps() -> dict:
@@ -1046,70 +1127,99 @@ async def kino_rating(request: Request, p: str = "week"):
         base = snaps[key]
         if not older:
             since = key
-    ul_now, dl_now = st.get("alltime_ul") or 0, st.get("alltime_dl") or 0
-    ul = ul_now - (base["ul"] if base else 0) if st else 0
-    dl = dl_now - (base["dl"] if base else 0) if st else 0
-    rows = []
+    # qBittorrent мовчить — «зараз» = останній записаний знімок
+    last = snaps[max(snaps)] if snaps else None
+    now = ({"ul": st.get("alltime_ul") or 0, "dl": st.get("alltime_dl") or 0} if st else
+           {"ul": last.get("ul") or 0, "dl": last.get("dl") or 0} if last else None)
+    rows = []                                    # (віддано за період, hash, запис)
     for h, r in log.items():
-        if days and r.get("gone") and r["gone"] < start_ts:
-            continue
+        if days and r.get("gone") and (r["gone"] < start_ts
+                                       or since and time.strftime("%Y-%m-%d", time.localtime(r["gone"])) < since):
+            continue                             # прибрана ще до періоду (або до початку історії)
         up = r.get("up") or 0
         if base:
             up -= (base.get("t") or {}).get(h, 0) if (r.get("added") or 0) < start_ts or h in (base.get("t") or {}) else 0
-        rows.append((max(0, up), h, {**r, "per": max(0, up)}))
-    if not any(u for u, *_ in rows):              # історії ще нема (перший день) — сортуємо й малюємо за «усього»
-        rows = [(r.get("up") or 0, h, r) for _, h, r in rows]
-    rows.sort(key=lambda x: -x[0])
-    adopted = {r["hash"]: r["id"] for r in core.db.q(
-        "SELECT id, hash, ts FROM kino_items WHERE state NOT IN ('removed','error') AND hash IS NOT NULL")
-        if r["hash"] in log and (not days or (r["ts"] or 0) >= start_ts)}
-    seeding_size = sum(t.get("size") or 0 for t in mine)
-    ratio = f"{ul / dl:.2f}".replace(".", ",") if dl > 2**20 else "—"
-    tl_ratio = (tl.get("ratio") or "").split("(")[0].strip() if tl and "error" not in tl else ""
-    kv = (f'<div class="kn-kv kn-rkv"><span><small>Роздали{" за " + PERIODS[[k for k, *_ in PERIODS].index(p)][1].lower() if days else ""}</small>'
-          f'{kino.gb(ul) if st else "—"}</span>'
-          f'<span><small>Скачали</small>{kino.gb(dl) if st else "—"}</span>'
-          f'<span><small>Роздано / скачано</small>{ratio}</span>'
-          f'<span><small>Рейтинг на Толоці</small>{esc(tl_ratio) or "—"}</span>'
-          f'<span><small>Роздаємо зараз</small>{len(mine)} · {kino.gb(seeding_size)}</span>'
-          f'<span><small>Забрали в кінозал</small>{len(adopted)}</span></div>')
-    note = ""
-    if since:
-        note = f'<p class="kn-hint">Історію почали збирати {esc(since)} — до повного періоду цифри будуть меншими.</p>'
+        rows.append((max(0, up), h, r))
+    fallback = False
+    # історії нема зовсім (перший знімок — сьогоднішній) або за період нема чого показати
+    if days and (not base or since == today or not any(u >= _RSHOW for u, *_ in rows)):
+        everything = [(r.get("up") or 0, h, r) for h, r in log.items()]
+        if any(u >= _RSHOW for u, *_ in everything) or (now and now["ul"] >= _RSHOW):
+            fallback, rows, days, base, since = True, everything, 0, None, ""
+    period = "all" if fallback else p
+    words = {"week": "за тиждень", "month": "за місяць", "all": "за весь час"}[period]
+    ul = max(0, now["ul"] - (base["ul"] if base else 0)) if now else 0
+    dl = max(0, now["dl"] - (base["dl"] if base else 0)) if now else 0
+
+    shown = sorted((x for x in rows if x[0] >= _RSHOW), key=lambda x: -x[0])
+    idle = len(rows) - len(shown)
+    shown = shown[:60]
+    adopted, taken = {}, 0
+    for r in core.db.q("SELECT id, hash, ts FROM kino_items WHERE state NOT IN ('removed','error') AND hash IS NOT NULL"):
+        if r["hash"] in log:
+            adopted[r["hash"]] = r["id"]
+            if not days or (r["ts"] or 0) >= (time.time() - days * 86400):
+                taken += 1
+
+    tv = on_tv()
+    seg = ('<nav class="kn-seg" aria-label="За який час">' + "".join(
+        f'<a href="/kino/rating?p={k}"{" aria-current=true" if k == p else ""}>{v}</a>' for k, v, _ in PERIODS) + "</nav>")
+
+    notes = []
     if not st:
-        note += '<p class="kn-hint">qBittorrent зараз не відповідає — показую лише журнал.</p>'
-    peak = max((u for u, *_ in rows), default=0) or 1
-    items = []
-    for i, (u, h, r) in enumerate(rows[:60], 1):
-        if h in adopted:
-            href, state = f"/kino/{adopted[h]}", "✓ у кінозалі"
-        elif not r.get("gone"):
-            pct = int(100 * (r.get("pct") or 0))
-            href, state = f"/kino/seed/{h}", ("🌱 роздаємо" if pct >= 100 else f"⬇ {pct}%")
-        else:
-            href, state = "", "прибрали " + time.strftime("%d.%m", time.localtime(r["gone"]))
-        try:                                     # постер і назва — з того самого кешу, що й сторінка роздачі
-            meta = json.loads(core.db.meta(f"autoseed_tmdb3:{r.get('tid')}") or "{}") if r.get("tid") else {}
-        except ValueError:
-            meta = {}
-        it, _ = K.seed_item({"hash": h, "name": r.get("name") or "?", "meta": meta})
-        title = esc(it["title"]) + (f' <span class="kn-ry">{it["year"]}</span>' if it.get("year") else "")
-        link = f'<a href="{href}">{title}</a>' if href else title
-        per = (f'за {PERIODS[[k for k, *_ in PERIODS].index(p)][1].lower()} <b>{kino.gb(r["per"])}</b> · ' if days else "")
-        if on_tv():                                  # ТВ: рядок — один <a> (прибрані теж, з тостом)
-            items.append(_rank_row(i, h, {**r, "up": r.get("up") or 0}, adopted, peak,
-                                   re.sub(r"</?b>", "", per)))
-            continue
-        items.append(f'<li class="kn-hi kn-ri"><span class="kn-rpo">{K.poster_html(it, "kn-hpo")}<span class="kn-rk1">{i}</span></span>'
-                     f'<div class="kn-hb"><div class="kn-ht">{link}</div>'
-                     f'<div class="kn-hw">{per}усього <b>{kino.gb(r.get("up") or 0)}</b> · розмір {kino.gb(r.get("size") or 0)}</div>'
-                     f'{W.bar(u, peak)}</div><span class="kn-rst">{state}</span></li>')
-    table = ((f'<div class="kn-rows">{"".join(items)}</div>' if on_tv() else f'<ul class="kn-hl kn-rl">{"".join(items)}</ul>') if items else
-             '<p class="muted">Поки порожньо — роздач ще не було.</p>')
-    body = (_head("Рейтинг роздач", "що роздаємо й скільки віддали")
-            + f'<div class="kn-sh">{_pills("/kino/rating", p, [(k, v) for k, v, _ in PERIODS], "p")}'
-            '<a class="kn-btn kn-ghost" href="/kino/torrents">Детально (qBittorrent)</a></div>'
-            + kv + note + table + _why())
+        notes.append("Сервер роздач зараз не відповідає. Показую те, що записали раніше.")
+    if fallback:
+        notes.append("За цей час даних ще нема, тому показую за весь час.")
+    elif since and rows:
+        notes.append(f"Рахуємо лише з {since[8:10]}.{since[5:7]}, тож цифри поки неповні.")
+    note = "".join(f'<p class="kn-hint kn-rnote">{t}</p>' for t in notes)
+
+    summary = ""
+    if shown or ul >= _RSHOW or mine:
+        big = cmp_ = ""
+        if now:
+            line, more = _rcompare(ul, dl)
+            top = max(ul, dl) or 1
+            big = (f'<div class="kn-rs1"><small>Віддали іншим {words}</small><strong class="kn-rbig">{_rgb(ul)}</strong>'
+                   + (f'<p class="kn-rok{" on" if more else ""}">{line}</p>' if line else "") + "</div>")
+            cmp_ = (f'<dl class="kn-rcmp"><div class="kn-rup"><dt>Віддали</dt>{W.bar(ul, top)}<dd>{_rgb(ul)}</dd></div>'
+                    f'<div><dt>Скачали</dt>{W.bar(dl, top)}<dd>{_rgb(dl)}</dd></div></dl>')
+        why = ('<p class="kn-rwhy">Ми качаємо фільми з Толоки, а вона пускає лише тих, хто роздає сам. '
+               'Тому сервер роздає за всіх нас: тобі нічого робити не треба.' + ("" if tv else f" {K.SEED_HOW}") + "</p>")
+        facts = ""
+        if not tv:
+            if mine:
+                n = len(mine)
+                facts += (f'<span>Зараз роздаємо <b>{n}</b> {_rform(n, "фільм або серіал", "фільми й серіали", "фільмів і серіалів")},</span> '
+                          f'<span>разом <b>{_rgb(sum(t.get("size") or 0 for t in mine))}</b></span>')
+            tl_ratio = (tl.get("ratio") or "").split("(")[0].strip() if tl and "error" not in tl else ""
+            if tl_ratio:
+                facts += f'<span class="kn-rfl">Рейтинг на Толоці: <b>{esc(tl_ratio.replace(".", ","))}</b></span>'
+            if taken:
+                facts += f'<span class="kn-rfl">Забрали в кінозал {words}: <b>{taken}</b></span>'
+            facts = f'<p class="kn-rfx">{facts}</p>' if facts else ""
+        summary = f'<section class="kn-rs">{big}<div class="kn-rs2">{cmp_}{why}{facts}</div></section>'
+
+    if shown:
+        peak = shown[0][0]
+        items = [_ritem(i, h, r, u, peak, bool(days), adopted, tv) for i, (u, h, r) in enumerate(shown, 1)]
+        ranking = (f'<h2>Що віддали найбільше</h2><p class="kn-hint">{words.capitalize()}. Копія — це фільм або сезон цілком.</p>'
+                   f'<div class="kn-r3">{"".join(items[:3])}</div>{"".join(items[3:])}')
+    else:
+        ranking = ('<p class="muted">Поки нема що показати: з роздач ще майже нічого не качали.</p>' if rows else
+                   '<p class="muted">Поки порожньо: роздач ще не було.</p>')
+        idle = 0
+    end = ""
+    if idle:
+        when_ = {"week": " за тиждень", "month": " за місяць", "all": ""}[period]
+        end = f'Ще {idle} {_rform(idle, "роздачу", "роздачі", "роздач")}{when_} майже не качали.'
+    if not tv:
+        end += ' <a class="kn-how" href="/kino/torrents">Технічні деталі торентів ›</a>'
+    end = f'<p class="kn-rend">{end.strip()}</p>' if end else ""
+
+    body = (_head("Рейтинг роздач", "", seg if tv else "")
+            + '<div class="kn-rpage">' + ("" if tv else f'<div class="kn-bar">{seg}</div>') + note
+            + f'<div class="kn-r2{"" if summary else " kn-rsolo"}">{summary}<section class="kn-rl2">{ranking}{end}</section></div></div>')
     return K.kpage("Рейтинг роздач", body, user)
 
 

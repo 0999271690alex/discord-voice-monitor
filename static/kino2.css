@@ -506,15 +506,7 @@ html:not(.tv) .kn-plain .kn-main { max-width: 980px; margin: 0 auto; }
   background: linear-gradient(transparent, rgba(0, 0, 0, .85)); border-radius: 0 0 12px 12px; }
 .kn-btn.kn-on { background: rgba(198, 239, 95, .22); }
 .kn-hero .kn-btn.kn-on { background: rgba(198, 239, 95, .35); color: #fff; }
-/* рейтинг роздач: рядки з постерами */
-.kn-rl { margin-top: 8px; }
-.kn-rpo { position: relative; display: block; }
-.kn-rk1 { position: absolute; left: -6px; top: -6px; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 999px;
-  background: var(--text); color: var(--bg); font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
-.kn-ry { color: var(--text-3); font-weight: 500; }
 .kn-hw b { color: var(--text-2); }
-.kn-rst { font-size: 14px; color: var(--text-2); white-space: nowrap; }
-@media (max-width: 640px) { .kn-rst { grid-column: 2; justify-self: start; } }
 @media (max-width: 640px) { .kn-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; padding: 8px 0 16px; } }
 
 /* ── банери на телефоні: картинка зверху, текст під нею (а не поверх кадру) ── */
@@ -1588,3 +1580,118 @@ html:not(.tv) .kn-gg .kn-cn { overflow-wrap: anywhere; }
 .kn-main .k-ctl .k-sel select#kspeed { min-width: 0; }
 .kn-fadd { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0 0; }
 .kn-fadd .kn-hint { margin: 0; }
+
+.kn-rpage { margin-top: 14px; }
+.kn-rs { min-width: 0; }
+.kn-rnote { margin: 0 0 12px; }
+.kn-rs1 > small { display: block; color: var(--text-2); font-size: 15px; }
+.kn-rbig { display: block; margin: 4px 0 6px; font: 800 48px/1.05 var(--display); letter-spacing: 0; white-space: nowrap; }
+.kn-rok { margin: 0; font-size: 17px; line-height: 1.35; font-weight: 700; color: var(--text); }
+.kn-rok.on { color: var(--accent); }
+.kn-rcmp { margin: 18px 0 0; }
+.kn-rcmp > div { display: flex; align-items: center; margin-top: 8px; font-size: 14px; }
+.kn-rcmp dt { flex: none; width: 72px; color: var(--text-2); }
+.kn-rcmp .bar { flex: 1; height: 10px; min-width: 0; border-radius: 5px; background: none; }
+.kn-rcmp .bar i { min-width: 4px; border-radius: 5px; background: var(--text-3); }
+.kn-rcmp .kn-rup .bar i { background: var(--accent); }
+.kn-rcmp dd { flex: none; width: 72px; margin: 0; text-align: right; font-weight: 700; white-space: nowrap; }
+.kn-rwhy { margin: 20px 0 0; padding-top: 16px; border-top: 1px solid var(--line); font-size: 15px; line-height: 1.5; color: var(--text-2); max-width: 60ch; }
+.kn-rwhy .kn-how { display: flex; width: -moz-fit-content; width: fit-content; height: 44px; padding: 0; color: var(--text); font-weight: 600; }
+.kn-rfx { margin: 0; font-size: 14px; line-height: 1.5; color: var(--text-3); }
+.kn-rfx span { white-space: nowrap; }
+.kn-rfx b { color: var(--text-2); }
+.kn-rfx .kn-rfl { display: block; }
+
+.kn-rl2 { min-width: 0; margin-top: 32px; }
+.kn-rl2 > h2 { margin: 0 0 4px; font: 800 22px/1.2 var(--display); }
+.kn-rl2 > .kn-hint { margin: 0 0 16px; }
+.kn-r3 { display: flex; margin: 0 -5px 14px; }
+.kn-rc { flex: 1 1 0; width: 0; min-width: 0; max-width: calc(33.333% - 10px); margin: 0 5px; color: var(--text); text-decoration: none; border-radius: 12px; }
+.kn-rc:hover, .kn-rr:hover { text-decoration: none; }
+html:not(.tv) .kn-rpage > .kn-bar .kn-seg { height: auto; }
+html:not(.tv) .kn-rpage > .kn-bar .kn-seg > a { min-height: 44px; }
+.kn-rcp { position: relative; display: block; }
+.kn-rcp .k-ttl { display: none; }                                      /* назва й так стоїть під постером */
+.kn-rcn { position: absolute; left: 6px; top: 6px; z-index: 1; width: 28px; height: 28px; border-radius: 50%; background: var(--text); color: var(--bg);
+  font: 800 14px/28px var(--display); text-align: center; }
+.kn-rc:first-child .kn-rcn { background: var(--accent); color: var(--accent-ink); }
+.kn-rct { display: block; min-width: 0; padding-top: 10px; }
+.kn-rct > b { display: block; font: 800 18px/1.2 var(--display); letter-spacing: 0; white-space: nowrap; }
+.kn-rcti { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 4px; font-size: 14px; line-height: 1.3; font-weight: 600; overflow-wrap: break-word; }
+.kn-rsu { display: block; margin-top: 4px; font-size: 13px; line-height: 1.4; color: var(--text-3); }
+.kn-rsu > span { display: inline-block; margin-right: 12px; white-space: nowrap; }
+.kn-rsu .kn-have { color: var(--accent); font-weight: 600; }
+.kn-rc .kn-rsu > span { display: block; margin-right: 0; }
+
+.kn-rr { display: flex; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; }
+.kn-rrn { flex: none; width: 30px; font: 800 14px/1 var(--display); color: var(--text-3); }
+.kn-rr .k-poster { flex: none; width: 44px; height: 66px; aspect-ratio: auto; border-radius: 8px; padding: 0; }
+.kn-rr .k-ttl { display: none; }
+.kn-rrb { flex: 1; min-width: 0; margin-left: 12px; }
+.kn-rrt { display: flex; align-items: baseline; font-size: 16px; line-height: 1.3; font-weight: 700; }
+.kn-rrt > span { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: break-word; }
+.kn-rrt i { font-style: normal; font-weight: 500; color: var(--text-3); }
+.kn-rrt > b { flex: none; margin-left: 12px; white-space: nowrap; }
+.kn-rr .bar { height: 6px; margin-top: 7px; border-radius: 3px; min-width: 0; background: var(--surface-3); }
+.kn-rr .bar i { min-width: 3px; border-radius: 3px; background: var(--accent); }
+.kn-rr.kn-gone .bar i { background: var(--text-3); }
+.kn-rr.kn-gone .kn-rrt { color: var(--text-2); }
+.kn-rr.kn-gone .k-poster { opacity: .55; }
+.kn-rc:focus-visible, .kn-rr:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+a.kn-rr:hover .kn-rrt > span, a.kn-rc:hover .kn-rcti { text-decoration: underline; text-underline-offset: 3px; }
+.kn-rend { margin: 0; padding: 16px 0 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.5; color: var(--text-3); }
+.kn-rend .kn-how { display: flex; width: -moz-fit-content; width: fit-content; height: 44px; padding: 0; }
+
+@media (max-width: 760px) { html:not(.tv) .kn-rpage > .kn-bar .kn-seg { display: flex; width: 100%; height: 50px; }
+  html:not(.tv) .kn-rpage > .kn-bar .kn-seg > a { flex: 1; height: 44px; } }
+@media (max-width: 1359px) { html:not(.tv) .kn-rcti { min-height: 2.6em; } }   /* цифри під назвами — на одній лінії */
+@media (max-width: 359px) { html:not(.tv) .kn-rc .kn-rsu { font-size: 12px; } html:not(.tv) .kn-rc { margin: 0 6px; } }
+@media (min-width: 761px) { .kn-rbig { font-size: 56px; } }
+@media (min-width: 761px) and (max-width: 1099px) { html:not(.tv) .kn-rs { max-width: 560px; } }
+@media (min-width: 1100px) {
+  html:not(.tv) .kn-r2 { display: grid; grid-template-columns: 340px minmax(0, 860px); gap: 64px; align-items: start; }
+  html:not(.tv) .kn-r2.kn-rsolo { display: block; max-width: 860px; }
+  html:not(.tv) .kn-rs { position: sticky; top: 24px; }
+  html:not(.tv) .kn-rl2 { margin-top: 0; }
+  html:not(.tv) .kn-r3 { margin: 0 -10px 24px; }
+  html:not(.tv) .kn-rc { max-width: calc(33.333% - 20px); margin: 0 10px; }
+}
+/* горизонтальна картка лідера — лише коли поруч із постером є місце під текст */
+@media (min-width: 1360px) {
+  html:not(.tv) .kn-rc { display: flex; align-items: center; }
+  html:not(.tv) .kn-rcp { flex: none; width: 108px; }
+  html:not(.tv) .kn-rct { flex: 1; padding: 0 0 0 14px; }
+  html:not(.tv) .kn-rct > b { font-size: 20px; }
+  html:not(.tv) .kn-rcti { -webkit-line-clamp: 3; font-size: 15px; }
+}
+
+/* ТВ 960×540: підсумок однією смугою, трійка — картки поруч, рядки — плашки з кільцем фокуса */
+html.tv .kn-rpage { margin-top: 0; }
+html.tv .kn-h > .kn-seg { margin-left: auto; }
+html.tv .kn-rs { display: flex; align-items: center; padding: 12px 20px; border-radius: 16px; background: var(--surface); }
+html.tv .kn-rs1 { flex: none; width: 296px; margin-right: 24px; }
+html.tv .kn-rs1 > small { font-size: 15px; color: var(--text-2); }
+html.tv .kn-rbig { font-size: 38px; margin: 2px 0 4px; }
+html.tv .kn-rs2 { flex: 1; min-width: 0; }
+html.tv .kn-rcmp { margin: 0; }
+html.tv .kn-rcmp > div { margin: 0 0 8px; font-size: 16px; }
+html.tv .kn-rcmp dt, html.tv .kn-rcmp dd { width: 80px; }
+html.tv .kn-rwhy { margin: 0; padding: 0; border: 0; font-size: 15px; line-height: 1.4; max-width: none; }
+html.tv .kn-rl2 { margin-top: 16px; }
+html.tv .kn-rl2 > h2 { font-size: 20px; }
+html.tv .kn-rl2 > .kn-hint { font-size: 15px; margin-bottom: 12px; }
+html.tv .kn-rc { display: flex; align-items: center; padding: 10px; border-radius: 16px; background: var(--surface); }
+html.tv .kn-r3 { margin-bottom: 12px; }
+html.tv .kn-rcp { flex: none; width: 80px; }
+html.tv .kn-rcp .k-poster { width: 80px; height: 120px; aspect-ratio: auto; }
+html.tv .kn-rct { flex: 1; padding: 0 0 0 14px; }
+html.tv .kn-rcti { font-size: 16px; }
+html.tv .kn-rsu { font-size: 14px; }
+html.tv .kn-rr { min-height: 76px; margin-bottom: 8px; padding: 6px 18px 6px 14px; border: 0; border-radius: 16px; background: var(--surface); }
+html.tv .kn-rr .k-poster { width: 40px; height: 60px; }
+html.tv .kn-rrn { width: 36px; font-size: 18px; }
+html.tv .kn-rrt { font-size: 17px; }
+html.tv .kn-rrt > span { display: block; white-space: nowrap; text-overflow: ellipsis; }
+html.tv .kn-rc:focus, html.tv .kn-rr:focus { background: var(--surface-3); }
+html.tv .kn-rr:focus .bar { background: var(--line-2); }
+html.tv .kn-rend { border: 0; padding-top: 8px; }

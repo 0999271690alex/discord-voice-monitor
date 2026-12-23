@@ -354,6 +354,9 @@ button:disabled { opacity: .6; cursor: progress; }
 /* кнопка «назад» у програмі на телефоні */
 .k-appback { position: sticky; top: 8px; z-index: 30; margin: 8px 0 12px; box-shadow: 0 4px 14px rgba(0,0,0,.45); }
 .tv .k-appback:focus-visible { outline: 3px solid var(--k-accent); outline-offset: 2px; }
+.app main.knm > .k-appback { display: inline-flex; align-items: center; box-sizing: border-box; min-height: 44px; margin: 10px 0 0 14px; }   /* рівно з полем сторінки, а не впритул до краю */
+.k-appback + .kn .kn-h { padding-top: 20px; }
+@media (min-width: 761px) { .app main.knm > .k-appback { margin-left: 132px; } }   /* рейка 84 + поле 48 */
 /* озвучки (студії) з опису роздачі */
 .k-voices { display: block; font-size: .85rem; color: var(--k-accent); margin: 2px 0; }
 .k-auto { display: inline-flex; gap: 8px; align-items: center; }
