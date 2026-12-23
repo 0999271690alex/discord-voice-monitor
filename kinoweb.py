@@ -938,6 +938,8 @@ async def seed_watch_note(h: str, i: int, uid: int, room) -> None:
     old = d.get(str(uid)) or {}
     top = max(pos, old.get("max", 0) if old.get("n") == i else 0)
     d[str(uid)] = {"n": i, "pos": pos, "max": round(top, 1), "dur": round(dur, 1), "ts": int(time.time())}
+    if old.get("long") or top >= 300:        # «дивився» для рейтингу роздач — не губиться з переходом на іншу серію
+        d[str(uid)]["long"] = 1
     core.db.set_meta(key, json.dumps(d))
 
 
@@ -3149,8 +3151,9 @@ async def kino_torrents(request: Request):
     user, deny = await kgate(request)
     if deny:
         return deny
+    app_, tv_ = kinonew.app_ua(request)                  # у програмі на телефоні вже є своя «← Назад» (kino.js) — другої не треба
     parts = [W.head("Торенти", "Скільки скачали й роздали — наш qBittorrent і акаунт кіноклубу на Толоці.",
-                    '<a class="kn-bt" href="/kino/manage">← Керування</a>'), "@BAR@"]
+                    "" if app_ and not tv_ else '<a class="kn-bt" href="/kino/manage">← Керування</a>'), "@BAR@"]
     async with httpx.AsyncClient() as c:
         try:
             q = kino_engine.qbit()

@@ -1018,54 +1018,151 @@ def _rcompare(ul: float, dl: float) -> tuple[str, bool]:
     return f"У {word} більше, ніж скачали", True
 
 
-def _rcopies(up: float, size: float) -> str:
-    if not size:
-        return ""
-    if up / size < 0.95:
+def _rcopies(n_: float) -> str:
+    if n_ < 0.95:
         return "менше однієї копії"
-    n = max(1, round(up / size))
+    n = max(1, round(n_))
     return f"≈\u00a0{n}\u00a0{_rform(n, 'копія', 'копії', 'копій')}"
 
 
-def _ritem(i: int, h: str, r: dict, up: float, peak: float, total: bool, adopted: dict, tv: bool) -> str:
-    """Місця 1–3 — картка з постером, далі — рядок. Уся картка/рядок — одне посилання; прибрана роздача
-    нікуди не веде (на ТВ — посилання з тостом, щоб пульт міг на ній стати)."""
-    gone = bool(r.get("gone")) and h not in adopted
-    state = ""
-    if h in adopted:
-        href, state = f"/kino/{adopted[h]}", '<span class="kn-have">у кінозалі</span>'
-    elif gone:
-        href, state = "", f"<span>прибрали {time.strftime('%d.%m', time.localtime(r['gone']))}</span>"
-    else:
-        href = f"/kino/seed/{h}"
-        if r.get("pct") is not None and r["pct"] < 1:
-            state = f"<span>ще качаємо, {int(100 * r['pct'])}%</span>"
-    try:                                     # постер і назва — з того самого кешу, що й сторінка роздачі
-        meta = json.loads(core.db.meta(f"autoseed_tmdb3:{r.get('tid')}") or "{}") if r.get("tid") else {}
+_RE_RSEASON = (r"(?<!\d)(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?[\s-]*сезон",
+               r"(?:сезон\w*|seasons?)[\s:№._]*(\d{1,2})(?!\d)(?:\s*[-–]\s*(\d{1,2})(?!\d))?",
+               r"(?<![A-Za-z0-9])S(\d{1,2})(?:E\d+|\s*[-–]\s*S?(\d{1,2})(?!\d))?(?!\d)")
+
+
+def _rseason(name: str) -> str:
+    """Сезон з назви релізу чи запису: «2», «1-3»; не видно — порожньо."""
+    for rx in _RE_RSEASON:
+        m = re.search(rx, name or "", re.I)
+        if m:
+            return "-".join(str(int(g)) for g in m.groups() if g)
+    s_ = kino.episode_of(name or "")[0]
+    return str(s_) if s_ else ""
+
+
+def _rseasons(season: str) -> set[int]:
+    """«2» → {2}, «1-3» → {1,2,3}; без позначки сезону серіал вважаємо першим."""
+    a, _, b = (season or "1").partition("-")
+    return set(range(int(a), int(b or a) + 1)) or {int(a)}
+
+
+def _rmeta(prefix: str) -> dict:
+    out = {}
+    for r in core.db.q("SELECT key, value FROM meta WHERE key LIKE ?", (prefix + "%",)):
+        try:
+            out[r["key"][len(prefix):]] = json.loads(r["value"])
+        except ValueError:
+            pass
+    return out
+
+
+def _rwatched(pos, seen: str = "") -> bool:
+    """Справді дивився, а не відкрив на кілька секунд: від 5 хвилин."""
+    try:
+        chunks = bin(int(seen or "0", 16)).count("1")          # біт — 10 переглянутих секунд
     except ValueError:
-        meta = {}
-    it, _ = K.seed_item({"hash": h, "name": r.get("name") or "?", "meta": meta})
-    copies = _rcopies(up, r.get("size") or 0)
-    sub = ((f"<span>{copies}</span>" if copies else "")
-           + (f"<span>усього {_rgb(r.get('up') or 0)}</span>" if total else "") + state)
-    sub = f'<span class="kn-rsu">{sub}</span>' if sub else ""
-    if href:
-        tag, attrs = "a", f' href="{esc(href)}"'
-    elif tv:
-        tag, attrs = "a", ' href="#gone" data-toast="Цю роздачу вже прибрали"'
+        chunks = 0
+    return (pos or 0) >= 300 or chunks >= 30
+
+
+def rating_films(log: dict) -> list[dict]:
+    """Релізи з журналу роздач → фільми (серіал — окремо кожен сезон): де він у кінозалі й хто його дивився."""
+    metas = _rmeta("autoseed_tmdb3:")
+    films: dict[tuple, dict] = {}
+    for h, r in log.items():
+        x = {"hash": h, "name": r.get("name") or "?", "meta": metas.get(str(r.get("tid"))) or {} if r.get("tid") else {}}
+        it, _ = K.seed_item(x)
+        # TMDB буває вважає серіал фільмом — тоді віримо позначці сезону в назві релізу
+        named = _rseason(x["name"])
+        key_season = (named or "1") if it["kind"] == "series" else named
+        f = films.setdefault((K.seed_key(x), key_season),
+                             {"rels": {}, "season": "", "key": key_season, "tmdb": None, "best": -1})
+        f["season"] = f["season"] or named
+        f["rels"][h] = r
+        if it["tmdb_id"]:
+            f["tmdb"] = (it["kind"], it["tmdb_id"])
+        score = (r.get("up") or 0) + (2**60 if x["meta"] else 0)      # постер і назва — з релізу, де є опис
+        if score > f["best"]:
+            f["best"], f["it"] = score, it
+
+    items = core.db.q("SELECT id, hash, tmdb_id, kind, title, release, state, ts FROM kino_items")
+    for f in films.values():
+        f["items"] = [i for i in items if i["hash"] in f["rels"]
+                      or f["tmdb"] and i["tmdb_id"] == f["tmdb"][1] and (i["kind"] or "movie") == f["tmdb"][0]
+                      and (f["tmdb"][0] != "series"
+                           or _rseasons(_rseason(i["release"] or i["title"])) & _rseasons(f["key"]))]
+        have = [i for i in f["items"] if i["state"] not in ("removed", "error")]
+        f["iid"] = max(have, key=lambda i: (i["state"] == "ready", i["id"]))["id"] if have else None
+        f["taken_ts"] = max((i["ts"] or 0 for i in have if i["hash"] in f["rels"]), default=None)
+
+    watched: dict[int, set] = {}
+    ids = [i["id"] for f in films.values() for i in f["items"]]
+    if ids:
+        for w in core.db.q("SELECT uid, item_id, pos, seen FROM kino_watch WHERE item_id IN (%s)" % ",".join("?" * len(ids)),
+                           tuple(ids)):
+            if _rwatched(w["pos"], w["seen"]):
+                watched.setdefault(w["item_id"], set()).add(int(w["uid"]))
+    seedw = _rmeta("seedwatch:")
+    for f in films.values():
+        who = set().union(*(watched.get(i["id"], set()) for i in f["items"]))
+        for h in f["rels"]:
+            # seedwatch пам'ятає лише останню серію: пішов далі першого файлу — отже, дивився
+            who |= {int(u) for u, w in (seedw.get(h) or {}).items()
+                    if w.get("long") or _rwatched(max(w.get("max") or 0, w.get("pos") or 0))
+                    or f["key"] and (w.get("n") or 0) > 0}
+        f["watchers"] = len(who)
+    return list(films.values())
+
+
+def _rtitle(f: dict) -> str:
+    s_ = f["season"]
+    return f["it"]["title"] + (f" · {'сезони' if '-' in s_ else 'сезон'} {s_}" if s_ else "")
+
+
+def _rhref(f: dict) -> str:
+    """Куди веде фільм: у кінозал → на живу роздачу → на сторінку TMDB чи в пошук (там його можна скачати знову)."""
+    if f["iid"]:
+        return f"/kino/{f['iid']}"
+    live = [{"hash": h, "name": r.get("name") or "?", "size": r.get("size") or 0,
+             "progress": r["pct"] if r.get("pct") is not None else 1}
+            for h, r in f["rels"].items() if not r.get("gone")]
+    if live:
+        return f"/kino/seed/{K.seed_main(live)['hash']}"
+    if f["tmdb"]:
+        return f"/kino/t/{f['tmdb'][0]}/{f['tmdb'][1]}"
+    return "/kino/find?" + urlencode({"q": f["it"]["title"]})
+
+
+def _ritem(i: int, f: dict, peak: float, total: bool, tv: bool) -> str:
+    """Місця 1–3 — картка з постером, далі — рядок. Уся картка/рядок — одне посилання."""
+    rels = list(f["rels"].values())
+    gone = not f["iid"] and all(r.get("gone") for r in rels)
+    state = ""
+    if f["iid"]:
+        state = '<span class="kn-have">у кінозалі</span>'
+    elif gone:
+        state = f"<span>прибрали {time.strftime('%d.%m', time.localtime(max(r['gone'] for r in rels)))}</span>"
     else:
-        tag, attrs = "div", ""
-    if tv and i == 1:
-        attrs += " data-start"
+        pcts = [r["pct"] if r.get("pct") is not None else 1 for r in rels if not r.get("gone")]
+        if max(pcts) < 1:
+            state = f"<span>ще качаємо, {int(100 * max(pcts))}%</span>"
+    it, up, title = f["it"], f["up"], _rtitle(f)
+    copies = _rcopies(f["copies"]) if f["copies"] is not None else ""
+    n = f["watchers"]
+    seen = (f'<span class="kn-rw">дивились: {plural(n, "людина", "людини", "людей").replace(" ", chr(160))}</span>' if n else
+            '<span class="kn-rw kn-rw0">на сайті ще не дивились</span>')
+    sub = ('<span class="kn-rsu">' + (f"<span>{copies}</span>" if copies else "")
+           + (f"<span>усього {_rgb(f['total'])}</span>" if total else "") + state + seen + "</span>")
+    attrs = f' href="{esc(_rhref(f))}"' + (" data-start" if tv and i == 1 else "")
     cls = " kn-gone" if gone else ""
     poster = K.poster_html(it)
     if i <= 3:
-        return (f'<{tag} class="kn-rc{cls}"{attrs}><span class="kn-rcp">{poster}<span class="kn-rcn">{i}</span></span>'
-                f'<span class="kn-rct"><b>{_rgb(up)}</b><span class="kn-rcti">{esc(it["title"])}</span>{sub}</span></{tag}>')
+        return (f'<a class="kn-rc{cls}"{attrs}><span class="kn-rcp">{poster}<span class="kn-rcn">{i}</span></span>'
+                f'<span class="kn-rct"><b>{_rgb(up)}</b><span class="kn-rcti">{esc(title)}</span>{sub}</span></a>')
     year = f' <i>{it["year"]}</i>' if it.get("year") else ""
-    return (f'<{tag} class="kn-rr{cls}"{attrs}><span class="kn-rrn">{i}</span>{poster}'
-            f'<span class="kn-rrb"><span class="kn-rrt"><span>{esc(it["title"])}{year}</span><b>{_rgb(up)}</b></span>'
-            f'{W.bar(up, peak)}{sub}</span></{tag}>')
+    return (f'<a class="kn-rr{cls}"{attrs}><span class="kn-rrn">{i}</span>{poster}'
+            f'<span class="kn-rrb"><span class="kn-rrt"><span>{esc(title)}{year}</span><b>{_rgb(up)}</b></span>'
+            f'{W.bar(up, peak)}{sub}</span></a>')
 
 
 def _snaps() -> dict:
@@ -1151,15 +1248,24 @@ async def kino_rating(request: Request, p: str = "week"):
     ul = max(0, now["ul"] - (base["ul"] if base else 0)) if now else 0
     dl = max(0, now["dl"] - (base["dl"] if base else 0)) if now else 0
 
-    shown = sorted((x for x in rows if x[0] >= _RSHOW), key=lambda x: -x[0])
-    idle = len(rows) - len(shown)
-    shown = shown[:60]
-    adopted, taken = {}, 0
-    for r in core.db.q("SELECT id, hash, ts FROM kino_items WHERE state NOT IN ('removed','error') AND hash IS NOT NULL"):
-        if r["hash"] in log:
-            adopted[r["hash"]] = r["id"]
-            if not days or (r["ts"] or 0) >= (time.time() - days * 86400):
-                taken += 1
+    films = rating_films(log)
+    period_up = {h: u for u, h, _r in rows}                    # віддано за період кожним релізом, що в нього потрапив
+    listed, idle, taken = [], 0, 0
+    for f in films:
+        if f["taken_ts"] is not None and (not days or f["taken_ts"] >= time.time() - days * 86400):
+            taken += 1
+        inp = [h for h in f["rels"] if h in period_up]
+        if not inp:
+            continue
+        f["up"] = sum(period_up[h] for h in inp)
+        if f["up"] < _RSHOW:
+            idle += len(inp)
+            continue
+        f["total"] = sum(r.get("up") or 0 for r in f["rels"].values())
+        sized = [h for h in inp if f["rels"][h].get("size")]
+        f["copies"] = sum(period_up[h] / f["rels"][h]["size"] for h in sized) if sized else None
+        listed.append(f)
+    shown = sorted(listed, key=lambda f: -f["up"])[:60]
 
     tv = on_tv()
     seg = ('<nav class="kn-seg" aria-label="За який час">' + "".join(
@@ -1189,7 +1295,8 @@ async def kino_rating(request: Request, p: str = "week"):
         facts = ""
         if not tv:
             if mine:
-                n = len(mine)
+                hashes = {t["hash"] for t in mine}
+                n = sum(1 for f in films if hashes & f["rels"].keys())      # два релізи одного фільму — один фільм
                 facts += (f'<span>Зараз роздаємо <b>{n}</b> {_rform(n, "фільм або серіал", "фільми й серіали", "фільмів і серіалів")},</span> '
                           f'<span>разом <b>{_rgb(sum(t.get("size") or 0 for t in mine))}</b></span>')
             tl_ratio = (tl.get("ratio") or "").split("(")[0].strip() if tl and "error" not in tl else ""
@@ -1201,8 +1308,8 @@ async def kino_rating(request: Request, p: str = "week"):
         summary = f'<section class="kn-rs">{big}<div class="kn-rs2">{cmp_}{why}{facts}</div></section>'
 
     if shown:
-        peak = shown[0][0]
-        items = [_ritem(i, h, r, u, peak, bool(days), adopted, tv) for i, (u, h, r) in enumerate(shown, 1)]
+        peak = shown[0]["up"]
+        items = [_ritem(i, f, peak, bool(days), tv) for i, f in enumerate(shown, 1)]
         ranking = (f'<h2>Що віддали найбільше</h2><p class="kn-hint">{words.capitalize()}. Копія — це фільм або сезон цілком.</p>'
                    f'<div class="kn-r3">{"".join(items[:3])}</div>{"".join(items[3:])}')
     else:

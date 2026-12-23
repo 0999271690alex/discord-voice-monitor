@@ -1115,6 +1115,7 @@ html.tv .kn-kv:not(.kn-rkv) span { font-size: 22px; overflow-wrap: anywhere; wor
   border: 0; border-radius: 999px; background: none; color: inherit; font-family: inherit; font-weight: 700; font-size: 14px; line-height: 1; text-decoration: none; cursor: pointer; white-space: nowrap; }
 .kn-seg > a:hover, .kn-seg > button:hover { background: rgba(128, 128, 128, .22); text-decoration: none; }
 .kn-seg > [aria-current], .kn-seg > .on, .kn-seg > [aria-pressed=true] { background: var(--text); color: var(--bg); }
+@media (max-width: 389px) { html:not(.tv) .kn-seg > a, html:not(.tv) .kn-seg > button { min-width: 0; padding: 0 7px; } }   /* вузький телефон: три кнопки мають влізти без прокрутки вбік */
 html.tv .kn-bt { height: 52px; padding: 0 24px; font-size: 20px; }
 html.tv .kn-st { height: 52px; font-size: 20px; }
 html.tv .kn-seg { height: 44px; padding: 4px; }
@@ -1622,6 +1623,8 @@ html:not(.tv) .kn-rpage > .kn-bar .kn-seg > a { min-height: 44px; }
 .kn-rsu > span { display: inline-block; margin-right: 12px; white-space: nowrap; }
 .kn-rsu .kn-have { color: var(--accent); font-weight: 600; }
 .kn-rc .kn-rsu > span { display: block; margin-right: 0; }
+.kn-rsu > .kn-rw { display: block; margin-right: 0; white-space: normal; }
+.kn-rsu > .kn-rw0 { color: var(--text-2); font-style: italic; }          /* ніхто не дивився — кандидат на прибирання */
 
 .kn-rr { display: flex; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; }
 .kn-rrn { flex: none; width: 30px; font: 800 14px/1 var(--display); color: var(--text-3); }
