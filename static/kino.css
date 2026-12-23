@@ -145,7 +145,7 @@ section.card + .k-del { display: block; margin-top: 14px; }
 
 /* ── програма для телевізора (window.KinoTV): керування пультом ── */
 .tv body { padding: 0 24px; }
-.app:not(.tv) header,
+.app:not(.tv) header:not(.kn-h),
 .tv header:not(.kn-h),
 .app .top,
 .app .nav,

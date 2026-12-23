@@ -1639,8 +1639,8 @@ html:not(.tv) .kn-rpage > .kn-bar .kn-seg > a { min-height: 44px; }
 .kn-rr.kn-gone .k-poster { opacity: .55; }
 .kn-rc:focus-visible, .kn-rr:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 a.kn-rr:hover .kn-rrt > span, a.kn-rc:hover .kn-rcti { text-decoration: underline; text-underline-offset: 3px; }
+html:not(.tv) .kn-rpage .kn-rqb { min-height: 44px; }
 .kn-rend { margin: 0; padding: 16px 0 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.5; color: var(--text-3); }
-.kn-rend .kn-how { display: flex; width: -moz-fit-content; width: fit-content; height: 44px; padding: 0; }
 
 @media (max-width: 760px) { html:not(.tv) .kn-rpage > .kn-bar .kn-seg { display: flex; width: 100%; height: 50px; }
   html:not(.tv) .kn-rpage > .kn-bar .kn-seg > a { flex: 1; height: 44px; } }

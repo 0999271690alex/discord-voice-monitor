@@ -1213,12 +1213,10 @@ async def kino_rating(request: Request, p: str = "week"):
     if idle:
         when_ = {"week": " за тиждень", "month": " за місяць", "all": ""}[period]
         end = f'Ще {idle} {_rform(idle, "роздачу", "роздачі", "роздач")}{when_} майже не качали.'
-    if not tv:
-        end += ' <a class="kn-how" href="/kino/torrents">Технічні деталі торентів ›</a>'
     end = f'<p class="kn-rend">{end.strip()}</p>' if end else ""
 
     body = (_head("Рейтинг роздач", "", seg if tv else "")
-            + '<div class="kn-rpage">' + ("" if tv else f'<div class="kn-bar">{seg}</div>') + note
+            + '<div class="kn-rpage">' + ("" if tv else f'<div class="kn-bar">{seg}<a class="kn-btn kn-ghost kn-rqb" href="/kino/torrents">Детально (qBittorrent)</a></div>') + note
             + f'<div class="kn-r2{"" if summary else " kn-rsolo"}">{summary}<section class="kn-rl2">{ranking}{end}</section></div></div>')
     return K.kpage("Рейтинг роздач", body, user)
 
