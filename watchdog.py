@@ -11,7 +11,11 @@
 - сайт працює локально, але не відкривається ззовні (Tailscale Funnel) → restart tailscaled;
 - на диску менше ніж DISK_MIN_PCT % вільного місця → лише сповіщення;
 - кінозал (CT 102: воркер, qBittorrent, Jackett) не відповідає KINO_FAILS хв → лише сповіщення
-  (лікує його свій сторож у контейнері, kino_watchdog.py).
+  (лікує його свій сторож у контейнері, kino_watchdog.py);
+- не вдалася автовикладка (лежить blocked-sha, а на сервері цього коміту нема) або служба автовикладки
+  падає понад AR_FAIL_MIN хв; чекання глядачів і CI — не помилка → лише сповіщення;
+- не вдалося добове оновлення yt-dlp → лише сповіщення;
+- кіно застрягло: прогрес довго не росте (пороги STUCK_*; пауза й черга не рахуються) → лише сповіщення.
 Перезапусків одного сервісу — не більше MAX_RESTARTS за годину, далі тільки сповіщення «не можу підняти».
 Сповіщення: особисте повідомлення від бота (через REST з його токеном, тож працює й коли сам бот лежить)
 власнику сервера або WATCHDOG_USER з .env. Пише, коли щось зламалось, і коли знову все гаразд.
@@ -20,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -33,6 +38,15 @@ DB = os.path.join(BASE, "data", "voice.db")
 HANG_MIN = int(os.getenv("WATCHDOG_HANG_MIN", "6"))
 MAX_RESTARTS = 3
 DISK_MIN_PCT = 10
+AR_BLOCKED = os.getenv("AUTORELEASE_BLOCKED", "/var/lib/voicemon-auto-release/blocked-sha")   # пише auto-release.sh
+AR_FAIL_MIN = 30             # хв: служба падає поспіль (GitHub недоступний тощо) — коротші збої мовчки
+STUCK_DOWNLOAD = 6 * 3600    # с без приросту хоча б на 0,1% під час завантаження
+STUCK_BEHIND = 24 * 3600     # те саме, але інші завантаження рухаються (може стояти в черзі qBittorrent)
+STUCK_PROCESS = 4 * 3600     # с без приросту й нового етапу під час підготовки
+STUCK_QUEUED = 6 * 3600      # с у черзі на підготовку, коли жодна інша підготовка не рухається
+STUCK_CHOOSING = 2 * 3600    # meta/choosing: бот сам прибирає за 75 хв — якщо лежить довше, його цикл кіно став
+MOVING = 3600                # «інші рухаються»: приріст був за останню годину
+GAP = 900                    # сторож не працював довше — відлік застрягання починаємо заново
 API = "https://discord.com/api/v10"
 UA = "voice-monitor-watchdog/1.0"
 
@@ -54,9 +68,9 @@ PUBLIC = ENV.get("WEB_URL", "").rstrip("/")
 SERVICES = {"voicemon": "бот статистики", "voicemon-web": "сайт", "musicbot": "музичний бот"}
 
 
-def sh(*cmd: str) -> tuple[int, str]:
+def sh(*cmd: str, timeout: int = 60) -> tuple[int, str]:
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124, "timeout"
     return p.returncode, (p.stdout + p.stderr).strip()
@@ -141,7 +155,8 @@ def notify(st: dict, text: str) -> None:
         if uid:
             if not st.get("dm"):
                 st["dm"] = discord("POST", "/users/@me/channels", {"recipient_id": uid})["id"]
-            discord("POST", f"/channels/{st['dm']}/messages", {"content": text[:1900]})
+            discord("POST", f"/channels/{st['dm']}/messages",
+                    {"content": text[:1900], "allowed_mentions": {"parse": []}})   # назви фільмів — чужий текст
             return
     except Exception as e:  # noqa: BLE001
         st.pop("dm", None)
@@ -164,6 +179,122 @@ def restart(st: dict, unit: str, why: str, kill: bool = False) -> str:
     if code:
         return f"🆘 **{SERVICES.get(unit, unit)}**: {why}. Перезапуск не вдався: `{out[-300:]}`"
     return f"🔧 **{SERVICES.get(unit, unit)}**: {why}. Перезапустив."
+
+
+def unit_state(unit: str) -> dict:
+    _, out = sh("systemctl", "show", unit, "-p", "ActiveState", "-p", "Result", "-p", "ExecMainExitTimestamp", timeout=10)
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def autorelease_problem(st: dict) -> str | None:
+    """Невдалу викладку auto-release.sh позначає файлом blocked-sha й далі цей коміт пропускає, тож наступний запуск
+    служби «успішний» — дивимось на файл, а не на службу. Очікування CI чи глядачів файлу не створює."""
+    try:
+        with open(AR_BLOCKED, encoding="utf-8") as f:
+            sha = f.read().strip()
+    except OSError:
+        sha = ""
+    u = unit_state("voicemon-auto-release.service")
+    if u.get("ActiveState") == "failed":
+        st.setdefault("ar_fail_since", time.time())
+    elif u.get("ActiveState") == "inactive" and u.get("Result") == "success":
+        st.pop("ar_fail_since", None)
+    if re.fullmatch(r"[0-9a-f]{40}", sha):
+        # ship.sh міг викласти цей (або новіший) коміт вручну — файл тоді лишається, але біди вже нема
+        code, _ = sh("runuser", "-u", "voicemon", "--", "git", "-C", BASE, "merge-base", "--is-ancestor", sha, "HEAD",
+                     timeout=10)
+        if code != 0:
+            return (f"🆘 Нове оновлення ({sha[:7]}) **не встановилось**, працює стара версія. Само воно більше не спробує. "
+                    "Напиши Claude: «не вдалася автовикладка». "
+                    "Для нього: `journalctl -u voicemon-auto-release -n 80`")
+    if time.time() - st.get("ar_fail_since", time.time()) >= AR_FAIL_MIN * 60:
+        return (f"🆘 Оновлення вже понад {AR_FAIL_MIN} хв **не встановлюються**. Усе, що вже стоїть, працює. "
+                "Напиши Claude: «падає автовикладка». "
+                "Для нього: `journalctl -u voicemon-auto-release -n 80`")
+    return None
+
+
+def ytdlp_problem(st: dict) -> str | None:
+    u = unit_state("yt-dlp-update.service")
+    if u.get("ActiveState") == "failed":
+        st["ytdlp_bad"] = True
+    elif u.get("ActiveState") == "inactive" and u.get("Result") == "success" and u.get("ExecMainExitTimestamp"):
+        st["ytdlp_bad"] = False                       # лише справжній успішний запуск, не перезавантаження сервера
+    if st.get("ytdlp_bad"):
+        return ("🎵 Не вдалося оновити **yt-dlp**, яким музичний бот бере YouTube. Поки музика грає, нічого не роби. "
+                "Перестане — напиши Claude: «не оновився yt-dlp». Для нього: `journalctl -u yt-dlp-update -n 30`")
+    return None
+
+
+def kino_rows() -> list[dict] | None:
+    try:
+        c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
+        try:
+            c.row_factory = sqlite3.Row
+            return [dict(r) for r in c.execute(
+                "SELECT id, title, state, pct, speed, stage, ts FROM kino_items "
+                "WHERE state IN ('meta','choosing','downloading','processing')")]
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return None
+
+
+def stuck_kino(st: dict, rows: list[dict], now: float) -> dict[str, tuple[str, str]]:
+    """→ {ключ: (назва, текст)}. «Рух» — новий максимум прогресу (+0,1%) або новий етап підготовки на тому ж відсотку,
+    тож воркер, що по колу падає й починає спочатку, теж вважається застряглим."""
+    old = st.get("kino_items", {})
+    if now - st.get("kino_seen", 0) > GAP:
+        old = {}
+    st["kino_seen"] = now
+    track = {}
+    for r in rows:
+        if r["state"] not in ("downloading", "processing"):
+            continue
+        k, pct, stage = str(r["id"]), float(r["pct"] or 0), r["stage"] or ""
+        e = old.get(k)
+        if not e or e["state"] != r["state"] or (r["state"] == "downloading" and r["speed"] == -1):
+            # новий запис, інший крок або свідома пауза (speed=-1, див. kino_loop у bot.py)
+            e = {"state": r["state"], "best": pct, "stages": [stage], "since": now, "moved": 0}
+        elif pct > e["best"] + 0.001:
+            e.update(best=pct, stages=[stage], since=now, moved=now)
+        elif r["state"] == "processing" and stage not in e["stages"]:
+            e["stages"].append(stage)
+            e.update(since=now, moved=now)
+        track[k] = e
+    st["kino_items"] = track
+
+    def others_move(k: str, state: str) -> bool:
+        return any(o != k and e["state"] == state and now - e["moved"] < MOVING for o, e in track.items())
+
+    out = {}
+    for r in rows:
+        k = str(r["id"])
+        title = " ".join(str(r["title"] or f"запис {k}").split())[:120]
+        if r["state"] in ("meta", "choosing"):
+            if now - (r["ts"] or now) >= STUCK_CHOOSING:
+                head = f"🎬 «{title}» понад {STUCK_CHOOSING // 3600} год "
+                out[f"stuck:{k}"] = (title, head + (
+                    "чекає на вибір серій і сам не прибрався. Схоже, бот завис на кіно. Напиши Claude: «бот не обробляє кіно»."
+                    if r["state"] == "choosing" else
+                    "не може отримати список файлів. Видали його в кінозалі → Керування й додай іншу роздачу."))
+            continue
+        e = track[k]
+        if r["state"] == "downloading":
+            limit = STUCK_BEHIND if not r["speed"] and others_move(k, "downloading") else STUCK_DOWNLOAD
+            what = f"не качається (стоїть на {int(e['best'] * 100)}%). Можливо, ніхто не роздає"
+            todo = "видали й додай іншу роздачу"
+        elif r["stage"] == "queued":
+            if others_move(k, "processing"):            # чесно чекає черги на перекодування
+                e["since"] = now
+            limit, what = STUCK_QUEUED, "чекає черги на підготовку, а черга не рухається"
+            todo = "видали й додай ще раз. Не допоможе — напиши Claude"
+        else:
+            limit, what = STUCK_PROCESS, f"не готується далі (стоїть на {int(e['best'] * 100)}%)"
+            todo = "видали й додай ще раз. Не допоможе — напиши Claude"
+        if now - e["since"] >= limit:
+            out[f"stuck:{k}"] = (title, f"🎬 «{title}» уже {limit // 3600} год {what}. У кінозалі → Керування {todo}.")
+    return out
 
 
 def check(st: dict) -> dict[str, str]:
@@ -221,6 +352,37 @@ def check(st: dict) -> dict[str, str]:
             problems[f"kino-{key}"] = (f"🎬 Кінозал: **{name}** не відповідає вже {kf[key]} хв. Сторож у контейнері kino "
                                        "мав би його підняти — якщо не минеться, глянь контейнер 102.")
 
+    for key, fn in (("autorelease", autorelease_problem), ("ytdlp", ytdlp_problem)):
+        try:
+            text = fn(st)
+        except Exception as e:  # noqa: BLE001 — додаткова перевірка не має валити сторожа
+            print(key, "check failed:", e)
+            text = st.get("open", {}).get(key)
+        if text:
+            problems[key] = text
+
+    labels = st.setdefault("labels", {})
+    rows = kino_rows()
+    # бази не видно або qBittorrent/воркер лежать (про це вже є тривога) — не рахуємо й не «виправляємо» старе
+    if rows is None or any(problems.get(f"kino-{k}") or kf.get(k) for k in ("qbit", "worker")):
+        # «заморожуємо» відлік на час сліпоти, а не скидаємо: інакше один таймаут давав хибне «більше не висить»
+        if st.get("kino_seen"):
+            now_ = time.time()
+            for e in st.get("kino_items", {}).values():
+                e["since"] += now_ - st["kino_seen"]
+                if e["moved"]:
+                    e["moved"] += now_ - st["kino_seen"]
+            st["kino_seen"] = now_
+        problems.update({k: v for k, v in st.get("open", {}).items() if k.startswith("stuck:")})
+    else:
+        try:
+            for key, (title, text) in stuck_kino(st, rows, time.time()).items():
+                labels[key] = title
+                problems[key] = text
+        except Exception as e:  # noqa: BLE001 — додаткова перевірка не має валити сторожа
+            print("stuck check failed:", e)
+            problems.update({k: v for k, v in st.get("open", {}).items() if k.startswith("stuck:")})
+
     du = shutil.disk_usage("/")
     free = du.free * 100 / du.total
     if free < DISK_MIN_PCT:
@@ -231,7 +393,8 @@ def check(st: dict) -> dict[str, str]:
 def main() -> None:
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
     try:
-        st = json.load(open(STATE))
+        with open(STATE, encoding="utf-8") as f:
+            st = json.load(f)
     except (OSError, ValueError):
         st = {}
     was = st.get("open", {})
@@ -242,15 +405,24 @@ def main() -> None:
         elif key in was and text and text != was[key] and text.startswith("🆘"):
             notify(st, f"🐕 Сторож: {text}")              # ескалація до «не можу підняти»
     fixed = [k for k in was if k not in now]
+    labels = st.get("labels", {})
+    films = [f"«{labels.get(k, 'кіно')}»" for k in fixed if k.startswith("stuck:")]
+    if films:
+        notify(st, "🐕 Сторож: ✅ більше не висить у завантаженні чи підготовці: " + ", ".join(films)
+               + ". Чим скінчилось — дивись у кінозалі → Керування.")
+    fixed = [k for k in fixed if not k.startswith("stuck:")]
     if fixed:
         notify(st, "🐕 Сторож: ✅ знову все працює (" + ", ".join(
             SERVICES.get(k, {"voicemon-hang": "бот статистики", "musicbot-hang": "музичний бот", "web-hang": "сайт", "funnel": "доступ ззовні",
                              "disk": "місце на диску", "kino-worker": "кіно-воркер", "kino-qbit": "qBittorrent",
-                             "kino-jackett": "Jackett"}.get(k, k)) for k in fixed) + ").")
+                             "kino-jackett": "Jackett", "autorelease": "автовикладка",
+                             "ytdlp": "оновлення yt-dlp"}.get(k, k)) for k in fixed) + ").")
+    st["labels"] = {k: v for k, v in labels.items() if k in now}
     st["open"] = {k: (v or was.get(k, "")) for k, v in now.items()}
     st["last_run"] = int(time.time())
     tmp = STATE + ".tmp"
-    json.dump(st, open(tmp, "w"), ensure_ascii=False)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False)
     os.replace(tmp, STATE)
 
 

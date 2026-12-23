@@ -1858,6 +1858,120 @@ async def kino_pos(request: Request):
     return JSONResponse({"ok": True})
 
 
+# ─── Збої програми KinoTV ───────────────────────────────────────────────────
+
+CRASH_BODY_MAX = 16 * 1024
+CRASH_PER_USER, CRASH_TOTAL, CRASH_WINDOW = 10, 50, 3600     # звітів за годину (разом із дублями)
+CRASH_KEEP = 300                                             # стільки різних збоїв лишаємо в базі
+_crash_seen: list[tuple[float, int]] = []                    # (коли, uid) — ліміт; перезапуск сайту його скидає
+_crash_sending: set[str] = set()
+
+
+def crash_clean(v, limit: int, lines: bool = False) -> str:
+    """Чужий рядок → без керівних символів і самотніх сурогатів, обрізаний."""
+    s = (v if isinstance(v, str) else "").encode("utf-8", "replace").decode("utf-8")
+    s = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]" if lines else r"[\x00-\x1f\x7f]", "", s)
+    return s.strip()[:limit]
+
+
+def crash_key(v: int, trace: str) -> str:
+    """Однаковий збій = та сама версія й стек без адрес об'єктів і чисел у повідомленнях винятків."""
+    norm = []
+    for line in trace.splitlines():
+        line = re.sub(r"@[0-9a-fA-F]+|0x[0-9a-fA-F]+", "@", line.strip())
+        if not line.startswith("at "):
+            line = re.sub(r"\d+", "#", line)
+        norm.append(line)
+    return hashlib.sha256((f"{v}\n" + "\n".join(norm)).encode()).hexdigest()[:32]
+
+
+def crash_message(name: str, r: dict) -> str:
+    """ЛС власнику. Усе чуже — всередині блоку коду, без власних ``` (згадки вимкнено при надсиланні)."""
+    head = (f"{r['device'] or 'невідомий пристрій'} · Android {r['android'] or '?'} · "
+            f"{'телевізор' if r['tv'] else 'телефон'} · версія {r['ver'] or '?'} ({r['v']})\nУ кого: {name}")
+    body = f"{head}\n\n{r['trace']}".replace("`", "'")
+    if len(body) > 1700:
+        body = body[:1700] + "\n…"
+    if "killed by system (low memory)" in r["trace"]:
+        title = ("📱 **KinoTV: пристрою забракло пам'яті**, сторінка перезавантажилась сама. "
+                 "Якщо сторінка часто перезавантажується сама, напиши Claude. Про повтори не напишу.")
+    else:
+        title = "📱 **Програма KinoTV впала**. Перешли це Claude, щоб полагодив. Про повтори цього збою більше не напишу."
+    return f"{title}\n```\n{body}\n```"
+
+
+async def crash_notify(key: str, uid: int, rec: dict) -> None:
+    """Пише власнику; не вийшло — notified лишається 0, і спробуємо з наступним таким самим звітом."""
+    try:
+        owner = os.getenv("WATCHDOG_USER") or W.dirs.owner
+        if not owner:
+            return
+        async with httpx.AsyncClient(timeout=10, headers={"Authorization": f"Bot {core.TOKEN}"}) as c:
+            ch = (await c.post(f"{W.API}/users/@me/channels", json={"recipient_id": str(owner)})).json()
+            r = await c.post(f"{W.API}/channels/{ch['id']}/messages",
+                             json={"content": crash_message(W.dirs.name(uid), rec), "allowed_mentions": {"parse": []}})
+        if r.status_code == 200:
+            core.db.x("UPDATE app_crashes SET notified=1 WHERE hash=?", (key,))
+        else:
+            core.log.warning("app crash notify: HTTP %s", r.status_code)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        core.log.warning("app crash notify: %s", type(e).__name__)
+    finally:
+        _crash_sending.discard(key)
+
+
+@app.post("/kino/app/crash")
+async def kino_app_crash(request: Request):
+    """Звіт про падіння від програми. Від чужих сайтів захищає власний заголовок (без CORS браузер його не пошле)."""
+    def no(code: int):
+        return JSONResponse({"ok": False}, status_code=code)
+
+    uid = request.session.get("uid")
+    if not uid or request.headers.get("x-kinotv") != "1" or not same_origin(request):
+        return no(403)
+    await W.dirs.refresh(W.guild_id())
+    if not kino_ok(uid):
+        return no(403)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        return no(415)
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > CRASH_BODY_MAX:
+            return no(413)
+    try:
+        d = json.loads(bytes(body))
+        v, ts = d["v"], d["ts"]
+        if not all(type(x) is int and 0 <= x < 2**40 for x in (v, ts)) or type(d["tv"]) is not bool:
+            raise ValueError
+        rec = {"v": v, "ts": ts, "tv": d["tv"], "ver": crash_clean(d["ver"], 32), "device": crash_clean(d["device"], 80),
+               "android": crash_clean(d["android"], 20), "trace": crash_clean(d["trace"], 8000, lines=True)}
+        if not rec["trace"]:
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return no(400)
+    now = time.time()
+    _crash_seen[:] = [x for x in _crash_seen if now - x[0] < CRASH_WINDOW]
+    if len(_crash_seen) >= CRASH_TOTAL or sum(1 for x in _crash_seen if x[1] == uid) >= CRASH_PER_USER:
+        return no(429)
+    _crash_seen.append((now, uid))
+    core.db.x("CREATE TABLE IF NOT EXISTS app_crashes (hash TEXT PRIMARY KEY, uid INTEGER, v INTEGER, ver TEXT, "
+              "device TEXT, android TEXT, tv INTEGER, trace TEXT, app_ts INTEGER, first_ts INTEGER, last_ts INTEGER, "
+              "n INTEGER DEFAULT 1, notified INTEGER DEFAULT 0)")
+    key = crash_key(v, rec["trace"])
+    core.db.x("INSERT INTO app_crashes(hash, uid, v, ver, device, android, tv, trace, app_ts, first_ts, last_ts) "
+              "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET n=n+1, last_ts=excluded.last_ts",
+              (key, uid, v, rec["ver"], rec["device"], rec["android"], int(rec["tv"]), rec["trace"], ts,
+               int(now), int(now)))
+    core.db.x("DELETE FROM app_crashes WHERE hash NOT IN (SELECT hash FROM app_crashes ORDER BY last_ts DESC LIMIT ?)",
+              (CRASH_KEEP,))
+    r = core.db.q("SELECT notified FROM app_crashes WHERE hash=?", (key,))
+    if r and not r[0]["notified"] and key not in _crash_sending:
+        _crash_sending.add(key)
+        spawn(crash_notify(key, uid, rec))
+    return JSONResponse({"ok": True})
+
+
 @app.get("/kino/api/play/{iid:int}")
 async def kino_api_play(request: Request, iid: int, n: int | None = None):
     """Дані для програвача в програмі для телевізора: посилання на потік, субтитри, звідки продовжити."""
