@@ -81,7 +81,7 @@ def main() -> None:
     pages = ["/healthz", "/", "/leaderboard", "/records", "/history", "/graph", "/music", "/games",
              "/birthdays", "/cs", "/pubg", "/tanks", "/moderation", f"/u/{uid}",
              "/kino", "/kino/recs", "/kino/later", "/kino/wish", "/kino/history", "/kino/manage",
-             "/kino/space", "/kino/torrents", "/kino/app", "/kino/api/whoami", "/kino/api/progress"]
+             "/kino/space", "/kino/app", "/kino/api/whoami", "/kino/api/progress"]
     if iid:
         pages += [f"/kino/{iid}", f"/kino/api/play/{iid}"]
     for p in pages:
@@ -186,6 +186,9 @@ def main() -> None:
                         follow_redirects=True)
             if ("бачать усі" in r.text) == was:
                 fails.append("«Мій список бачать усі» не перемикається")
+        rr = cl.get("/kino/torrents", follow_redirects=False)                        # стара адреса → «Роздачі»
+        if rr.status_code != 303 or not rr.headers.get("location", "").startswith("/kino/rating"):
+            fails.append(f"/kino/torrents: очікувався 303 на /kino/rating, а не {rr.status_code} {rr.headers.get('location', '')}")
         for old_url, tab in (("/kino/wish", "wish"), ("/kino/recs", "recs")):       # старі адреси (їх шле бот) → вкладки «Улюбленого»
             rr = cl.get(old_url + "?won=1", follow_redirects=False)
             if rr.status_code != 303 or f"/kino/fav?t={tab}" not in rr.headers.get("location", ""):

@@ -747,7 +747,7 @@ def check_rail(R: Run) -> list[str]:
                 P.append("у меню «Ще» на ТВ є «Повернути старий вигляд»")
             if not any(t.startswith("Вийти") for t in labels):
                 P.append("у меню «Ще» нема «Вийти»")
-            if any(("Рейтинг роздач" in t and ("що роздаємо" in t)) for t in labels):
+            if any(("Роздачі" in t and ("технічні деталі" in t)) for t in labels):
                 P.append("у меню «Ще» лишились описи-підзаголовки")
             seen = [first["txt"]]
             for _ in range(len(items) + 2):
@@ -1495,13 +1495,13 @@ def check_states(R: Run, ids: dict) -> list[dict]:
 
 
 def check_misc_pages(R: Run, ids: dict) -> list[dict]:
-    """Решта сторінок, що відкриваються пультом (torrents, space, manage/{id}, app, recs, later): без пасток."""
+    """Решта сторінок, що відкриваються пультом (rating, space, manage/{id}, app, recs, later): без пасток."""
     out = []
     R.set_cookie(OWNER)
-    for path in ("/kino/torrents", "/kino/space", f"/kino/manage/{ids['Шерлок']}", "/kino/app", "/kino/recs", "/kino/later"):
+    for path in ("/kino/rating", "/kino/space", f"/kino/manage/{ids['Шерлок']}", "/kino/app", "/kino/recs", "/kino/later"):
         R.press_count = 0
         try:
-            res = check_page(R, path, path, {"far": True} if path in ("/kino/torrents", "/kino/space", "/kino/app") or "/kino/manage/" in path else {})
+            res = check_page(R, path, path, {"far": True} if path in ("/kino/rating", "/kino/space", "/kino/app") or "/kino/manage/" in path else {})
         except Exception:  # noqa: BLE001
             res = {"name": path, "problems": ["тест впав:\n" + traceback.format_exc()[-500:]], "stats": {}}
         out.append(res)

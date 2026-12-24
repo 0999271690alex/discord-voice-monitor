@@ -1627,8 +1627,8 @@ html:not(.tv) .kn-gg .kn-cn { overflow-wrap: anywhere; }
 .kn-r3 { display: flex; margin: 0 -5px 14px; }
 .kn-rc { flex: 1 1 0; width: 0; min-width: 0; max-width: calc(33.333% - 10px); margin: 0 5px; color: var(--text); text-decoration: none; border-radius: 12px; }
 .kn-rc:hover, .kn-rr:hover { text-decoration: none; }
-html:not(.tv) .kn-rpage > .kn-bar .kn-seg { height: auto; }
-html:not(.tv) .kn-rpage > .kn-bar .kn-seg > a { min-height: 44px; }
+html:not(.tv) .kn-rpage > .kn-rper .kn-seg { height: auto; }
+html:not(.tv) .kn-rpage > .kn-rper .kn-seg > a { min-height: 44px; }
 .kn-rcp { position: relative; display: block; }
 .kn-rcp .k-ttl { display: none; }                                      /* назва й так стоїть під постером */
 .kn-rcn { position: absolute; left: 6px; top: 6px; z-index: 1; width: 28px; height: 28px; border-radius: 50%; background: var(--text); color: var(--bg);
@@ -1660,11 +1660,10 @@ html:not(.tv) .kn-rpage > .kn-bar .kn-seg > a { min-height: 44px; }
 .kn-rr.kn-gone .k-poster { opacity: .55; }
 .kn-rc:focus-visible, .kn-rr:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 a.kn-rr:hover .kn-rrt > span, a.kn-rc:hover .kn-rcti { text-decoration: underline; text-underline-offset: 3px; }
-html:not(.tv) .kn-rpage .kn-rqb { min-height: 44px; }
 .kn-rend { margin: 0; padding: 16px 0 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.5; color: var(--text-3); }
 
-@media (max-width: 760px) { html:not(.tv) .kn-rpage > .kn-bar .kn-seg { display: flex; width: 100%; height: 50px; }
-  html:not(.tv) .kn-rpage > .kn-bar .kn-seg > a { flex: 1; height: 44px; } }
+@media (max-width: 760px) { html:not(.tv) .kn-rpage > .kn-rper .kn-seg { display: flex; width: 100%; height: 50px; }
+  html:not(.tv) .kn-rpage > .kn-rper .kn-seg > a { flex: 1; height: 44px; } }
 @media (max-width: 1359px) { html:not(.tv) .kn-rcti { min-height: 2.6em; } }   /* цифри під назвами — на одній лінії */
 @media (max-width: 359px) { html:not(.tv) .kn-rc .kn-rsu { font-size: 12px; } html:not(.tv) .kn-rc { margin: 0 6px; } }
 @media (min-width: 761px) { .kn-rbig { font-size: 56px; } }
@@ -1685,6 +1684,32 @@ html:not(.tv) .kn-rpage .kn-rqb { min-height: 44px; }
   html:not(.tv) .kn-rct > b { font-size: 20px; }
   html:not(.tv) .kn-rcti { -webkit-line-clamp: 3; font-size: 15px; }
 }
+
+/* «Роздачі»: рейтинг Толоки, стан паузи, згорнуті «Технічні деталі» */
+.kn-rtl { margin: 12px 0 0; font-size: 15px; color: var(--text-2); }
+.kn-rtl b { margin-left: 6px; font: 800 24px/1 var(--display); color: var(--text); white-space: nowrap; }
+.kn-rs > .kn-rtl { margin-top: 0; }
+.kn-rstate { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin: 0 0 14px; }
+.kn-rstate .kn-st { height: auto; min-height: 36px; color: var(--text); font-weight: 700; }
+.kn-rstate .kn-st::before { flex: none; }
+.kn-rstate .kn-hint { margin: 0; }
+.kn-tech { margin-top: 32px; border-top: 1px solid var(--line); }
+.kn-tech > summary { display: flex; align-items: center; min-height: 56px; font: 800 20px/1.2 var(--display); cursor: pointer; list-style: none; border-radius: 12px; }
+.kn-tech > summary::-webkit-details-marker { display: none; }
+.kn-tech > summary::before { content: ""; flex: none; width: 8px; height: 8px; margin: 0 14px 0 4px; border-right: 2px solid; border-bottom: 2px solid; transform: rotate(-45deg); }
+.kn-tech[open] > summary::before { transform: rotate(45deg); }
+.kn-tech > summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.kn-techb { padding-top: 8px; }
+.kn-techb .kt-hero { padding-top: 8px; }
+.kn-techb > .kn-hint { margin: 4px 0 24px; }
+.kn-techb .kt-main b .k-q { display: inline-block; }
+html:not(.tv) .kn-techb > .kn-bar .kn-how { display: inline-flex; align-items: center; min-height: 44px; }
+html:not(.tv) .kn-techb > .kn-bar .kn-seg { height: 50px; }
+html:not(.tv) .kn-techb > .kn-bar .kn-seg > button { height: 44px; min-width: 88px; }
+html.tv .kn-tech { margin-top: 16px; }
+html.tv .kn-tech > summary { padding: 0 14px; font-size: 22px; }
+html.tv .kn-tech > summary:focus { background: var(--surface-3); }
+html.tv .kn-rtl { margin-top: 6px; font-size: 16px; }
 
 /* ТВ 960×540: підсумок однією смугою, трійка — картки поруч, рядки — плашки з кільцем фокуса */
 html.tv .kn-rpage { margin-top: 0; }

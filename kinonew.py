@@ -132,7 +132,7 @@ I = {
 RAIL = [("/kino/find", "search", "Пошук"), ("/kino", "home", "Афіша"), ("/kino/catalog", "series", "Каталог"),
         ("/kino/discover", "discover", "Добірки"),
         ("/kino/seeds", "seed", "Роздаємо"), ("/kino/history", "hist", "Історія"), ("/kino/manage", "add", "Додати фільм")]
-MORE = [("/kino/rating", "rating", "Рейтинг роздач", "що роздаємо, скільки роздали"),
+MORE = [("/kino/rating", "rating", "Роздачі", "скільки роздали, технічні деталі"),
         ("/kino/fav", "fav", "Улюблене", "моє, спільне бажане й інших"),
         ("/kino/recs", "recs", "Що подивитись", "підбірки під тебе"),
         ("/kino/wish#kroll", "dice", "Рулетка", "випадковий фільм на вечір"),
@@ -142,7 +142,7 @@ MORE = [("/kino/rating", "rating", "Рейтинг роздач", "що розд
 # Сайт (ПК, планшет, телефон): пошук тепер і додає, «Рулетка» й «Що подивитись» живуть у «Улюбленому» (RAIL/MORE — для ТВ, без змін)
 RAIL_WEB = [r_ for r_ in RAIL if r_[0] != "/kino/manage"]
 MORE_WEB = [("/kino/manage", "add", "Додати й керувати", "пошук і стан завантажень"),
-            ("/kino/rating", "rating", "Рейтинг роздач", "що роздаємо, скільки роздали"),
+            ("/kino/rating", "rating", "Роздачі", "скільки роздали, технічні деталі"),
             ("/kino/fav", "fav", "Улюблене", "моє, спільне, що подивитись, рулетка"),
             ("/kino/quality", "quality", "Довідка", "якість, роздачі, на чому дивитись"),
             ("/kino/speed", "speed", "Тест швидкості", "чи вистачить інтернету на кіно"),
@@ -1277,17 +1277,18 @@ async def kino_rating(request: Request, p: str = "week"):
     p = p if p in {k for k, *_ in PERIODS} else "week"
     days = next(d for k, _, d in PERIODS if k == p)
     q = kino_engine.qbit()
-    st, ts, tl = {}, [], {}
+    st, ts, tl, qb_ok = {}, [], {}, False
     async with httpx.AsyncClient() as c:
         try:
             st = (await asyncio.wait_for(q.call("GET", "/sync/maindata"), 8)).json().get("server_state", {})
             ts = await asyncio.wait_for(q.all(), 8)
-        except (kino.KinoError, httpx.HTTPError, ValueError, asyncio.TimeoutError):
-            pass
+            qb_ok = True
+        except (kino.KinoError, httpx.HTTPError, ValueError, asyncio.TimeoutError) as e:
+            core.log.warning("kino rating: qBittorrent не відповів: %r", e)
         try:
             tl = await asyncio.wait_for(kino.worker("GET", "/toloka_me", c), 6)
-        except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError):
-            tl = {}
+        except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError) as e:
+            tl = {"error": str(e) or "timeout"}
     mine = [t for t in ts if kino_engine.SEED_TAG in (t.get("tags") or "").split(", ")]
     today = time.strftime("%Y-%m-%d")
     snaps = _snaps()
@@ -1364,6 +1365,9 @@ async def kino_rating(request: Request, p: str = "week"):
         notes.append(f"Рахуємо лише з {since[8:10]}.{since[5:7]}, тож цифри поки неповні.")
     note = "".join(f'<p class="kn-hint kn-rnote">{t}</p>' for t in notes)
 
+    tl_ratio = (tl.get("ratio") or "").split("(")[0].strip().replace(".", ",") if "error" not in tl else ""
+    tl_line = f'<p class="kn-rtl">Рейтинг на Толоці <b>{esc(tl_ratio)}</b></p>' if tl_ratio else ""
+
     summary = ""
     if shown or ul >= _RSHOW or mine:
         big = cmp_ = ""
@@ -1371,7 +1375,7 @@ async def kino_rating(request: Request, p: str = "week"):
             line, more = _rcompare(ul, dl)
             top = max(ul, dl) or 1
             big = (f'<div class="kn-rs1"><small>Віддали іншим {words}</small><strong class="kn-rbig">{_rgb(ul)}</strong>'
-                   + (f'<p class="kn-rok{" on" if more else ""}">{line}</p>' if line else "") + "</div>")
+                   + (f'<p class="kn-rok{" on" if more else ""}">{line}</p>' if line else "") + tl_line + "</div>")
             cmp_ = (f'<dl class="kn-rcmp"><div class="kn-rup"><dt>Віддали</dt>{W.bar(ul, top)}<dd>{_rgb(ul)}</dd></div>'
                     f'<div><dt>Скачали</dt>{W.bar(dl, top)}<dd>{_rgb(dl)}</dd></div></dl>')
         why = ('<p class="kn-rwhy">Ми качаємо фільми з Толоки, а вона пускає лише тих, хто роздає сам. '
@@ -1383,13 +1387,12 @@ async def kino_rating(request: Request, p: str = "week"):
                 n = sum(1 for f in films if hashes & f["rels"].keys())      # два релізи одного фільму — один фільм
                 facts += (f'<span>Зараз роздаємо <b>{n}</b> {_rform(n, "фільм або серіал", "фільми й серіали", "фільмів і серіалів")},</span> '
                           f'<span>разом <b>{_rgb(sum(t.get("size") or 0 for t in mine))}</b></span>')
-            tl_ratio = (tl.get("ratio") or "").split("(")[0].strip() if tl and "error" not in tl else ""
-            if tl_ratio:
-                facts += f'<span class="kn-rfl">Рейтинг на Толоці: <b>{esc(tl_ratio.replace(".", ","))}</b></span>'
             if taken:
                 facts += f'<span class="kn-rfl">Забрали в кінозал {words}: <b>{taken}</b></span>'
             facts = f'<p class="kn-rfx">{facts}</p>' if facts else ""
-        summary = f'<section class="kn-rs">{big}<div class="kn-rs2">{cmp_}{why}{facts}</div></section>'
+        summary = f'<section class="kn-rs">{big or tl_line}<div class="kn-rs2">{cmp_}{why}{facts}</div></section>'
+    elif tl_line:
+        summary = f'<section class="kn-rs">{tl_line}</section>'
 
     if shown:
         peak = shown[0]["up"]
@@ -1406,10 +1409,19 @@ async def kino_rating(request: Request, p: str = "week"):
         end = f'Ще {idle} {_rform(idle, "роздачу", "роздачі", "роздач")}{when_} майже не качали.'
     end = f'<p class="kn-rend">{end.strip()}</p>' if end else ""
 
-    body = (_head("Рейтинг роздач", "", seg if tv else "")
-            + '<div class="kn-rpage">' + ("" if tv else f'<div class="kn-bar">{seg}<a class="kn-btn kn-ghost kn-rqb" href="/kino/torrents">Детально (qBittorrent)</a></div>') + note
-            + f'<div class="kn-r2{"" if summary else " kn-rsolo"}">{summary}<section class="kn-rl2">{ranking}{end}</section></div></div>')
-    return K.kpage("Рейтинг роздач", body, user)
+    # зупинені роздачі видно одразу, а не лише в згорнутих «Технічних деталях»
+    state = K.seeds_state()
+    paused = "" if state == "on" else (f'<p class="kn-rstate"><span class="kn-st warn">{esc(K.SEED_STATE_TXT[state])}</span>'
+                                       f'<span class="kn-hint">{esc(K.SEED_STATE_WHY[state])}</span></p>')
+    s_ = st if st else None
+    tech = await K.tech_details(request, user, s_, ts if qb_ok else [], tl,
+                                how=tv or "kn-rwhy" not in summary)   # на сайті «Як це працює» вже є вгорі
+    body = (_head("Роздачі", "", seg if tv else "")
+            + '<div class="kn-rpage">' + K.take_flash(request) + paused + K.seed_low_warning(s_, tl)
+            + ("" if tv else f'<div class="kn-bar kn-rper">{seg}</div>') + note
+            + f'<div class="kn-r2{"" if summary else " kn-rsolo"}">{summary}<section class="kn-rl2">{ranking}{end}</section></div>'
+            + tech + '</div>')
+    return K.kpage("Роздачі", body, user)
 
 
 # ─── Каталог: усі фільми й серіали ──────────────────────────────────────────
@@ -1747,12 +1759,12 @@ async def kino_seeds(request: Request, s: str = "new"):
 
 def _hold_panel(request: Request, user: dict) -> str:
     """Смуга керування під заголовком: стан роздач зліва; справа — перемикач «Роздають | Пауза» (лише для адмінів:
-    власник або роль з правами адміна) і акцентна пілюля «Рейтинг роздач ›»."""
+    власник або роль з правами адміна) і акцентна пілюля «Статистика роздач ›»."""
     st = K.seeds_state()
     txt, why = K.SEED_STATE_TXT[st], K.SEED_STATE_WHY[st]
     seg = K.hold_switch(request, user)
     return (f'<div class="kn-bar"><span class="kn-st {"on" if st == "on" else "warn"}" title="{esc(why)}">{esc(txt)}</span>'
-            f'<span class="kn-grow"></span>{K.SEED_HOW}{seg}<a class="kn-bt kn-acc" href="/kino/rating">Рейтинг роздач ›</a></div>'
+            f'<span class="kn-grow"></span>{K.SEED_HOW}{seg}<a class="kn-bt kn-acc" href="/kino/rating">Статистика роздач ›</a></div>'
             + ("" if st == "on" else f'<p class="kn-hint kn-barnote">{esc(why)}</p>'))
 
 
@@ -1762,8 +1774,9 @@ async def kino_seeds_hold(request: Request):
     if deny:
         return deny
     form = await K.post_form(request)
+    dest = "/kino/rating" if form and form.get("back") == ["rating"] else "/kino/seeds"
     if form is None or not W.dirs.is_admin(W.guild_id(), user["id"]):
-        return RedirectResponse("/kino/seeds", status_code=303)
+        return RedirectResponse(dest, status_code=303)
     act = (form.get("act") or [""])[0] if isinstance(form.get("act"), list) else form.get("act")
     try:
         if act == "pause":
@@ -1777,7 +1790,7 @@ async def kino_seeds_hold(request: Request):
         core.log.warning("kino: %s %s seeds via site", user["id"], act)
     except (kino.KinoError, httpx.HTTPError) as e:
         K.flash(request, f"❌ {e}")
-    return RedirectResponse("/kino/seeds", status_code=303)
+    return RedirectResponse(dest, status_code=303)
 
 
 # ─── Пошук: у нас + TMDB ────────────────────────────────────────────────────
@@ -3237,9 +3250,9 @@ def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: 
     q = (qual + warn4k + (f'<p>🎙 Озвучки: {esc(", ".join(voices[:6]))}</p>' if voices else ""))
     who = K.seed_who(h, vids)
     n_who = who.count("<li>")
-    if tv:                                             # ТВ: довгі тексти — блоки з прокруткою; «Деталі» — ще й «Рейтинг роздач ›»
+    if tv:                                             # ТВ: довгі тексти — блоки з прокруткою; «Деталі» — ще й «Статистика роздач ›»
         about, q, who = (_scrl(_tvtext(about), "Про фільм"), _scrl(_tvtext(q), "Якість"), _scrl(_tvtext(who), "Хто дивився"))
-        details += '<p><a class="kn-btn kn-ghost" href="/kino/rating">Рейтинг роздач ›</a></p>'
+        details += '<p><a class="kn-btn kn-ghost" href="/kino/rating">Статистика роздач ›</a></p>'
     tabs = [("about", "Про фільм"), ("quality", "Якість"), ("who", f"Хто дивився{' · ' + str(n_who) if n_who else ''}"),
             ("details", "Деталі роздачі")]
     panes = {"about": about, "quality": q, "who": who, "details": details}

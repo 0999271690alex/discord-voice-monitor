@@ -1040,13 +1040,14 @@ def rat_ua(r) -> str:
     return f"{(r or 0):.2f}".replace(".", ",")
 
 
-def hold_switch(request: Request, user: dict) -> str:
-    """Перемикач «Роздають | Пауза» (POST /kino/seeds/hold) — лише для адмінів; решта його не бачить. Спільний для «Роздаємо» і «Торентів»."""
+def hold_switch(request: Request, user: dict, back: str = "") -> str:
+    """Перемикач «Роздають | Пауза» (POST /kino/seeds/hold) — лише для адмінів; решта його не бачить. Спільний для «Роздаємо» і «Роздач» (back="rating" — повернутись туди)."""
     if not W.dirs.is_admin(W.guild_id(), user["id"]):
         return ""
     on = seeds_state() == "on"
     return (f'<form class="kn-seg" method="post" action="/kino/seeds/hold" aria-label="Роздачі"><input type="hidden" name="csrf" '
             f'value="{esc(csrf_token(request))}">'
+            + (f'<input type="hidden" name="back" value="{esc(back)}">' if back else "") +
             f'<button type="{"button" if on else "submit"}" name="act" value="resume"{" aria-pressed=true" if on else ""}>Роздають</button>'
             f'<button type="{"submit" if on else "button"}" name="act" value="pause"{"" if on else " aria-pressed=true"}>Пауза</button></form>')
 
@@ -1074,7 +1075,7 @@ def seed_why_body() -> str:
             f'{f"до {kino_engine.SEED_MAX_DAYS} днів" if kino_engine.SEED_MAX_DAYS else "скільки завгодно, поки так віддає"}, бо це найкраще для рейтингу;</li>'
             f'<li><b>місце кінозалу не забирає:</b> завжди лишає щонайменше {kino_engine.SEED_KEEP_FREE_GB} ГБ вільними.</li></ul>'
             '<p>Вам нічого робити не треба. Те, що роздавач зараз роздає, видно на сторінці «Роздаємо» — звідти '
-            'можна забрати щось у кінозал. Скільки скачали й роздали — на сторінці <a href="/kino/torrents">📊 Торенти</a>.</p>')
+            'можна забрати щось у кінозал. Скільки скачали й роздали — на сторінці <a href="/kino/rating">📊 Роздачі</a>.</p>')
 
 
 @app.post("/kino/seed/{h}")
@@ -2940,7 +2941,7 @@ async def kino_manage(request: Request, q: str = ""):
     gid = W.guild_id()
     parts = ['<div class="kn-manage">', kinonew._head("Додати й керувати", "Пошук і стан завантажень"),
              '<div class="kn-manage-links"><a class="kn-btn" href="/kino/wish">Бажане</a>'
-             '<a class="kn-btn" href="/kino/torrents">Торенти</a></div>', take_flash(request)]
+             '<a class="kn-btn" href="/kino/rating">Роздачі</a></div>', take_flash(request)]
     q = q.strip()[:500]
     res_html = ""
     pasted = kino_engine.find_link(q) if q else None
@@ -3003,7 +3004,7 @@ async def kino_manage(request: Request, q: str = ""):
 <code>magnet:?…</code> або посилання на <code>.torrent</code>.</p>
 <p>Фільм качається одразу. Серіал — спершу вибираєш сезони й серії (за раз до {limit_gb(user['id']):g} ГБ).
 3D не беремо. 4K можна, але з попередженням: він довго качається і в браузері чи на слабкому телевізорі може гальмувати. Як качається й роздається — на сторінці
-<a href="/kino/torrents">📊 Торенти</a>.</p>
+<a href="/kino/rating">📊 Роздачі</a>.</p>
 {('<p>⭐ у списку — найкраще для перегляду: 1080p, з українською, багато сідів. 🔗 «На Толоці» — опис роздачі, '
    'скріншоти й коментарі (відкриється, якщо ти залогінений(-а) на toloka.to).</p>' if q else "")}
 </div></details>{res_html}</section>""")
@@ -3014,7 +3015,7 @@ async def kino_manage(request: Request, q: str = ""):
         used = d["downloads"] + d["library"]
         pct = min(100, int(100 * used / (kino.LIMIT_GB * 2**30)))
         disk = (f'<p class="muted small">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ · '
-                f'<a href="/kino/space">💾 Звільнити місце</a> · <a href="/kino/torrents">📊 Торенти</a></p><span class="bar"><i class="w{pct}"></i></span>')
+                f'<a href="/kino/space">💾 Звільнити місце</a> · <a href="/kino/rating">📊 Роздачі</a></p><span class="bar"><i class="w{pct}"></i></span>')
     except (kino.KinoError, httpx.HTTPError, KeyError):
         disk = ""
     rows = []
@@ -3145,28 +3146,44 @@ def speed(b: float) -> str:
     return f"{b / 2**20:.1f} МБ/с".replace(".", ",") if b >= 2**20 else f"{b / 1024:.0f} КБ/с"
 
 
-@app.get("/kino/torrents", response_class=HTMLResponse)
+@app.get("/kino/torrents")
 async def kino_torrents(request: Request):
-    """Статистика торентів кіноклубу: qBittorrent (скачано / роздано) і рейтинг акаунта на Толоці."""
-    user, deny = await kgate(request)
-    if deny:
-        return deny
+    """Стара адреса: «Торенти» тепер частина сторінки «Роздачі» (вхід перевіряє вже вона)."""
+    q = request.url.query
+    return RedirectResponse("/kino/rating" + (f"?{q}" if q else ""), status_code=303)
+
+
+def seed_low_warning(s: dict | None, tl: dict) -> str:
+    """⚠️ Роздаємо набагато менше, ніж качаємо — за рейтингом Толоки, а коли його нема, за лічильниками qBittorrent."""
+    if s is None:
+        return ""
+    dl, ul = s.get("alltime_dl") or 0, s.get("alltime_ul") or 0
+    ratio = ul / dl if dl else 0
+    try:
+        tl_ratio = float((tl.get("ratio") or "").split()[0].replace(",", "."))
+    except (ValueError, IndexError):
+        tl_ratio = None
+    if not ((tl_ratio is not None and tl_ratio < 0.5) or (tl_ratio is None and "error" in tl and ratio < 0.5 and dl > 5 * 2**30)):
+        return ""
+    return ('<div class="k-note">⚠️ Роздаємо набагато менше, ніж качаємо. Толока стежить за рейтингом: '
+            'якщо він впаде надто низько, акаунт можуть обмежити. Допомагає тримати скачане на роздачі '
+            'і відкрити порт для qBittorrent (зараз до нас майже ніхто не може підключитись).</div>')
+
+
+async def tech_details(request: Request, user: dict, s: dict | None, ts: list, tl: dict, how: bool = True) -> str:
+    """«Технічні деталі» сторінки «Роздачі»: керування роздачею, qBittorrent, акаунт на Толоці, усі торенти.
+    s — server_state qBittorrent (None — не відповів), tl — відповідь воркера про акаунт (або {"error": …})."""
     app_, tv_ = kinonew.app_ua(request)                  # у програмі на телефоні вже є своя «← Назад» (kino.js) — другої не треба
-    parts = [W.head("Торенти", "Скільки скачали й роздали — наш qBittorrent і акаунт кіноклубу на Толоці.",
-                    "" if app_ and not tv_ else '<a class="kn-bt" href="/kino/manage">← Керування</a>'), "@BAR@"]
-    async with httpx.AsyncClient() as c:
-        try:
-            q = kino_engine.qbit()
-            s = (await q.call("GET", "/sync/maindata")).json().get("server_state", {})
-            ts = await q.all()
-        except (kino.KinoError, httpx.HTTPError, ValueError) as e:
-            s, ts = None, []
-            core.log.warning("kino torrents: qBittorrent не відповів: %s", e)
-            parts.append('<p class="k-err">qBittorrent зараз не відповідає. Спробуй за кілька хвилин.</p>')
-        try:
-            tl = await kino.worker("GET", "/toloka_me", c)
-        except (kino.KinoError, httpx.HTTPError) as e:
-            tl = {"error": str(e)}
+    st = seeds_state()
+    if s is None:
+        dot, txt = "warn", "qBittorrent не відповідає"
+    else:
+        dot, txt = ("on" if st == "on" else "warn"), SEED_STATE_TXT[st]
+    back = "" if app_ and not tv_ else '<a class="kn-how" href="/kino/manage">← Керування</a>'
+    parts = [f'<div class="kn-bar"><span class="kn-st {dot}" title="{esc(SEED_STATE_WHY[st])}">{esc(txt)}</span>'
+             f'<span class="kn-grow"></span>{back}{SEED_HOW if how else ""}{hold_switch(request, user, "rating")}</div>']
+    if s is None:
+        parts.append('<p class="k-err">qBittorrent зараз не відповідає. Спробуй за кілька хвилин.</p>')
     if s is not None:
         dl, ul = s.get("alltime_dl") or 0, s.get("alltime_ul") or 0
         ratio = ul / dl if dl else 0
@@ -3186,19 +3203,11 @@ async def kino_torrents(request: Request):
             f'<p class="kt-live">{live}</p>'
             f'<p class="kt-sub">цього запуску: роздали {kino.gb(s.get("up_info_data") or 0)}, '
             f'скачали {kino.gb(s.get("dl_info_data") or 0)}</p></div></section>')
-        try:
-            tl_ratio = float((tl.get("ratio") or "").split()[0].replace(",", "."))
-        except (ValueError, IndexError):
-            tl_ratio = None
-        if (tl_ratio is not None and tl_ratio < 0.5) or (tl_ratio is None and "error" in tl and ratio < 0.5 and dl > 5 * 2**30):
-            parts.append('<div class="k-note">⚠️ Роздаємо набагато менше, ніж качаємо. Толока стежить за рейтингом: '
-                         'якщо він впаде надто низько, акаунт можуть обмежити. Допомагає тримати скачане на роздачі '
-                         'і відкрити порт для qBittorrent (зараз до нас майже ніхто не може підключитись).</div>')
     if "error" in tl:
         if tl["error"] == "login":
             why = "Сесія на Толоці злетіла — перезайди в Jackett."
         else:
-            core.log.warning("kino torrents: рейтинг Толоки не взято: %s", tl["error"])
+            core.log.warning("kino rating: рейтинг Толоки не взято: %s", tl["error"])
             why = "Толока зараз не відповідає. Спробуй за кілька хвилин."
         parts.append(f'<section class="card"><h2>Акаунт на Толоці</h2><p class="muted">{esc(why)}</p></section>')
     else:
@@ -3223,7 +3232,9 @@ async def kino_torrents(request: Request):
             f'<div><dt>Бонус</dt><dd>{esc(ua_size(tl["bonus"]))}<small>за сидування</small></dd></div>'
             f'<div><dt>Скачано</dt><dd>{esc(ua_size(tl["down"]))}<small>сьогодні {esc(ua_size(tl.get("down_today") or "—"))}</small></dd></div></dl>'
             '<p class="muted small">Так рахує сама Толока — з профілю акаунта. Рейтинг вище 1 — добре: '
-            'роздаємо більше, ніж качаємо. Лічильники qBittorrent і Толоки різні, збігатися не мусять.</p></section>')
+            'роздаємо більше, ніж качаємо.</p></section>')
+    parts.append('<p class="kn-hint">Співвідношення qBittorrent і рейтинг Толоки рахують різні сторони: перше — наш qBittorrent, '
+                 'другий — сама Толока (і додає бонус за сидування). Тому цифри не мусять збігатися.</p>')
     if ts:
         tv = kinonew.on_tv()
         peak = max((t.get("uploaded") or 0) for t in ts) or 1
@@ -3247,7 +3258,7 @@ async def kino_torrents(request: Request):
                 f'роздано {kino.gb(t.get("uploaded") or 0)}"{" tabindex=0" if tv else ""}>{poster(t.get("hash", ""), "kt-pos")}'
                 f'<b>{kino.gb(t.get("uploaded") or 0)}</b><span>{esc(t.get("name", "?"))}</span></li>'
                 for t in top if (t.get("uploaded") or 0) > 0)
-            parts.append(f'<section class="card"><h2>Найбільше роздали</h2><ul class="kt-tops">{cards}</ul></section>')
+            parts.append(f'<section class="card"><h2>Найбільше роздали за весь час (усі торенти)</h2><ul class="kt-tops">{cards}</ul></section>')
         rows = []
         for t in sorted(ts, key=lambda t: -(t.get("added_on") or 0)):
             auto = ' <span class="k-q" title="Автороздача: популярне з Толоки, сам прибереться">авто</span>' \
@@ -3265,14 +3276,8 @@ async def kino_torrents(request: Request):
                 f'<div class="kt-up2"><b>{kino.gb(t.get("uploaded") or 0)}</b>{W.bar(t.get("uploaded") or 0, peak)}'
                 f'<span>рейтинг {rat_ua(t.get("ratio"))}</span></div></li>')
         parts.append(f'<section class="card"><h2>Усі роздачі</h2><ul class="kt-rows">{"".join(rows)}</ul></section>')
-    st = seeds_state()
-    if s is None:
-        dot, txt = "warn", "qBittorrent не відповідає"
-    else:
-        dot, txt = ("on" if st == "on" else "warn"), SEED_STATE_TXT[st]
-    bar = (f'<div class="kn-bar"><span class="kn-st {dot}" title="{esc(SEED_STATE_WHY[st])}">{esc(txt)}</span>'
-           f'<span class="kn-grow"></span>{SEED_HOW}{hold_switch(request, user)}</div>')
-    return kpage("Торенти", "".join(parts).replace("@BAR@", bar, 1), user)
+    return ('<details class="kn-tech" id="tech"><summary>Технічні деталі</summary>'
+            f'<div class="kn-techb">{"".join(parts)}</div></details>')
 
 
 async def find_src(it) -> tuple[str | None, list]:

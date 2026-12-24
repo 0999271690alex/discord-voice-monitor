@@ -1,4 +1,5 @@
 """«Рейтинг роздач»: релізи одного фільму — один рядок (сезони окремо) і «хто дивився» без подвійного рахунку."""
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("DB_PATH", os.path.join(tempfile.mkdtemp(prefix="vm-rating-"), "t.db"))    # лише тимчасова база
@@ -94,6 +96,80 @@ class RatingFilms(unittest.TestCase):
         self.assertEqual(kinonew._rhref(films[0]), "/kino/t/movie/77")
         films = kinonew.rating_films({H[0]: self.rec(None, "Unknown.Movie.2020.1080p", gone=5)})
         self.assertTrue(kinonew._rhref(films[0]).startswith("/kino/find?q=Unknown"))
+
+
+class _Req:
+    def __init__(self, query=""):
+        self.url = type("U", (), {"query": query})()
+        self.headers = {}
+        self.session = {}
+        self.scope = {}
+
+
+@unittest.skipIf(kinonew is None, "сайт не імпортується в цьому оточенні")
+class OnePage(unittest.TestCase):
+    """«Торенти» і «Рейтинг» — одна сторінка «Роздачі»: стара адреса, права на паузу, повернення після неї."""
+
+    def setUp(self):
+        self.assertIn("vm-", os.environ["DB_PATH"])
+        self.K = kinonew.K
+        core.db.x("DELETE FROM meta WHERE key IN (?,?) OR key LIKE 'seedlog:%' OR key LIKE 'upday:%'",
+                  (self.K.HOLD_KEY, self.K.AUTO_KEY))
+        self.user = {"id": 1}
+
+    def test_old_address_redirects(self):
+        for query, url in (("", "/kino/rating"), ("p=all", "/kino/rating?p=all")):
+            r = asyncio.run(self.K.kino_torrents(_Req(query)))
+            self.assertEqual((r.status_code, r.headers["location"]), (303, url))
+
+    def hold(self, admin, form):
+        req = _Req()
+        with mock.patch.object(self.K, "kgate", mock.AsyncMock(return_value=(self.user, None))), \
+                mock.patch.object(self.K, "post_form", mock.AsyncMock(return_value=form)), \
+                mock.patch.object(kinonew.W.dirs, "is_admin", return_value=admin), \
+                mock.patch.object(self.K, "pause_seeding", mock.AsyncMock(return_value=2)):
+            r = asyncio.run(kinonew.kino_seeds_hold(req))
+        return r.headers["location"], core.db.meta(self.K.HOLD_KEY), req.session.get("kflash", "")
+
+    def test_pause_only_for_admin_and_returns_back(self):
+        form = {"act": ["pause"], "back": ["rating"]}
+        self.assertEqual(self.hold(False, form), ("/kino/rating", None, ""))
+        url, held, flash = self.hold(True, form)
+        self.assertEqual((url, held), ("/kino/rating", "1"))
+        self.assertIn("зупинено", flash)
+        self.assertEqual(self.hold(True, {"act": ["pause"]})[0], "/kino/seeds")
+        self.assertEqual(self.hold(True, {"act": ["pause"], "back": ["https://evil.example"]})[0], "/kino/seeds")
+        self.assertEqual(self.hold(True, None)[0], "/kino/seeds")                    # чужа форма
+
+    def page(self, admin):
+        class Q:
+            async def call(self, *a, **k):
+                return type("R", (), {"json": lambda s: {"server_state": {"alltime_ul": 3 << 30, "alltime_dl": 1 << 30}}})()
+
+            async def all(self):
+                return []
+        tl = {"ratio": "2.5 (добре)", "up": "1 GB", "down": "1 GB", "bonus": "0 B"}
+        req = _Req()
+        with mock.patch.object(self.K, "kgate", mock.AsyncMock(return_value=(self.user, None))), \
+                mock.patch.object(kinonew.kino_engine, "qbit", lambda: Q()), \
+                mock.patch.object(kinonew.kino, "worker", mock.AsyncMock(return_value=tl)), \
+                mock.patch.object(kinonew.W.dirs, "is_admin", return_value=admin), \
+                mock.patch.object(self.K, "kpage", lambda title, body, user: (title, body)):
+            return asyncio.run(kinonew.kino_rating(req, "week"))
+
+    def test_one_page_with_collapsed_details_and_visible_pause(self):
+        title, body = self.page(True)
+        self.assertEqual(title, "Роздачі")
+        top, tech = body.split('<details class="kn-tech"')
+        self.assertNotIn("kn-rstate", top)
+        self.assertNotIn("/kino/torrents", body)
+        self.assertIn("Рейтинг на Толоці <b>2,5</b>", top)
+        self.assertIn('name="back" value="rating"', tech)
+        self.assertIn("Акаунт кіноклубу на Толоці", tech)
+        self.assertNotIn("/kino/seeds/hold", self.page(False)[1])
+        core.db.set_meta(self.K.HOLD_KEY, "1")
+        top = self.page(False)[1].split('<details class="kn-tech"')[0]
+        self.assertIn("Роздачі зупинені вручну", top)
 
 
 if __name__ == "__main__":
