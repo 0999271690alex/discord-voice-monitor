@@ -1,0 +1,16 @@
+.gp,.gp-preview{overflow-wrap:anywhere}
+.gp h1{margin:20px 0}
+.gp-list,.gp label,.gp .btn,.gp-preview .btn,.gp-list a{display:flex;align-items:center;gap:10px}
+.gp-list{flex-wrap:wrap;margin:14px 0}
+.gp label,.gp-list a,.gp .btn,.gp-preview .btn{min-height:44px;padding:9px 14px;border-radius:15px;background:var(--surface);cursor:pointer;border:1px solid currentColor}
+.gp .btn,.gp-preview .btn,.gp-list a[aria-current]{background:var(--text);color:var(--bg);width:fit-content;font-weight:700}
+.gp input{width:18px;height:18px;flex:none;accent-color:var(--accent)}
+.gp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr));gap:14px;margin:22px 0}
+.gp-grid .card{display:flex;flex-direction:column;gap:12px;min-width:0}
+.gp-grid small{margin-top:auto}
+.gp-grid .game{white-space:normal;flex-wrap:wrap}
+.gp-grid .game span{overflow-wrap:anywhere;max-width:100%}
+.gp form{margin:18px 0}
+.gp .btn,.gp-preview .btn{white-space:normal;max-width:100%}
+.gp-preview p,.gp p{margin:16px 0}
+.gp :focus-visible{outline:3px solid currentColor;outline-offset:3px}

@@ -118,7 +118,10 @@ def unlink(game: str, gid: int, uid: int, acc: str) -> str | None:
     a = next((a for a in links(game, gid, uid) if a["id"] == acc), None)
     if not a:
         return None
-    table, col = {"steam": ("steam_links", "steam_id"), "wot": ("wot_links", "account_id"),
+    if game == "steam":
+        steam.unlink(core.db.c, (gid, uid, acc), core.now_ts())
+        return a["name"]
+    table, col = {"wot": ("wot_links", "account_id"),
                   "pubg": ("pubg_links", "account_id")}[game]
     core.db.x(f"DELETE FROM {table} WHERE guild_id=? AND user_id=? AND {col}=?",
               (gid, uid, int(acc) if game == "wot" else acc))

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import contextmanager
 
 import httpx
 
@@ -14,6 +15,10 @@ KEY = os.getenv("STEAM_API_KEY", "").strip()
 API = "https://api.steampowered.com"
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS game_votes(guild_id INTEGER PRIMARY KEY, ts INTEGER);
+CREATE TABLE IF NOT EXISTS steam_live(
+    guild_id INTEGER, user_id INTEGER, steam_id TEXT, game_id INTEGER UNIQUE, seen INTEGER,
+    PRIMARY KEY(guild_id,user_id,steam_id));
 CREATE TABLE IF NOT EXISTS steam_links(
     guild_id INTEGER, user_id INTEGER, steam_id TEXT, linked_by INTEGER, ts INTEGER,
     persona TEXT, avatar TEXT, public INTEGER, library_ts INTEGER DEFAULT 0,
@@ -47,6 +52,82 @@ def migrate(c) -> None:
         c.execute("DROP TABLE steam_library")   # це лише кеш — бот завантажить бібліотеки заново
         c.execute("UPDATE steam_links SET library_ts=0")
     c.executescript(SCHEMA)
+
+
+@contextmanager
+def _write(c):
+    # Обидва процеси працюють у режимі autocommit. Не тримати замок під час HTTP.
+    c.execute("SAVEPOINT steam_write")
+    try:
+        yield
+    except BaseException:
+        c.execute("ROLLBACK TO steam_write")
+        raise
+    finally:
+        c.execute("RELEASE steam_write")
+
+
+_ACCOUNT = "guild_id=? AND user_id=? AND steam_id=?"
+
+
+def _close(c, key, now):
+    c.execute("UPDATE games SET end=MAX(start,?) WHERE end IS NULL AND id IN "
+              "(SELECT game_id FROM steam_live WHERE " + _ACCOUNT + ")", (now, *key))
+    c.execute("DELETE FROM steam_live WHERE " + _ACCOUNT, key)
+
+
+def unlink(c, key, now):
+    with _write(c):
+        c.execute("DELETE FROM steam_links WHERE " + _ACCOUNT, key)
+        c.execute("DELETE FROM steam_library WHERE " + _ACCOUNT, key)
+        _close(c, key, now)
+        if not c.execute("SELECT 1 FROM steam_links WHERE guild_id=? AND user_id=?", key[:2]).fetchone():
+            # Відкриті до переходу на steam_live сесії не мали Steam ID.
+            c.execute("UPDATE games SET end=MAX(start,?) WHERE guild_id=? AND user_id=? AND end IS NULL",
+                      (now, *key[:2]))
+
+
+def save_library(c, key, linked, now, games):
+    with _write(c):
+        if not c.execute("UPDATE steam_links SET library_ts=? WHERE " + _ACCOUNT + " AND ts=?",
+                         (now, *key, linked)).rowcount:
+            return  # профіль відв’язали, поки тривав запит
+        c.execute("DELETE FROM steam_library WHERE " + _ACCOUNT, key)
+        c.executemany("INSERT INTO steam_library(guild_id,user_id,steam_id,appid,name,forever,two_weeks)"
+                      " VALUES(?,?,?,?,?,?,?)",
+                      [(*key, g["appid"], g["name"], g["forever"], g["two_weeks"]) for g in games or []])
+
+
+def sync_games(c, links, info, now, boot_last, resume):
+    """Спільний стан для бота і сайту. За трьох пропущених опитувань час зупиняється."""
+    with _write(c):
+        c.execute("UPDATE games SET end=MAX(start,?) WHERE end IS NULL AND id NOT IN "
+                  "(SELECT game_id FROM steam_live)", (boot_last,))
+        for gid, uid, sid, _, linked in links:
+            key = gid, uid, sid
+            p = info.get(sid)
+            last = c.execute("SELECT g.appid,l.seen FROM steam_live l JOIN games g ON g.id=l.game_id "
+                             "WHERE l.guild_id=? AND l.user_id=? AND l.steam_id=?", key).fetchone()
+            if last and (now - last[1] > resume or (not p and now - last[1] >= 270)):
+                _close(c, key, last[1])
+                last = None
+            if not p:
+                continue
+            if not c.execute("UPDATE steam_links SET persona=?,avatar=?,public=? WHERE " + _ACCOUNT + " AND ts=?",
+                             (p["persona"], p["avatar"], int(p["public"]), *key, linked)).rowcount:
+                continue
+            app = p["appid"] if p["game"] else None
+            if last and last[0] != app:
+                _close(c, key, min(now, last[1] + 90))
+                c.execute("UPDATE steam_ach SET forever=-1 WHERE steam_id=? AND appid=?", (sid, last[0]))
+                last = None
+            if app and not last:
+                rid = c.execute("INSERT INTO games(guild_id,user_id,appid,name,start) VALUES(?,?,?,?,?)",
+                                (gid, uid, app, p["game"], now)).lastrowid
+                c.execute("INSERT INTO steam_live VALUES(?,?,?,?,?)", (*key, rid, now))
+            elif app:
+                c.execute("UPDATE steam_live SET seen=? WHERE " + _ACCOUNT, (now, *key))
+
 
 ID64 = re.compile(r"(?<!\d)(7656\d{13})(?!\d)")
 VANITY = re.compile(r"steamcommunity\.com/id/([A-Za-z0-9_-]{2,32})")

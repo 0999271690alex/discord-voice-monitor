@@ -3,10 +3,10 @@ import html
 import re
 
 STATS_PATHS = frozenset({
-    "/", "/leaderboard", "/games", "/games/accounts", "/tanks", "/pubg", "/cs",
+    "/", "/leaderboard", "/games", "/games/accounts", "/games/pick", "/tanks", "/pubg", "/cs",
     "/graph", "/records", "/history", "/moderation", "/birthdays",
 })
-_PROFILE = re.compile(r"/u/[0-9]+")
+_PROFILE = re.compile(r"/(?:u|games)/[0-9]+")
 
 
 def stats_shell(path: str, active: str) -> bool:

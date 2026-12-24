@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS pubg_matches(
     kills INTEGER, damage REAL, survived REAL, mates TEXT,
     PRIMARY KEY(match_id, account_id));
 CREATE INDEX IF NOT EXISTS pubg_matches_acc ON pubg_matches(account_id, ts);
+CREATE TABLE IF NOT EXISTS pubg_details(
+    match_id TEXT, account_id TEXT, roster TEXT, team_rank INTEGER, duration INTEGER,
+    team TEXT, revives INTEGER, weapons TEXT, PRIMARY KEY(match_id, account_id));
+CREATE TABLE IF NOT EXISTS pubg_health(
+    account_id TEXT PRIMARY KEY, attempted INTEGER, last_ok INTEGER, status TEXT, pending INTEGER);
+CREATE TABLE IF NOT EXISTS pubg_match_sync(
+    match_id TEXT PRIMARY KEY, state TEXT, attempts INTEGER, retry_at INTEGER);
 """
 
 NICK = re.compile(r"^[A-Za-z0-9_-]{3,24}$")
@@ -123,32 +130,42 @@ async def recent_match_ids(account_ids: list[str], client: httpx.AsyncClient) ->
     for i in range(0, len(account_ids), 10):
         data = (await _get(client, "/players", **{"filter[playerIds]": ",".join(account_ids[i:i + 10])})).get("data") or []
         for p in data:
-            out[p["id"]] = [m["id"] for m in ((p.get("relationships") or {}).get("matches") or {}).get("data") or []]
+            matches = ((p.get("relationships") or {}).get("matches") or {}).get("data")
+            if isinstance(matches, list):
+                out[p["id"]] = [m["id"] for m in matches]
     return out
 
 
 async def match(match_id: str, client: httpx.AsyncClient) -> dict | None:
     """Матч (ендпоінт без ключа й без ліміту) → {ts, mode, map, teams, players: {account_id: {...}}}.
     None — не звичайна гра (кастомка, TDM, тренування), такі не рахуємо."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", match_id):
+        raise PubgError("Невідомий формат матчу")
     r = await client.get(f"{API}/shards/{SHARD}/matches/{match_id}", timeout=30,
                          headers={"Accept": "application/vnd.api+json"})
-    if r.status_code == 404:
-        return None
     r.raise_for_status()
     j = r.json()
     at = j["data"]["attributes"]
-    if at.get("isCustomMatch") or at.get("matchType") not in ("official", "competitive") or at.get("gameMode") not in MODES:
+    if at.get("isCustomMatch") or at["matchType"] not in ("official", "competitive") or at["gameMode"] not in MODES:
         return None
     inc = j.get("included") or []
     parts = {x["id"]: x["attributes"]["stats"] for x in inc if x["type"] == "participant"}
     rosters = [x for x in inc if x["type"] == "roster"]
+    assets = {a["id"] for a in j["data"].get("relationships", {}).get("assets", {}).get("data", [])}
+    telemetry = next((x["attributes"].get("URL") for x in inc
+                      if x["type"] == "asset" and x["id"] in assets and x["attributes"].get("name") == "telemetry"), None)
     players = {}
     for ro in rosters:
-        team = [parts[p["id"]] for p in ro["relationships"]["participants"]["data"] if p["id"] in parts]
+        team = [parts[p["id"]] for p in ro["relationships"]["participants"]["data"]]
+        public = [{"name": m["name"], "place": m.get("winPlace") or 0, "kills": m.get("kills", 0),
+                   "damage": m.get("damageDealt", 0), "survived": m.get("timeSurvived", 0),
+                   "revives": m.get("revives")} for m in team]
         for st in team:
             players[st["playerId"]] = {
-                "place": st.get("winPlace") or ro["attributes"]["stats"].get("rank") or 0,
+                "place": st.get("winPlace") or 0, "roster": ro["id"], "team": public,
+                "team_rank": ro["attributes"]["stats"].get("rank") or None, "revives": st.get("revives"),
                 "kills": st.get("kills", 0), "damage": st.get("damageDealt", 0), "survived": st.get("timeSurvived", 0),
                 "mates": [m["name"] for m in team if m["playerId"] != st["playerId"]]}
     ts = calendar.timegm(time.strptime(at["createdAt"], "%Y-%m-%dT%H:%M:%SZ"))
-    return {"ts": ts, "mode": at["gameMode"], "map": at.get("mapName", ""), "teams": len(rosters), "players": players}
+    return {"ts": ts, "mode": at["gameMode"], "map": at.get("mapName", ""), "teams": len(rosters),
+            "players": players, "duration": at.get("duration"), "telemetry": telemetry}

@@ -41,6 +41,9 @@ from musicview import music_html
 import cs
 import pubg
 import steam
+import gamehub
+import gamepick
+import pubgview
 import wot
 
 # Своє з'єднання з базою, яким можна користуватись з будь-якого потоку (сайт лише читає).
@@ -104,7 +107,8 @@ def _bar_classes() -> str:
 
 def _load_static() -> dict[str, tuple[bytes, str, str]]:
     out = {}
-    for name, ctype in (("app2.css", "text/css"), ("stats-mono.css", "text/css"), ("app.js", "text/javascript"),
+    for name, ctype in (("app2.css", "text/css"), ("gamehub.css", "text/css"),
+                        ("gamepick.css", "text/css"), ("pubgview.css", "text/css"), ("stats-mono.css", "text/css"), ("app.js", "text/javascript"),
                         ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
                         ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript"),
                         ("kino2.css", "text/css"), ("kino2.js", "text/javascript"),
@@ -468,6 +472,8 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
         scripts += (f'<link rel="stylesheet" href="{asset("music.css")}">'
                     f'<script src="{asset("music.js")}" defer></script>'
                     f'<script src="{asset("musiclists.js")}" defer></script>')
+    for css in {"/games": ("gamehub.css","gamepick.css"), "/pubg": ("pubgview.css",)}.get(active, ()):
+        scripts += f'<link rel="stylesheet" href="{asset(css)}">'
     mono_css = f'\n<link rel="stylesheet" href="{asset("stats-mono.css")}">' if mono_head else ""
     body_open = '<body class="stats-mono">' if mono else ('<body class="stats-head">' if head_only else "<body>")
     fonts = ('<link rel="preload" href="/static/onest-cyr.woff2" as="font" type="font/woff2" crossorigin>'
@@ -1019,7 +1025,7 @@ def game_img(appid: int, name: str, w: int = 92, h: int = 35) -> str:
 
 
 def game_cell(appid: int, name: str) -> str:
-    return f'<span class="game">{game_img(appid, name)}<span>{esc(name)}</span></span>'
+    return f'<a class="game" href="/games/{appid}">{game_img(appid, name)}<span>{esc(name)}</span></a>'
 
 
 def now_playing(gid: int, now: int, uid: int | None = None) -> list:
@@ -1071,15 +1077,47 @@ def steam_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
               f'<div><h3>Найбільше годин у Steam</h3>{right}</div></div></section>')
 
 
+@app.get("/games/pick", response_class=HTMLResponse)
+async def game_picker(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    return page("У що зіграти?", gamepick.picker(request, guild_id(), int(user["id"])), user, "/games")
+
+
+@app.post("/games/pick/vote")
+async def game_vote(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    form = await kinoweb.post_form(request)
+    if not form:
+        return Response("Онови сторінку", status_code=403)
+    users = {int(u) for u in form.get("u", []) if u.isascii() and u.isdigit() and len(u)<=20}
+    request.session["game_vote"] = await gamepick.vote(guild_id(), int(user["id"]), users, form.get("app", []))
+    return RedirectResponse("/games/pick?" + urlencode({"pick":1,"u":sorted(users)},doseq=True),303)
+
+
+@app.get("/games/{appid:int}", response_class=HTMLResponse)
+async def game_profile(request: Request, appid: int):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    if not 0 < appid < 2**63:
+        return Response("Гру не знайдено", status_code=404)
+    body = gamehub.profile(guild_id(), int(user["id"]), period_arg(request), appid)
+    return page("Гра", body or "Гру не знайдено", user, "/games", status=200 if body else 404)
+
+
 @app.get("/games", response_class=HTMLResponse)
 async def games_page(request: Request):
     user, deny = await gate(request)
     if deny:
         return deny
-    return page("Ігри", games_html(guild_id(), period_arg(request)), user, "/games")
+    return page("Ігри", games_html(guild_id(), period_arg(request), int(user["id"])), user, "/games")
 
 
-def games_html(gid: int, p: int) -> str:
+def games_html(gid: int, p: int, uid: int = 0) -> str:
     now = core.now_ts()
     since = core.since_for(p, now)
     out = [head(f"Ігри {PERIOD_IN[p]}", "У що грають люди зі Steam, хто найбільше і з ким разом", periods(p, "/games"))]
@@ -1091,29 +1129,7 @@ def games_html(gid: int, p: int) -> str:
                "Прив'яжи Steam прямо тут — сторінка <a href='/games/accounts'>🔗 Ігрові акаунти</a> — або в Discord: <code>/steam link посилання</code>.")
         return "".join(out) + f'<section class="card center-card"><span class="big" aria-hidden="true">🎮</span><p>{how}</p></section>'
 
-    live = now_playing(gid, now)
-    if live:
-        chips = "".join(f'<li class="chip">{avatar_img(r["user_id"], 22)}{esc(dirs.name(r["user_id"]))} · '
-                        f'<b>{esc(r["name"])}</b> <span class="muted">з {when(r["start"], "%H:%M")}</span></li>' for r in live)
-        out.append(f'<section class="card" aria-labelledby="gl-h"><h2 id="gl-h"><span class="live-dot" aria-hidden="true">'
-                   f'</span>Зараз грають<span class="hint">{len(live)}</span></h2><ul class="chips" role="list">{chips}</ul></section>'
-                   '<div class="stack"></div>')
-    recent = core.db.q("SELECT appid, MAX(name) name, SUM(two_weeks) t, COUNT(DISTINCT user_id) n FROM steam_library "
-                       "WHERE guild_id=? AND two_weeks>0 GROUP BY appid ORDER BY t DESC LIMIT 15", (gid,))
-    if recent:
-        rpeak = recent[0]["t"]
-        rtr = [f'<tr><td class="rank">{medal(i)}</td><td>{game_cell(r["appid"], r["name"])}</td><td>{bar(r["t"], rpeak)}</td>'
-               f'<td class="num">{esc(core.fmt_hours(r["t"]))}</td><td class="num">{r["n"]}</td></tr>' for i, r in enumerate(recent)]
-        rpl = core.db.q("SELECT user_id, SUM(two_weeks) t FROM steam_library WHERE guild_id=? AND two_weeks>0 "
-                        "GROUP BY user_id ORDER BY t DESC LIMIT 15", (gid,))
-        ppeak = rpl[0]["t"] if rpl else 1
-        rpr = [f'<tr><td class="rank">{medal(i)}</td><td>{who(r["user_id"])}</td><td>{bar(r["t"], ppeak)}</td>'
-               f'<td class="num">{esc(core.fmt_hours(r["t"]))}</td></tr>' for i, r in enumerate(rpl)]
-        out.append('<div class="grid g2"><section class="card" aria-labelledby="g2-h"><h2 id="g2-h">🔥 Ігри за останні 2 тижні'
-                   '<span class="hint">дані Steam</span></h2>'
-                   + table("Ігри за 2 тижні", ["Місце", "Гра", "", "#Час", "#Гравців"], rtr) + '</section>'
-                   '<section class="card" aria-labelledby="g2p-h"><h2 id="g2p-h">🕹️ Хто найбільше грав за 2 тижні</h2>'
-                   + table("Гравці за 2 тижні", ["Місце", "Хто", "", "#Час"], rpr) + '</section></div><div class="stack"></div>')
+    out.append(gamehub.hub(gid,uid,p))
     games = sorted(core.per_game_time(gid, since, now).items(), key=lambda kv: -kv[1][1])
     if not games:
         out.append(f'<section class="card">{empty(f"Бот рахує ігри з моменту привʼязки акаунтів — {PERIOD_IN[p]} поки нічого", "🎮")}</section>')
@@ -1139,9 +1155,25 @@ def games_html(gid: int, p: int) -> str:
                    f'{table("Ігри за часом", ["Місце", "Гра", "", "#Час", "#Гравців"], trs)}</section><div class="stack"></div>'
                    f'<div class="grid g2"><section class="card" aria-labelledby="gp-h"><h2 id="gp-h">🕹️ Хто найбільше грав {PERIOD_IN[p]}</h2>'
                    f'{table("Гравці за часом", ["Місце", "Хто", "", "#Час"], prs)}</section>'
-                   f'<section class="card" aria-labelledby="gd-h"><h2 id="gd-h">🤝 Грали разом {PERIOD_IN[p]}</h2>'
-                   f'{table("Хто з ким грав в одну гру одночасно", ["Хто", "З ким", "Гра", "#Разом"], drs) if drs else empty("Поки кожен грає сам", "🧍")}'
+                   f'<section class="card" aria-labelledby="gd-h"><h2 id="gd-h">Одночасно в грі {PERIOD_IN[p]}</h2>'
+                   f'{table("Хто з ким грав в одну гру одночасно", ["Хто", "З ким", "Гра", "#Разом"], drs) if drs else empty("Немає збігів від 10 хвилин", "🧍")}'
                    f'</section></div>')
+    recent = core.db.q("SELECT appid, MAX(name) name, SUM(two_weeks) t, COUNT(DISTINCT user_id) n FROM steam_library JOIN steam_links USING(guild_id,user_id,steam_id) "
+                       "WHERE guild_id=? AND library_ts>=? AND two_weeks>0 GROUP BY appid ORDER BY t DESC LIMIT 15", (gid,now-43200))
+    if recent:
+        rpeak = recent[0]["t"]
+        rtr = [f'<tr><td class="rank">{medal(i)}</td><td>{game_cell(r["appid"], r["name"])}</td><td>{bar(r["t"], rpeak)}</td>'
+               f'<td class="num">{esc(core.fmt_hours(r["t"]))}</td><td class="num">{r["n"]}</td></tr>' for i, r in enumerate(recent)]
+        rpl = core.db.q("SELECT user_id, SUM(two_weeks) t FROM steam_library JOIN steam_links USING(guild_id,user_id,steam_id) WHERE guild_id=? AND library_ts>=? AND two_weeks>0 "
+                        "GROUP BY user_id ORDER BY t DESC LIMIT 15", (gid,now-43200))
+        ppeak = rpl[0]["t"] if rpl else 1
+        rpr = [f'<tr><td class="rank">{medal(i)}</td><td>{who(r["user_id"])}</td><td>{bar(r["t"], ppeak)}</td>'
+               f'<td class="num">{esc(core.fmt_hours(r["t"]))}</td></tr>' for i, r in enumerate(rpl)]
+        out.append('<details><summary>За даними Steam · останні 14 днів</summary><div class="grid g2"><section class="card" aria-labelledby="g2-h"><h2 id="g2-h">🔥 Ігри за останні 2 тижні'
+                   '<span class="hint">дані Steam</span></h2>'
+                   + table("Ігри за 2 тижні", ["Місце", "Гра", "", "#Час", "#Гравців"], rtr) + '</section>'
+                   '<section class="card" aria-labelledby="g2p-h"><h2 id="g2p-h">🕹️ Хто найбільше грав за 2 тижні</h2>'
+                   + table("Гравці за 2 тижні", ["Місце", "Хто", "", "#Час"], rpr) + '</section></div></details><div class="stack"></div>')
     by_user: dict[int, list] = {}
     for r in links:
         by_user.setdefault(r["user_id"], []).append(r)
@@ -1305,13 +1337,13 @@ def pubg_recent_html(gid: int, uid: int) -> str:
     rc = core.pubg_recent(gid, uid)
     if not rc:
         return ""
-    tiles = "".join(f'<li class="{"pl-win" if x == 1 else "pl-top" if x <= 10 else ""}">{x}</li>' for x in rc["places"])
+    tiles = "".join(f'<li class="{"pl-win" if x == 1 else "pl-top" if 1 <= (x or 0) <= 10 else ""}">{x or "–"}</li>' for x in rc["places"])
     mates = "".join(
         "<li>" + (who(u) + ' <span class="muted">(' + esc(nm) + ")</span>" if u else esc(nm))
         + '<span class="num">' + esc(core.plural(c, "матч", "матчі", "матчів")) + "</span></li>"
         for nm, c, u in rc["mates"])
     n = core.plural(rc["n"], "матч", "матчі", "матчів")
-    avg = "#%.1f" % rc["avg_place"]
+    avg = core.pubg_avg(rc["avg_place"])
     kpis = (kpi("K/D", "%.2f" % rc["kd"], "топ-10: %d з %d" % (rc["top10"], rc["n"]))
             + kpi("Шкода за матч", "%.0f" % rc["damage"]) + kpi("Час виживання", core.fmt_mmss(rc["survived"])))
     return (f'<div class="stack"></div><h3>🎯 Останні {esc(n)} — середнє місце <b>{avg}</b></h3>'
@@ -1338,6 +1370,8 @@ def pubg_section(gid: int, uid: int, since: int, now: int, p: int) -> str:
                 + (f'<p class="muted small">{"рахується від прив’язки · " if st["partial"] and since else ""}'
                    f'хедшоти {a["headshots"] * 100 / max(a["kills"], 1):.0f}% кілів · підняв(-ла) друзів {a["revives"]} · '
                    f'найдальший кіл {a["longest"]:.0f} м</p>' if a["rounds"] else ""))
+    if st and st.get("unavailable"):
+        body = empty("Дані за період ще не підтверджено", "⏳")
     body += pubg_recent_html(gid, uid)
     return (f'<div class="stack"></div><section class="card" aria-labelledby="pb-h"><h2 id="pb-h">🍗 PUBG · {names}</h2>'
             f'{body}</section>')
@@ -1348,10 +1382,12 @@ async def pubg_page(request: Request):
     user, deny = await gate(request)
     if deny:
         return deny
-    return page("PUBG", pubg_html(guild_id(), period_arg(request)), user, "/pubg")
+    mp = request.query_params.get("mp", "")
+    mp = int(mp) if mp.isascii() and mp.isdigit() and len(mp)<7 else 1
+    return page("PUBG", pubg_html(guild_id(), period_arg(request), int(user["id"]),max(1,mp)), user, "/pubg")
 
 
-def pubg_html(gid: int, p: int) -> str:
+def pubg_html(gid: int, p: int, uid: int = 0, mp: int = 1) -> str:
     now = core.now_ts()
     since = core.since_for(p, now)
     out = [head(f"PUBG {PERIOD_IN[p]}", "Хто скільки грав, перемоги, топ-10, K/D і шкода", periods(p, "/pubg"))]
@@ -1364,6 +1400,8 @@ def pubg_html(gid: int, p: int) -> str:
     if not pubg.KEY or not links:
         return "".join(out) + f'<section class="card center-card"><span class="big" aria-hidden="true">🍗</span><p>{how}</p></section>'
 
+    out.append(pubgview.render(gid, uid, since, now, period=p, page=mp))
+
     def rows_for(rk):
         peak = rk[0][1]["rounds"] if rk else 1
         return [f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{bar(st["rounds"], peak)}</td>'
@@ -1374,7 +1412,7 @@ def pubg_html(gid: int, p: int) -> str:
         out.append(f'<section class="card" aria-labelledby="pt-h"><h2 id="pt-h">🏆 Гравці {PERIOD_IN[p]}</h2>'
                    + table("Гравці PUBG за період", cols, rows_for(rk)) + "</section>")
     else:
-        out.append(f'<section class="card">{empty("За цей період ще ніхто не грав. Нижче — за весь час.", "🍗")}</section>')
+        out.append(f'<section class="card">{empty("За цей період немає підтверджених результатів.", "🍗")}</section>')
     two = []   # останні 2 тижні — з матчів (саме стільки PUBG зберігає історію)
     for u in {r["user_id"] for r in links}:
         st = core.pubg_match_stats([r["account_id"] for r in links if r["user_id"] == u], now - 14 * core.DAY, now)
@@ -1385,8 +1423,9 @@ def pubg_html(gid: int, p: int) -> str:
         peak2 = two[0][1]["rounds"]
         rows2 = [f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{bar(st["rounds"], peak2)}</td>'
                  + "".join(f'<td class="num">{v}</td>' for v in pubg_nums(st))
-                 + f'<td class="num">#{st["avg_place"]:.1f}</td><td class="num">{core.fmt_mmss(st["avg_survived"])}</td></tr>'
+                 + f'<td class="num">{core.pubg_avg(st["avg_place"])}</td><td class="num">{core.fmt_mmss(st["avg_survived"])}</td></tr>'
                  for i, (u, st) in enumerate(two)]
+        two = [x for x in two if x[1]["avg_place"]]
         best = min(two, key=lambda x: x[1]["avg_place"]) if len(two) >= 2 else None
         note = (f'<p class="muted small">Найвище в середньому фінішує <b>{esc(dirs.name(best[0]))}</b> — #{best[1]["avg_place"]:.1f} ({esc(core.plural(best[1]["rounds"], "матч", "матчі", "матчів"))}). '
                 f'Рахується з матчів PUBG (вони зберігаються 14 днів).</p>' if best else "")
@@ -1470,10 +1509,10 @@ def cs_html(gid: int, p: int) -> str:
     if elo:
         trs = [f'<tr><td class="rank">{medal(i)}</td><td>{who(u)}</td><td>{faceit_badge(f)}</td>'
                f'<td class="num">{(("+" if f["d_elo"] >= 0 else "") + str(f["d_elo"])) if since and f["d_matches"] else "—"}</td>'
-               f'<td class="num">{f["matches"]}</td><td class="num">{f["wins"] * 100 / max(f["matches"], 1):.0f}%</td>'
+               f'<td class="num">{f["d_matches"]}</td><td class="num">{f["d_wins"]}</td>'
                f'<td class="num">{f["kd"]:.2f}</td><td class="num">{f["hs"]}%</td></tr>' for i, (u, f) in enumerate(elo)]
         out.append('<section class="card" aria-labelledby="fc-h"><h2 id="fc-h">🏆 FACEIT</h2>'
-                   + table("Рейтинг FACEIT", ["Місце", "Хто", "ELO", f"#Зміна {PERIOD_IN[p]}", "#Матчів", "#Перемог", "#K/D", "#HS"], trs)
+                   + table("Рейтинг FACEIT", ["Місце", "Хто", "ELO", f"#Зміна {PERIOD_IN[p]}", "#Матчів за період", "#Перемог за період", "#K/D за кар’єру", "#HS за кар’єру"], trs)
                    + "</section><div class=\"stack\"></div>")
     cols = ["Місце", "Хто", "", "#Матчів", "#Перемог", "#K/D", "#HS", "#MVP"]
 

@@ -38,6 +38,7 @@ import srvmon
 import kinorecs
 import musiccontrol
 import pubg
+import pubgdata
 import statham
 import steam
 import wot
@@ -3583,7 +3584,6 @@ MUSIC_PERIODS = [
 
 # ─── Steam ──────────────────────────────────────────────────────────────────
 
-game_open: dict[tuple[int, int, str], tuple[int, int]] = {}   # (guild, user, steam_id) → (id рядка в games, appid)
 LIBRARY_EVERY = 6 * 3600
 GAME_RESUME = 30 * 60    # бот лежав менше пів години — гру, що триває, продовжуємо, а не починаємо заново
 MAX_ACCOUNTS = 5
@@ -3592,61 +3592,27 @@ MAX_ACCOUNTS = 5
 @tasks.loop(seconds=90)
 async def steam_poll():
     """Раз на півтори хвилини: хто з прив'язаних у що грає (Steam), раз на 6 год — бібліотека з годинами."""
-    if not steam.KEY:
-        return
-    links = db.q("SELECT guild_id, user_id, steam_id, library_ts FROM steam_links")
+    links = db.q("SELECT guild_id, user_id, steam_id, library_ts, ts FROM steam_links")
     if not links:
         return
-    now = now_ts()
     async with httpx.AsyncClient() as client:
         try:
-            info = await steam.summaries(sorted({r["steam_id"] for r in links}), client)
-        except (httpx.HTTPError, steam.SteamError) as e:
-            log.warning("steam summaries failed: %s", e)
-            return
+            info = await steam.summaries(sorted({r["steam_id"] for r in links}), client) if steam.KEY else {}
+        except (httpx.HTTPError, steam.SteamError, ValueError, KeyError) as exc:
+            log.warning("steam summaries failed: %s", type(exc).__name__)
+            info = {}
+        now = now_ts()
+        steam.sync_games(db.c, links, info, now, bot.boot_last, GAME_RESUME)
         for r in links:
-            key = (r["guild_id"], r["user_id"], r["steam_id"])
-            p = info.get(r["steam_id"])
-            if p:
-                db.x("UPDATE steam_links SET persona=?, avatar=?, public=? WHERE guild_id=? AND user_id=? AND steam_id=?",
-                     (p["persona"], p["avatar"], int(p["public"]), *key))
-            playing = (p["appid"], p["game"]) if p and p["appid"] and p["game"] else None
-            if playing and key not in game_open and now - bot.boot_last < GAME_RESUME:
-                # після рестарту бота — продовжити гру, яка ще йде, а не починати відлік заново
-                old = db.q("SELECT id FROM games WHERE guild_id=? AND user_id=? AND appid=? AND end IS NULL"
-                           " ORDER BY start DESC LIMIT 1", (r["guild_id"], r["user_id"], playing[0]))
-                if old and old[0]["id"] not in {v[0] for v in game_open.values()}:
-                    game_open[key] = (old[0]["id"], playing[0])
-            cur = game_open.get(key)
-            if cur and (not playing or cur[1] != playing[0]):
-                db.x("UPDATE games SET end=? WHERE id=?", (now, cur[0]))
-                db.x("UPDATE steam_ach SET forever=-1 WHERE steam_id=? AND appid=?", (r["steam_id"], cur[1]))
-                game_open.pop(key)
-            if playing and key not in game_open:
-                rid = db.x("INSERT INTO games(guild_id, user_id, appid, name, start, end) VALUES(?, ?, ?, ?, ?, NULL)",
-                           (r["guild_id"], r["user_id"], playing[0], playing[1], now))
-                game_open[key] = (rid, playing[0])
-        # ігри, що лишились відкритими з минулого запуску й більше не йдуть, — закрити часом, коли бот ще працював
-        live_ids = {v[0] for v in game_open.values()}
-        for g in db.q("SELECT id FROM games WHERE end IS NULL"):
-            if g["id"] not in live_ids:
-                db.x("UPDATE games SET end = MAX(start, ?) WHERE id=?", (bot.boot_last, g["id"]))
-        for r in links:   # бібліотека — по одному акаунту, рідко
-            if now - (r["library_ts"] or 0) < LIBRARY_EVERY:
+            if r["steam_id"] not in info or now - (r["library_ts"] or 0) < LIBRARY_EVERY:
                 continue
             key = (r["guild_id"], r["user_id"], r["steam_id"])
             try:
                 games = await steam.library(r["steam_id"], client)
-            except (httpx.HTTPError, steam.SteamError) as e:
-                log.warning("steam library failed: %s", e)
-                break
-            db.x("UPDATE steam_links SET library_ts=? WHERE guild_id=? AND user_id=? AND steam_id=?", (now, *key))
-            if games is None:
+            except (httpx.HTTPError, steam.SteamError, ValueError, KeyError) as exc:
+                log.warning("steam library failed: %s", type(exc).__name__)
                 continue
-            db.x("DELETE FROM steam_library WHERE guild_id=? AND user_id=? AND steam_id=?", key)
-            db.c.executemany("INSERT INTO steam_library(guild_id, user_id, steam_id, appid, name, forever, two_weeks)"
-                             " VALUES(?, ?, ?, ?, ?, ?, ?)",
-                             [(*key, g["appid"], g["name"], g["forever"], g["two_weeks"]) for g in games])
+            steam.save_library(db.c, key, r["ts"], now, games)
 
 
 @steam_poll.before_loop
@@ -3850,11 +3816,7 @@ async def steam_unlink(inter: discord.Interaction, user: discord.Member | None =
         return await inter.response.send_message("Такого прив'язаного акаунта немає. Подивись `/steam list`.", ephemeral=True)
     now = now_ts()
     for sid in targets:
-        db.x("DELETE FROM steam_links WHERE guild_id=? AND user_id=? AND steam_id=?", (inter.guild_id, user.id, sid))
-        db.x("DELETE FROM steam_library WHERE guild_id=? AND user_id=? AND steam_id=?", (inter.guild_id, user.id, sid))
-        cur = game_open.pop((inter.guild_id, user.id, sid), None)
-        if cur:
-            db.x("UPDATE games SET end=? WHERE id=?", (now, cur[0]))
+        steam.unlink(db.c, (inter.guild_id, user.id, sid), now)
     await inter.response.send_message(
         f"✅ Відв'язано від {user.mention}: {plural(len(targets), 'акаунт', 'акаунти', 'акаунтів')}. "
         "Записані ігри лишаються в статистиці.", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -4152,22 +4114,34 @@ async def wot_snapshot(client: httpx.AsyncClient, accs: list[int]) -> None:
     known = {r["tank_id"] for r in db.q("SELECT tank_id FROM wot_vehicles")}
     for acc, a in info.items():
         db.x("UPDATE wot_links SET nickname=? WHERE account_id=?", (a["nickname"], acc))
-        last = db.q("SELECT battles FROM wot_snap WHERE account_id=? ORDER BY ts DESC LIMIT 1", (acc,))
-        if last and last[0]["battles"] == a["battles"]:
+        last = db.q("SELECT battles,ts FROM wot_snap WHERE account_id=? ORDER BY ts DESC LIMIT 1", (acc,))
+        if last and last[0]["battles"] == a["battles"] and (not a["battles"] or db.q(
+                "SELECT 1 FROM wot_tank_snap WHERE account_id=? AND ts=? LIMIT 1", (acc,last[0]["ts"]))):
             continue
-        db.x("INSERT OR REPLACE INTO wot_snap VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-             (acc, now, a["battles"], a["wins"], a["damage"], a["frags"], a["survived"], a["xp"], a["spotted"],
-              a["rating"], a["last_battle"]))
         try:
             tanks = await wot.tanks(acc, client)
         except (httpx.HTTPError, wot.WotError) as e:
-            log.warning("wot tanks failed: %s", e)
+            log.warning("wot tanks failed: %s", type(e).__name__)
+            continue
+        if not tanks and a["battles"]:
             continue
         prev = {r["tank_id"]: r["battles"] for r in db.q(
             "SELECT tank_id, battles FROM wot_tank_snap t WHERE account_id=? AND ts="
             "(SELECT MAX(ts) FROM wot_tank_snap WHERE account_id=t.account_id AND tank_id=t.tank_id)", (acc,))}
-        db.c.executemany("INSERT OR REPLACE INTO wot_tank_snap VALUES(?, ?, ?, ?, ?)",
-                         [(acc, tid, now, b, w) for tid, (b, w) in tanks.items() if prev.get(tid) != b])
+        if last and last[0]["battles"] == a["battles"] and all(prev.get(tid) == b for tid, (b, _) in tanks.items()):
+            continue
+        db.c.execute("SAVEPOINT wot_sample")
+        try:
+            db.x("INSERT OR REPLACE INTO wot_snap VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (acc, now, a["battles"], a["wins"], a["damage"], a["frags"], a["survived"], a["xp"], a["spotted"],
+                  a["rating"], a["last_battle"]))
+            db.c.executemany("INSERT OR REPLACE INTO wot_tank_snap VALUES(?, ?, ?, ?, ?)",
+                             [(acc, tid, now, b, w) for tid, (b, w) in tanks.items() if prev.get(tid) != b])
+        except Exception:
+            db.c.execute("ROLLBACK TO wot_sample")
+            raise
+        finally:
+            db.c.execute("RELEASE wot_sample")
         unknown = [tid for tid in tanks if tid not in known]
         if unknown:
             try:
@@ -4230,6 +4204,7 @@ def wot_period(gid: int, uid: int, since: int, now: int) -> dict | None:
             if not base:
                 base = db.q("SELECT * FROM wot_snap WHERE account_id=? ORDER BY ts LIMIT 1", (acc,))[0]
                 out["partial"] = True
+        out.setdefault("battle_limits", {})[acc] = cur["battles"] - (base["battles"] if base else 0)
         out["bases"][acc] = base["ts"] if base else 0
         for f in WOT_FIELDS:
             total[f] += cur[f]
@@ -4249,7 +4224,7 @@ def wot_tanks_period(gid: int, uid: int, period: dict) -> list[tuple[int, int, i
             b0 = db.q("SELECT battles, wins FROM wot_tank_snap WHERE account_id=? AND tank_id=? AND ts<=? "
                       "ORDER BY ts DESC LIMIT 1", (acc, r["tank_id"], base_ts)) if base_ts else []
             db_, dw = r["battles"] - (b0[0]["battles"] if b0 else 0), r["wins"] - (b0[0]["wins"] if b0 else 0)
-            if db_ > 0:
+            if db_ > 0 and db_ <= period.get("battle_limits", {}).get(acc, db_):
                 t = out.setdefault(r["tank_id"], [0, 0])
                 t[0] += db_
                 t[1] += dw
@@ -4501,26 +4476,7 @@ PUBG_MATCH_BATCH = 150    # нових матчів за прохід (ендп�
 
 
 async def pubg_sync_matches(client: httpx.AsyncClient, accs: list[str]) -> None:
-    """Підтягнути свіжі матчі прив'язаних гравців: місце, кіли, шкода, час виживання, з ким грав.
-    PUBG тримає матчі лише 14 днів — тому зберігаємо в себе."""
-    ids = await pubg.recent_match_ids(accs, client)
-    mine = set(accs)
-    want: dict[str, None] = {}
-    for acc, mids in ids.items():
-        for mid in mids:   # усі за 14 днів — для порівняння за тиждень / 2 тижні
-            want.setdefault(mid)
-    if not want:
-        return
-    have = {r["match_id"] for r in db.q(f"SELECT DISTINCT match_id FROM pubg_matches WHERE match_id IN "
-                                        f"({','.join('?' * len(want))})", list(want))}
-    for mid in [m for m in want if m not in have][:PUBG_MATCH_BATCH]:
-        m = await pubg.match(mid, client)
-        rows = [] if m is None else [
-            (mid, acc, m["ts"], m["mode"], m["map"], p["place"], m["teams"], p["kills"], p["damage"], p["survived"],
-             json.dumps(p["mates"], ensure_ascii=False)) for acc, p in m["players"].items() if acc in mine]
-        db.c.executemany("INSERT OR REPLACE INTO pubg_matches VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                         rows or [(mid, "", 0, "skip", "", None, 0, 0, 0, 0, "[]")])   # «skip» — щоб не тягнути знову
-        await asyncio.sleep(0.5)
+    await pubgdata.sync(db.c, client, accs, PUBG_MATCH_BATCH)
 
 
 @tasks.loop(minutes=30)
@@ -4532,10 +4488,17 @@ async def pubg_poll():
         async with httpx.AsyncClient() as client:
             try:
                 await pubg_snapshot(client, accs)
-                await asyncio.sleep(7)
+            except (httpx.HTTPError, pubg.PubgError, KeyError, ValueError) as exc:
+                log.warning("pubg snapshot failed: %s", type(exc).__name__)
+            await asyncio.sleep(7)
+            try:
                 await pubg_sync_matches(client, accs)
             except (httpx.HTTPError, pubg.PubgError, KeyError, ValueError) as e:
-                log.warning("pubg poll failed: %s", e)
+                log.warning("pubg poll failed: %s", type(e).__name__)
+
+
+def pubg_avg(value):
+    return f"#{value:.1f}" if value else "—"
 
 
 def pubg_recent(gid: int, uid: int, n: int = PUBG_RECENT) -> dict | None:
@@ -4554,8 +4517,8 @@ def pubg_recent(gid: int, uid: int, n: int = PUBG_RECENT) -> dict | None:
         for m in json.loads(r["mates"] or "[]"):
             mates[m] = mates.get(m, 0) + 1
     linked = {r["name"].lower(): r["user_id"] for r in db.q("SELECT name, user_id FROM pubg_links WHERE guild_id=?", (gid,))}
-    return {"n": k, "places": [r["place"] for r in rows], "avg_place": int(sum(r["place"] for r in rows) * 10 / k + 0.5) / 10,   # 17.45 → 17.5, як на pubg.op.gg
-            "wins": wins, "top10": sum(1 for r in rows if r["place"] <= 10),
+    return {"n": k, "places": [r["place"] for r in rows], "avg_place": int(sum(r["place"] or 0 for r in rows) * 10 / max(1,sum(bool(r["place"]) for r in rows)) + 0.5) / 10,   # 17.45 → 17.5, як на pubg.op.gg
+            "wins": wins, "top10": sum(1 for r in rows if 1 <= (r["place"] or 0) <= 10),
             "kd": sum(r["kills"] for r in rows) / max(k - wins, 1), "damage": sum(r["damage"] for r in rows) / k,
             "survived": sum(r["survived"] for r in rows) / k, "since": rows[-1]["ts"],
             "mates": [(name, cnt, linked.get(name.lower())) for name, cnt in
@@ -4568,7 +4531,7 @@ def fmt_mmss(sec: float) -> str:
 
 def pubg_places_line(places: list[int]) -> str:
     """Місця для Discord: 🍗 — перемога, **жирним** — топ-10."""
-    return " ".join("🍗" if p == 1 else (f"**{p}**" if p <= 10 else str(p)) for p in places)
+    return " ".join("🍗" if p == 1 else (f"**{p}**" if p <= 10 else str(p)) if p else "–" for p in places)
 
 
 @pubg_poll.before_loop
@@ -4591,9 +4554,9 @@ def pubg_match_stats(accs: list[str], since: int, now: int) -> dict | None:
         return None
     n = len(rows)
     out = dict.fromkeys(pubg.FIELDS, 0)
-    out.update(rounds=n, wins=sum(r["place"] == 1 for r in rows), top10=sum(r["place"] <= 10 for r in rows),
+    out.update(rounds=n, wins=sum(r["place"] == 1 for r in rows), top10=sum(1 <= (r["place"] or 0) <= 10 for r in rows),
                kills=sum(r["kills"] for r in rows), damage=sum(r["damage"] for r in rows))
-    out["avg_place"] = int(sum(r["place"] for r in rows) * 10 / n + 0.5) / 10
+    out["avg_place"] = int(sum(r["place"] or 0 for r in rows) * 10 / max(1,sum(bool(r["place"]) for r in rows)) + 0.5) / 10
     out["avg_survived"] = sum(r["survived"] for r in rows) / n
     return out
 
@@ -4607,8 +4570,17 @@ def pubg_period(gid: int, uid: int, since: int, now: int) -> dict | None:
         first = db.q(f"SELECT MIN(ts) t FROM pubg_matches WHERE account_id IN ({','.join('?' * len(accs))})"
                      " AND mode!='skip'", accs)[0]["t"]
         if first is not None:   # матчі вже збираються — період рахуємо з них (немає матчів = 0)
-            s["p"] = pubg_match_stats(accs, since, now) or dict.fromkeys(pubg.FIELDS, 0)
-            s["partial"] = first > since + DAY
+            marks = ",".join("?" * len(accs))
+            valid = db.q(f"SELECT COUNT(*) n FROM pubg_health WHERE account_id IN ({marks})"
+                         " AND status='ok' AND last_ok>=?", (*accs, now-5400))[0]["n"]
+            incomplete = valid < len(set(accs))
+            matches = pubg_match_stats(accs, since, now)
+            if matches or not incomplete:
+                s["p"] = matches or dict.fromkeys(pubg.FIELDS, 0)
+            s["unavailable"] = incomplete and not s["p"]["rounds"]
+            s["partial"] = incomplete or first > since + DAY
+        elif not s["p"]["rounds"]:
+            s["unavailable"] = True
     return s
 
 
@@ -4709,14 +4681,14 @@ async def pubg_stats(inter: discord.Interaction, user: discord.Member | None = N
         e.description = "Дані ще завантажуються (до 30 хв)."
         return await inter.followup.send(embed=e, ephemeral=True)
     if period:
-        e.add_field(name=_period_title(period, s["partial"]), value=pubg_line(s["p"]), inline=False)
+        e.add_field(name=_period_title(period, s["partial"]), value="Дані за період ще не підтверджено." if s.get("unavailable") else pubg_line(s["p"]), inline=False)
     a = s["all"]
     extra = (f"\nХедшоти {a['headshots'] * 100 / max(a['kills'], 1):.0f}% кілів · асисти {a['assists']} · "
              f"підняв(-ла) друзів {a['revives']} · найдальший кіл {a['longest']:.0f} м") if a["rounds"] else ""
     e.add_field(name="За весь час", value=pubg_line(a) + extra, inline=False)
     rc = pubg_recent(inter.guild_id, user.id)
     if rc:
-        e.add_field(name=f"🎯 Останні {plural(rc['n'], 'матч', 'матчі', 'матчів')} — середнє місце #{rc['avg_place']:.1f}",
+        e.add_field(name=f"🎯 Останні {plural(rc['n'], 'матч', 'матчі', 'матчів')} — середнє місце {pubg_avg(rc['avg_place'])}",
                     inline=False,
                     value=f"{pubg_places_line(rc['places'])}\n"
                           f"K/D **{rc['kd']:.2f}** · шкода **{rc['damage']:.0f}** · виживання **{fmt_mmss(rc['survived'])}**"

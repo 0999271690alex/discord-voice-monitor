@@ -1,0 +1,23 @@
+.gh-hub { margin-bottom:16px }
+.gh-hub .gh-card { min-width:0; overflow-wrap:anywhere }
+.gh-hub .gh-card h3 { margin:24px 0 10px; font-size:16px }
+.gh-game,.gh-person,.gh-person .who { display:flex; align-items:center; gap:12px; min-width:0; min-height:44px }
+.gh-game { color:var(--text); overflow-wrap:anywhere }
+.gh-game b { min-width:0 }
+.gh-game:focus-visible,.gh-person a:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.gh-person { justify-content:space-between; padding:4px 0; font-variant-numeric:tabular-nums }
+.gh-person + .gh-person,.gh-person + .gh-game { border-top:1px solid var(--line) }
+.gh-person > :last-child { max-width:48%; text-align:right; color:var(--text-2) }
+.gh-person .who span { white-space:normal; overflow-wrap:anywhere }
+.gh-total { display:block; font:700 clamp(24px,3vw,38px)/1.3 var(--display); letter-spacing:-.04em }
+.gh-history { list-style:none; padding:0; margin:0 }
+.gh-history > li { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px 12px }
+.gh-history > li + li { margin-top:14px; padding-top:14px; border-top:1px solid var(--line) }
+.gh-history small,.gh-history span { color:var(--text-2); font-size:14px; font-variant-numeric:tabular-nums }
+.gh-history > li > b,.gh-history > li > span { grid-column:1/-1 }
+@media (max-width:660px) {
+  .gh-history > li { grid-template-columns:minmax(0,1fr) }
+  .gh-person > :last-child { font-size:14px }
+  .gh-card { padding:16px }
+}
+.stats-mono .tbl-wrap{position:relative}
