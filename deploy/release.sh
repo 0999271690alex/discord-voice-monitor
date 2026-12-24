@@ -15,7 +15,7 @@ DIR=/opt/voice-monitor
 cd "$DIR" || exit 1
 G() { sudo -u voicemon env GIT_TERMINAL_PROMPT=0 git "$@"; }
 PY="$DIR/venv/bin/python"
-WEB_ONLY='^(web|musicview|musiccontrol|ytm_public|kinoweb|kinonew|kinofun|kinoguide|bdayweb|gamelinks|adminbot)\.py$|^static/|^tests/|^deploy/|^tvapp/|\.md$|^kino_worker\.py$'
+WEB_ONLY='^(web|musicview|musiccontrol|ytm_public|kinoweb|kinonew|kinofun|kinoguide|bdayweb|gamelinks|adminbot|kinospeed|roomspeed)\.py$|^static/|^tests/|^deploy/|^tvapp/|\.md$|^kino_worker\.py$'
 
 say() { echo "▸ $*"; }
 die() { echo "✗ $*"; exit 1; }

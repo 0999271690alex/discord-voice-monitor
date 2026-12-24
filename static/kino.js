@@ -655,7 +655,7 @@ function kinoSeekSteps(seekBy) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     var tag = (e.target || {}).tagName || '';
     if (/INPUT|SELECT|TEXTAREA/.test(tag) || (e.target && e.target.isContentEditable)) return;
-    if (e.target && e.target.closest && e.target.closest('.k-qual')) return;          // меню якості само обробляє стрілки й пробіл
+    if (e.target && e.target.closest && e.target.closest('.k-qual, .k-spd')) return;          // меню якості само обробляє стрілки й пробіл
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       e.stopPropagation();                            // обробити до нативних кнопок Chrome
@@ -1024,9 +1024,16 @@ function kinoSeekSteps(seekBy) {
     });
   }
 
+  // «Перевірити швидкість всім» — блок під кнопками кімнати (kinospeed.js)
+  var spd = window.knRoomSpeed && window.WebSocket && roomBtn && roomBtn.parentNode ? window.knRoomSpeed({
+    after: roomBtn.parentNode, send: function (o) { return send(o); }, toast: toast,
+    playing: function () { return !v.paused && !v.ended; }, me: function () { return me; }, iid: function () { return iid; }
+  }) : null;
+
   function onMsg(e) {
     var d;
     try { d = JSON.parse(e.data); } catch (x) { return; }
+    if (spd && spd.on(d)) return;
     if (d.t === 'pong') { rtt = performance.now() - d.c; return; }
     if (d.t === 'welcome') { myCid = d.cid; return; }
     if (d.t === 'rate_unsupported') { toast('У когось у кімнаті стара версія, тому швидкість перегляду не змінити. Хай оновить сайт або програму.'); return; }
@@ -1093,8 +1100,9 @@ function kinoSeekSteps(seekBy) {
     s.onopen = function () {
       retry = 0;
       lastMsg = performance.now();
+      if (spd) spd.reset();
       send({ t: 'hello', pos: v.currentTime > 1 ? v.currentTime : resume, playing: !!(st && st.playing),
-        auto_next_v1: true, rate_v1: true, follow_episodes: followsEpisodes });
+        auto_next_v1: true, rate_v1: true, speed_v1: !!spd, follow_episodes: followsEpisodes });
       send({ t: 'ping', c: performance.now() });
       clearInterval(pingTimer);
       pingTimer = setInterval(function () {
@@ -1123,6 +1131,7 @@ function kinoSeekSteps(seekBy) {
     roomBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     roomBtn.textContent = on ? '👥 Разом' : '👤 Сам(-а)';
     refreshFollow();
+    if (spd) spd.show(on);
     if (on) connect();
     else { st = null; clearTimeout(retryTimer); drop(); v.defaultPlaybackRate = 1; setPR(1); rateShow(); over.hidden = true; showPeers([]); showHist([]); }
   }
@@ -1639,7 +1648,7 @@ function kinoSeekSteps(seekBy) {
     toggle();
   });
   document.addEventListener('keydown', function (e) {
-    if (!info || /INPUT|SELECT|TEXTAREA/.test((e.target || {}).tagName || '')) return;
+    if (!info || /INPUT|SELECT|TEXTAREA/.test((e.target || {}).tagName || '') || (e.target && e.target.closest && e.target.closest('.k-spd'))) return;
     if (e.key === ' ' || e.key === 'k') { e.preventDefault(); toggle(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); seekStep(1); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); seekStep(-1); }
@@ -1656,11 +1665,21 @@ function kinoSeekSteps(seekBy) {
   }
 
   // ── Кімната: той самий протокол, що в програмі й кінозалі ──
+  var spd = window.knRoomSpeed ? window.knRoomSpeed({
+    after: peersEl, send: function (o) { if (!ws || ws.readyState !== 1) return false; send(o); return true; }, toast: toast,
+    playing: function () { return !v.paused && !v.ended; }, me: function () { return me; }, iid: function () { return 0; }
+  }) : null;
+  if (spd) spd.show(false);                              // з'являється, коли людина в кімнаті (натиснула «Дивитись тут»)
   function connect() {
     var gen = ++wsGen;
     if (ws) { ws.onclose = ws.onmessage = ws.onopen = null; try { ws.close(); } catch (x) {} }
     ws = new WebSocket(location.origin.replace(/^http/, 'ws') + info.ws);
-    ws.onopen = function () { if (gen !== wsGen) return; retry = 0; send({t: 'hello', pos: pos()}); ping(); };
+    ws.onopen = function () {
+      if (gen !== wsGen) return;
+      retry = 0;
+      if (spd) { spd.reset(); spd.show(true); }
+      send({t: 'hello', pos: pos(), speed_v1: !!spd}); ping();
+    };
     ws.onmessage = function (e) { if (gen === wsGen) onMsg(JSON.parse(e.data)); };
     ws.onclose = function (e) {
       if (gen !== wsGen) return;
@@ -1673,6 +1692,7 @@ function kinoSeekSteps(seekBy) {
   setInterval(ping, 10000);
   function onMsg(d) {
     if (d.t === 'pong') { rtt = now() - d.c; return; }
+    if (spd && spd.on(d)) return;
     if (d.t !== 'state') return;
     var half = (rtt > 0 ? rtt : 150) / 2000;           // першої відповіді на ping ще нема — типова затримка
     st = {playing: d.playing, pos: d.pos, recv: now(), hold: (+d.hold || 0) - half};

@@ -1125,6 +1125,8 @@ def kpage(title: str, body: str, user: dict | None, status: int = 200, player: b
         extra += f'<script src="{W.asset("hls.min.js")}" defer></script>'
     if not plain:                                    # банер «стара програма» (kino.js); без входу нема куди вести «Оновити»
         extra += f'<meta name="kn-app-latest" content="{APP_LATEST}">'
+    if not plain:                                    # вимір швидкості: сторінка /kino/speed і «перевірити всім» у кімнаті
+        extra += f'<script src="{W.asset("kinospeed.js")}" defer></script>'
     extra += f'<script src="{W.asset("kino.js")}" defer></script>'
     doc = resp.body.decode().replace("</head>", extra + "\n</head>", 1)
     if uid or plain:
@@ -2226,6 +2228,9 @@ class Room:
         self.auto_next_peers: set[WebSocket] = set()
         self.follow_episode_peers: set[WebSocket] = set()
         self.rate_peers: set[WebSocket] = set()      # клієнти, що розуміють спільну швидкість
+        self.speed_peers: set[WebSocket] = set()     # клієнти, що вміють «перевірити швидкість всім»
+        self.speed_cids: dict[WebSocket, int] = {}
+        self.speed = None                            # roomspeed.Session, коли хтось почав перевірку
         self.last_episode_change: tuple | None = None
         self.auto_next_at = -1e9
         self.pending = 0                       # з'єднання, що ще очікують hello
@@ -2304,6 +2309,8 @@ class Room:
             self.auto_next_peers.discard(ws)
             self.follow_episode_peers.discard(ws)
             self.rate_peers.discard(ws)
+            self.speed_peers.discard(ws)
+            self.speed_cids.pop(ws, None)
 
 
 rooms: dict[tuple, Room] = {}
@@ -2510,6 +2517,9 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 playing = reserved[2] if valid else hello.get("playing") is True
                 room.playing, room.pos, room.at, room.by = (playing, start, time.monotonic(), 0)
         room.peers[ws] = uid
+        if hello.get("speed_v1") is True:
+            room.speed_peers.add(ws)
+            room.speed_cids[ws] = cid
         if hello.get("rate_v1") is True:
             room.rate_peers.add(ws)
         elif live and room.rate != 1.0:                  # старий клієнт не вміє швидкість — повертаємо кімнату на ×1
@@ -2520,6 +2530,8 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 room.follow_episode_peers.add(ws)
         await ws.send_json({"t": "welcome", "cid": cid})
         await room.broadcast("join")
+        if room.speed:
+            await room.speed.greet(ws, uid)
         rooms_save(force=True)
         if live:
             kinofun.live_update(iid, n, room, force=True)
@@ -2546,6 +2558,9 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                     await ws.send_json(room.state("sync"))
                 if t in ("play", "pause", "seek"):     # але кажемо плеєру, що дію відкинуто: він чекає її відлуння
                     await ws.send_json({"t": "drop", "a": t, "cid": cid})
+                continue
+            if isinstance(t, str) and t.startswith("speed_"):
+                await room_speed(room, ws, uid, cid, key, d)
                 continue
             if t == "follow_episodes":
                 if ws in room.auto_next_peers and d.get("enabled") is True:
@@ -2698,6 +2713,11 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
         room.auto_next_peers.discard(ws)
         room.follow_episode_peers.discard(ws)
         room.rate_peers.discard(ws)
+        if ws in room.speed_peers:
+            room.speed_peers.discard(ws)
+            room.speed_cids.pop(ws, None)
+        if room.speed:
+            await room.speed.left(ws, uid, cid)
         if live and not restarting:
             try:
                 roomlog(iid, n, uid, "leave", room.now_pos())
@@ -2713,6 +2733,38 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 rooms_save(force=True, drop=key)       # усі розійшлись самі — забуваємо
         if live:
             kinofun.live_update(iid, n, room, force=True)
+
+
+async def room_speed(room: Room, ws: WebSocket, uid: int, cid: int, key: tuple, d: dict) -> None:
+    """«Перевірити швидкість всім»: черга — roomspeed.py, вимір і ліміти — kinospeed.py."""
+    if room.speed is None:
+        if d.get("t") != "speed_start":
+            return
+
+        async def need(iid=None):
+            return await room_bitrate(key, iid)
+        room.speed = roomspeed.Session(room, kinospeed, W.dirs.name, need)
+    await roomspeed.handle(room.speed, ws, uid, cid, d)
+
+
+async def room_bitrate(key: tuple, iid=None) -> float | None:
+    """Скільки Мбіт/с треба на фільм кімнати (із запасом 20 %); None — невідомо, не вгадуємо.
+    iid — версія (4K/1080p), яку дивиться саме ця людина; беремо лише з тієї ж групи."""
+    first, n = key
+    try:
+        if isinstance(first, str):                      # роздача: оригінал файлу — розмір і тривалість
+            v = next((v for v in await seed_videos(first[1:]) if v["i"] == n), None)
+            dur = float((await seedweb.probe(v["path"]))["dur"] or 0) if v else 0
+            bps = v["size"] * 8 / dur * 1.2 if v and dur > 0 else 0
+        else:
+            iid = iid if type(iid) is int and 0 < iid < 2**31 and primary_id(iid, n) == first else first
+            it = item(iid)
+            f = next((x for x in meta_of(it).get("files", []) if x.get("n") == n), None) if it else None
+            bps = real_bandwidth(os.path.join(LIB, f"k{iid}", str(n)), f.get("duration")) if f else 0
+    except Exception:  # noqa: BLE001 — без бітрейту перевірка все одно корисна
+        core.log.exception("kino room speed: бітрейт %s", key)
+        return None
+    return round(bps / 1e6, 1) if bps else None
 
 
 def clamp(v) -> float:
@@ -3724,4 +3776,5 @@ import kinoguide  # noqa: E402,F401 — довідник «Що означає �
 import seedweb  # noqa: E402,F401 — роздача в браузері «Разом» (звук на льоту)
 import kinotmdb  # noqa: E402 — реакції, бажане, рулетка, «хто дивиться» (маршрути реєструються при імпорті)
 import kinonew  # noqa: E402 — новий вигляд (макет F): меню зліва, Афіша, списки, пошук з TMDB
-import kinospeed  # noqa: E402,F401 — «Тест швидкості» і його статистика (/kino/speed*)
+import kinospeed  # noqa: E402 — «Тест швидкості» і його статистика (/kino/speed*)
+import roomspeed  # noqa: E402 — «Разом»: перевірка швидкості всій кімнаті

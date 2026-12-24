@@ -532,6 +532,22 @@ html.kg-wide .kg-sec > summary::after { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .kg-sec > summary::after { transition: none; } }
 details.k-hist[hidden] { display: none; }
+/* «Разом»: перевірка швидкості всім (kinospeed.js) */
+.k-spd summary { min-height: 32px; line-height: 32px; }
+.kn-pl .k-spd { padding: 0 12px; }
+.k-spd p { margin: 8px 0; line-height: 1.45; }
+.k-spd-msg:empty { display: none; }
+.k-spd [hidden] { display: none; }
+.k-spd-row { display: flex; flex-wrap: wrap; margin: 4px -4px; }
+.k-spd-row .k-btn, .kn-main .k-spd-row .k-btn { min-height: 44px; margin: 4px; justify-content: center; }
+.k-spd .k-spd-pri { background: var(--k-accent); border-color: var(--k-accent); color: var(--k-ink); }
+.k-spd .k-btn:focus-visible, .k-spd summary:focus-visible { outline: 3px solid var(--k-accent); outline-offset: 2px; }
+.k-spd-list { list-style: none; margin: 8px 0; padding: 0; }
+.k-spd-list li { display: flex; flex-wrap: wrap; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--k-line2); border-bottom: 0; }
+.k-spd-list b { margin-right: 12px; overflow-wrap: anywhere; }
+.k-spd-list span { color: var(--k-t2); }
+.k-spd-list .k-spd-ok span { color: var(--k-accent); }
+.k-spd-list .k-spd-edge span, .k-spd-list .k-spd-low span { color: inherit; font-weight: 700; }
 
 /* ТВ: пошук ліворуч під назвою — пульт іде зверху вниз: пошук → постери, без «виходу» з поля */
 .tv .head { flex-direction: column; align-items: flex-start; justify-content: flex-start; }

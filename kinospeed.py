@@ -65,6 +65,7 @@ _active: dict[str, dict] = {}          # tid → стан тесту
 _starts: dict[int, list[float]] = {}   # uid → коли починав тести (пам'ять; після перезапуску добираємо з таблиці)
 _ipbytes: dict[str, list[list]] = {}   # ip → [[ts, байти]] фактично віддані за добу
 _ipbaseline: dict[str, list[list]] = {}  # збережені до першої перевірки процесу
+_done: dict[str, tuple] = {}           # tid → (uid, mbps, коли почався): серверний результат для кімнати «Разом»
 
 
 # ─── Геолокація (офлайн) ────────────────────────────────────────────────────
@@ -131,7 +132,33 @@ def place(country: str, region: str, city: str) -> str:
 
 
 # ─── Облік і ліміти ─────────────────────────────────────────────────────────
+def busy() -> bool:
+    """Чи міряє сайт когось зараз (кімната «Разом» пускає своїх по одному, коли канал вільний)."""
+    _prune(time.time())
+    return bool(_active)
+
+
+def release(uid: int, since_mono: float) -> None:
+    """Черга кімнати скінчилась без результату: спиняємо віддачу й звільняємо місце. Ліміти вже враховані."""
+    for t, s in list(_active.items()):
+        if s["uid"] == uid and s.get("mono", 0) >= since_mono:
+            s["done"] = True
+            del _active[t]
+
+
+def result_for(tid: str, uid: int, since_mono: float):
+    """Мбіт/с завершеного тесту цієї людини, почата не раніше since_mono; інакше None. Один раз."""
+    r = _done.get(tid)
+    if not r or r[0] != uid or r[2] < since_mono:
+        return None
+    del _done[tid]
+    return r[1]
+
+
 def _prune(now: float) -> None:
+    for t, r in list(_done.items()):
+        if time.monotonic() - r[2] > 300:
+            del _done[t]
     for t, s in list(_active.items()):
         if now - s["ts"] > TEST_TTL:
             s["done"] = True
@@ -217,9 +244,10 @@ async def speed_start(request: Request):
     _prune(now)
     d = _deny(uid, ip, now)
     if d:
-        return _no_store({"ok": False, "msg": d[0], "retry": int(d[1])}, 429, **{"Retry-After": str(max(1, int(d[1])))})
+        why = "busy" if d[1] <= 30 else "limit"        # кімнаті «Разом»: зачекати чи вже ліміт
+        return _no_store({"ok": False, "msg": d[0], "retry": int(d[1]), "why": why}, 429, **{"Retry-After": str(max(1, int(d[1])))})
     tid = secrets.token_urlsafe(12)
-    _active[tid] = {"uid": uid, "ip": ip, "ts": now, "promised": 0, "dl": 0, "bytes": 0, "t_first": None, "t_last": None,
+    _active[tid] = {"uid": uid, "ip": ip, "ts": now, "mono": time.monotonic(), "promised": 0, "dl": 0, "bytes": 0, "t_first": None, "t_last": None,
                     "open": 0, "done": False, "lan": bool(request.scope.get("lan_client")), "ua": _ua_kind(request)}
     _starts.setdefault(uid, []).append(now)
     return _no_store({"ok": True, "tid": tid, "streams": STREAMS, "mb": STREAM_MB})
@@ -298,6 +326,7 @@ async def speed_result(request: Request):
     core.db.x("INSERT INTO speed_tests(ts, uid, ip, country, region, city, mbps, bytes, ms, lan, ua_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
               (now, uid, ip, g["country"], g["region"], g["city"], mbps, s["bytes"], int(dur * 1000), 1 if s["lan"] else 0, s["ua"]))
     core.db.x("DELETE FROM speed_tests WHERE ts<?", (now - KEEP_DAYS * 86400,))      # старе прибираємо тут же, без окремого потоку
+    _done[tid] = (uid, mbps, s.get("mono", 0))
     return _no_store({"ok": True, "mbps": mbps})
 
 
@@ -397,8 +426,7 @@ async def speed_page(request: Request):
             + '<p><button type="button" class="kn-btn kn-pri kn-spgo" id="knspgo" data-start>Перевірити</button></p>'
             + '<noscript><p class="muted">Для тесту потрібен JavaScript.</p></noscript></section>'
             + ts
-            + (f'<p class="kn-hint"><a href="/kino/speed/stats">Статистика швидкості ›</a></p>' if adm else "")
-            + f'<script src="{W.asset("kinospeed.js")}" defer></script>')
+            + (f'<p class="kn-hint"><a href="/kino/speed/stats">Статистика швидкості ›</a></p>' if adm else ""))
     return K.kpage("Тест швидкості", body, user)
 
 

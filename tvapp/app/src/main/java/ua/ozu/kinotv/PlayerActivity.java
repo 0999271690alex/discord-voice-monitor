@@ -913,6 +913,11 @@ public class PlayerActivity extends Activity {
             return;
         }
         if ("welcome".equals(t)) { myCid = d.optInt("cid", 0); return; }
+        if ("speed".equals(t)) {                             // «Разом»: чийсь результат перевірки швидкості
+            String note = d.optString("note");
+            if (!note.isEmpty()) toast(note);
+            return;
+        }
         if (!"state".equals(t)) return;
         boolean playing = d.optBoolean("playing");
         // hold (нові сервери): годинник кімнати стоїть на pos ще hold с від відправки; до нас лист ішов ~rtt/2.
