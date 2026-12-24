@@ -11,7 +11,7 @@ import httpx
 import pubg
 
 log = logging.getLogger(__name__)
-LIMIT = 32 * 1024 * 1024
+LIMIT = 48 * 1024 * 1024  # Реальний матч із 6667 атаками займає 34 379 170 байтів.
 FAILURES = (httpx.HTTPError, pubg.PubgError, TimeoutError, ValueError, KeyError, TypeError, AttributeError)
 
 
