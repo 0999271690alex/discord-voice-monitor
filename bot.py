@@ -2435,8 +2435,9 @@ async def roles_disable(inter: discord.Interaction):
                 await role.delete(reason=f"/roles disable від {inter.user}")
                 deleted += 1
             except discord.HTTPException:
-                pass
-    db.x("DELETE FROM auto_roles WHERE guild_id=?", (inter.guild_id,))
+                continue          # роль лишилась на сервері — запис теж, щоб потім не завести її двійника
+        # забуваємо лише ролі тижня: ролі досягнень, рівнів та іменинника лишаються й надалі наші
+        db.x("DELETE FROM auto_roles WHERE guild_id=? AND key=?", (inter.guild_id, d.key))
     await inter.followup.send(f"✅ Ролі тижня вимкнено, видалено {deleted} ролей.", ephemeral=True)
 
 

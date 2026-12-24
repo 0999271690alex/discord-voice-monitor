@@ -2816,12 +2816,20 @@ async def kino_login(request: Request):
 {err}{nick}{people}{note}</div>""", None)
 
 
+LOGIN_BODY_MAX = 4096
+
+
 @app.post("/kino/login")
 async def kino_login_start(request: Request):
     REQ.set(request)                                 # UA ТВ → сторінки входу для пульта
     if not same_origin(request):
         return RedirectResponse("/kino/login", status_code=303)
-    form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")[:2000]).items()}
+    body = bytearray()          # ще ніхто не увійшов, а форма крихітна: чужі мегабайти в пам'ять не читаємо
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > LOGIN_BODY_MAX:
+            return RedirectResponse("/kino/login", status_code=303)
+    form = {k: v[0] for k, v in parse_qs(body.decode(errors="replace")).items()}
     nxt = "/" if form.get("next") == "/" else "/kino"          # куди після входу: статистика або кінозал
     back = login_back(nxt)
     if not secrets.compare_digest(str(form.get("csrf", "")), request.session.get("kcsrf", "") or "-"):
