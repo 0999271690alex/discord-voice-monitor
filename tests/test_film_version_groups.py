@@ -310,14 +310,17 @@ class ContinueCardsTests(unittest.TestCase):
         self.db.c.execute("ALTER TABLE kino_items ADD COLUMN title TEXT")
         self.db.c.execute("UPDATE kino_items SET title='T'")
         tree = ast.parse((ROOT / "kinonew.py").read_text(encoding="utf-8"))
-        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_continue_html")
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                 and n.name in ("_continue_html", "_is_hidden", "_hide_ids")]
+        self.db.c.execute("CREATE TABLE kino_hidden(uid INTEGER, item_id INTEGER, ts INTEGER, PRIMARY KEY(uid, item_id))")
         K = SimpleNamespace(
             done_sql=lambda a="w": "0", item=lambda i: (self.db.q("SELECT * FROM kino_items WHERE id=?", (i,)) or [None])[0],
             version_group=self.k.version_group, movie_n=self.k.movie_n, is_done=self.k.is_done,
             meta_of=self.k.meta_of, ep_label=lambda f, n: "", poster_html=lambda it, c="": "", fmt_time=lambda s: str(int(s)))
         ns = {"core": SimpleNamespace(db=self.db), "K": K, "esc": str, "on_tv": lambda: False,
-              "kino_engine": SimpleNamespace(group_key=lambda it: it["id"]), "_next_up": lambda *a: []}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), "<cont>", "exec"), ns)
+              "kino_engine": SimpleNamespace(group_key=lambda it: it["id"]), "_next_up": lambda *a: [],
+              "_hide_form": lambda iid, title: ""}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), "<cont>", "exec"), ns)
         self.cont = ns["_continue_html"]
 
     def test_one_card_per_group_with_freshest_progress(self):

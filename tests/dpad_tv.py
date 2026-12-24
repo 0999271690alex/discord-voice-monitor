@@ -525,7 +525,8 @@ def check_page(R: Run, name: str, path: str, expect: dict) -> dict:
 
     def landed(n, sym):
         """Перевірки елемента, на який потрапили: у списку цілей, справжня дія, видимий, у межах екрана."""
-        if n["id"] not in byid and n["id"] not in visited:
+        # «Прибрати» під карткою «Продовжити» з'являється лише разом із фокусом картки, тож у початковому списку його нема
+        if n["id"] not in byid and n["id"] not in visited and not n["txt"].startswith("Прибрати з «Продовжити»"):
             P.append(f"{sym} вивело на елемент поза списком цілей: {fmt(n)}")
         if not n["real"]:
             P.append(f"{sym} вивело на декоративний елемент: {fmt(n)}")
@@ -1235,6 +1236,18 @@ def check_afisha_cards(R: Run) -> list[str]:
     """Афіша: «Продовжити» і «Зараз дивляться друзі» → KinoTV.play; після повернення з плеєра фокус на тій самій картці."""
     P: list[str] = []
     R.load("/kino")
+    card = R.c.ev("window.__dp.focusSel('a.kn-cont', 0)")
+    R.settle()
+    R.press("ArrowDown")
+    R.settle()
+    btn = R.cur()
+    R.press("ArrowUp")
+    R.settle()
+    back = R.cur()
+    if not card or not btn or not btn["txt"].startswith("Прибрати з «Продовжити»"):
+        P.append(f"↓ з картки «Продовжити» → {fmt(btn)}, а має бути «Прибрати»")
+    if not card or not back or back["id"] != card["id"]:
+        P.append(f"↑ з «Прибрати» → {fmt(back)}, а має бути та сама картка")
     for sel, what in (("a.kn-cont[data-iid]", "Продовжити"), ("a.kn-live[data-iid]", "Зараз дивляться друзі")):
         c = R.c.ev(f"window.__dp.focusSel('{sel}', 0)")
         if not c:

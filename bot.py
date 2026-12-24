@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -2032,6 +2033,55 @@ def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[i
     return out
 
 
+# ліміти Discord (із запасом): значення поля, опис embed, увесь embed, текст у LayoutView
+FIELD_MAX, DESC_MAX, EMBED_MAX, LAYOUT_MAX = 1000, 4000, 5900, 3800
+
+
+def chunk_lines(items: list[str], limit: int, sep: str = "\n") -> list[str]:
+    """Склеїти пункти в шматки не довші за limit. Пункт не ріжеться, якщо сам влазить у ліміт."""
+    out: list[str] = []
+    cur = ""
+    for item in items:
+        while len(item) > limit:                       # задовгий сам по собі — ріжемо по рядку
+            cut = item.rfind("\n", 1, limit + 1)
+            cut = cut if cut > 0 else limit
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.append(item[:cut])
+            item = item[cut:].lstrip("\n")
+        if not item:
+            continue
+        if cur and len(cur) + len(sep) + len(item) > limit:
+            out.append(cur)
+            cur = item
+        else:
+            cur = cur + sep + item if cur else item
+    if cur:
+        out.append(cur)
+    return out
+
+
+def pack_fields(embeds: list[discord.Embed], fields: list[tuple[str, str]]) -> list[discord.Embed]:
+    """Дописати поля в останній embed; не влазить — починається новий (кожен піде окремим повідомленням)."""
+    for name, value in fields:
+        e = embeds[-1]
+        spare = len(e.footer.text or "") if e.footer else 0
+        if len(e) + spare + len(name) + len(value) > EMBED_MAX or len(e.fields) >= 25:
+            e = discord.Embed(color=e.color)
+            embeds.append(e)
+        e.add_field(name=name, value=value, inline=False)
+    return embeds
+
+
+async def send_embeds(inter: discord.Interaction, embeds: list[discord.Embed], **last) -> None:
+    """Кожен embed — окреме повідомлення (6000 — ліміт на все повідомлення); last (кнопки) — під останнім."""
+    none = discord.AllowedMentions.none()
+    for i, e in enumerate(embeds):
+        send = inter.followup.send if i else inter.response.send_message
+        await send(embed=e, allowed_mentions=none, **(last if i == len(embeds) - 1 else {}))
+
+
 @dataclass
 class RoleDef:
     key: str
@@ -2320,23 +2370,26 @@ async def rotate_and_announce(guild: discord.Guild, manual: bool) -> tuple[list,
 roles_group = app_commands.Group(name="roles", description="Ролі тижня за статистикою", guild_only=True)
 
 
-@roles_group.command(name="list", description="Хто зараз носить яку роль і за що її дають")
-async def roles_list(inter: discord.Interaction):
-    g = inter.guild
-    s = db.settings(g.id)
+def roles_list_embeds(guild: discord.Guild) -> list[discord.Embed]:
+    s = db.settings(guild.id)
     e = discord.Embed(color=ACCENT, title="🎭 Ролі тижня")
     if not s or not s["roles_enabled"]:
         e.description = "Ролі вимкнені. Адмін може увімкнути: `/roles enable`."
     lines = []
     for d in ROLE_DEFS:
-        role = role_for(g, d.key)
+        role = role_for(guild, d.key)
         holder = role.members[0].mention if role and role.members else "—"
         lines.append(f"**{d.name}** → {holder}\n-# {d.rule}")
-    e.add_field(name="Ролі", value="\n".join(lines[:7]), inline=False)
-    e.add_field(name="​", value="\n".join(lines[7:]), inline=False)
-    e.set_footer(text=f"Рахується за останні {ROLE_WINDOW} днів · ротація {SUMMARY_WHEN} · "
-                      "не хочеш ролей — /roles optout")
-    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+    fields = [("\u200b" if i else "Ролі", v) for i, v in enumerate(chunk_lines(lines, FIELD_MAX))]
+    embeds = pack_fields([e], fields)
+    embeds[-1].set_footer(text=f"Рахується за останні {ROLE_WINDOW} днів · ротація {SUMMARY_WHEN} · "
+                               "не хочеш ролей — /roles optout")
+    return embeds
+
+
+@roles_group.command(name="list", description="Хто зараз носить яку роль і за що її дають")
+async def roles_list(inter: discord.Interaction):
+    await send_embeds(inter, roles_list_embeds(inter.guild))
 
 
 @roles_group.command(name="refresh", description="Перерахувати ролі зараз")
@@ -3042,13 +3095,10 @@ def daily_records(g: discord.Guild) -> None:
             update_record(g, "longest_streak", best, uid, y0)
 
 
-@bot.tree.command(name="achievements", description="Досягнення — свої або чужі")
-@app_commands.describe(user="Чиї досягнення (за замовчуванням — твої)")
-@app_commands.guild_only()
-async def achievements_cmd(inter: discord.Interaction, user: discord.Member | None = None):
-    user = user or inter.user
-    have = earned(inter.guild_id, user.id)
-    fakes = fake_achs(inter.guild_id, user.id)
+def achievements_embeds(gid: int, user) -> list[discord.Embed]:
+    """Картка досягнень; що не влазить в один embed, переїжджає в наступні."""
+    have = earned(gid, user.id)
+    fakes = fake_achs(gid, user.id)
     best = min((TIER_ORDER.index(ACH_BY_KEY[k].tier) for k in have if k in ACH_BY_KEY), default=None)
     e = discord.Embed(color=TIERS[TIER_ORDER[best]][2] if best is not None else ACCENT,
                       title=f"🏅 Досягнення — {user.display_name} ({len(have)}/{len(ACHIEVEMENTS)})")
@@ -3064,9 +3114,23 @@ async def achievements_cmd(inter: discord.Interaction, user: discord.Member | No
             locked.append(f"🔒 {ach_label(a)} — {a.desc}")
     if fakes:
         e.title += f" · 🎭 {len(fakes)} фальшивих"
-    e.description = (f"{tier_counts(have)}\n\n" + "\n".join(got)) if got else "Поки жодного. Час заходити у войс 🎧"
-    e.add_field(name="Ще попереду", value="\n".join(locked)[:1024] or "Зібрано все! 🤯", inline=False)
-    await inter.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none(), **site(f"/u/{user.id}", "🏅 Усі досягнення на сайті"))
+    if got:
+        pages = chunk_lines([tier_counts(have) + "\n", *got], DESC_MAX)
+    else:
+        pages = ["Поки жодного. Час заходити у войс 🎧"]
+    e.description = pages[0]
+    embeds = [e] + [discord.Embed(color=e.color, description=p) for p in pages[1:]]
+    ahead = chunk_lines(locked, FIELD_MAX) or ["Зібрано все! 🤯"]
+    return pack_fields(embeds, [("\u200b" if i else "Ще попереду", v) for i, v in enumerate(ahead)])
+
+
+@bot.tree.command(name="achievements", description="Досягнення — свої або чужі")
+@app_commands.describe(user="Чиї досягнення (за замовчуванням — твої)")
+@app_commands.guild_only()
+async def achievements_cmd(inter: discord.Interaction, user: discord.Member | None = None):
+    user = user or inter.user
+    await send_embeds(inter, achievements_embeds(inter.guild_id, user),
+                      **site(f"/u/{user.id}", "🏅 Усі досягнення на сайті"))
 
 
 @bot.tree.command(name="records", description="Рекорди сервера")
@@ -5276,7 +5340,7 @@ HELP_SETUP = (
 )
 HELP_ROLES = (
     "### 🎭 Ролі тижня\n"
-    f"{SUMMARY_EVERY.capitalize()} бот дивиться на останні 7 днів і роздає 17 ролей лідерам: 🛋️ Диван Войсович, 🪖 Танкіст тижня, "
+    f"{SUMMARY_EVERY.capitalize()} бот дивиться на останні 7 днів і роздає {plural(len(ROLE_DEFS), 'роль', 'ролі', 'ролей')} лідерам: 🛋️ Диван Войсович, 🪖 Танкіст тижня, "
     "🦇 Вампір без пульсу, 🐓 Пєтушок, 🥔 Мовчазна картопля, 🩴 Тапок правосуддя та інші. "
     "Одна роль — одна людина, але в людини може бути кілька ролей.\n"
     "`/roles list` — хто що носить і за що · `/roles optout` — не брати участь\n"
@@ -5313,27 +5377,39 @@ HELP_ACCESS = (
 
 
 class MonHelpLayout(discord.ui.LayoutView):
-    def __init__(self):
+    def __init__(self, sections: list[str]):
         super().__init__(timeout=None)
-        sep = discord.ui.Separator
-        self.add_item(discord.ui.Container(
-            discord.ui.TextDisplay(HELP_INTRO), sep(),
-            discord.ui.TextDisplay(HELP_WHAT), sep(),
-            discord.ui.TextDisplay(HELP_HOW), sep(),
-            discord.ui.TextDisplay(HELP_STATS), sep(),
-            discord.ui.TextDisplay(HELP_ROLES), sep(),
-            discord.ui.TextDisplay(HELP_ACH), sep(),
-            discord.ui.TextDisplay(HELP_FUN), sep(),
-            discord.ui.TextDisplay(HELP_SETUP), sep(),
-            discord.ui.TextDisplay(HELP_ACCESS),
-            accent_color=ACCENT,
-        ))
+        items: list[discord.ui.Item] = []
+        for text in sections:
+            if items:
+                items.append(discord.ui.Separator())
+            items.append(discord.ui.TextDisplay(text))
+        self.add_item(discord.ui.Container(*items, accent_color=ACCENT))
+
+
+def monhelp_views() -> list[MonHelpLayout]:
+    """Довідка не влазить в одне повідомлення (ліміт тексту 4000): ділимо між розділами."""
+    pages: list[list[str]] = [[]]
+    size = 0
+    for section in (HELP_INTRO, HELP_WHAT, HELP_HOW, HELP_STATS, HELP_ROLES, HELP_ACH, HELP_FUN, HELP_SETUP,
+                    HELP_ACCESS):
+        for part in chunk_lines(section.split("\n"), LAYOUT_MAX):
+            # 15 розділів — це 29 елементів із роздільниками; ліміт Discord — 40 на повідомлення
+            if pages[-1] and (size + len(part) > LAYOUT_MAX or len(pages[-1]) >= 15):
+                pages.append([])
+                size = 0
+            pages[-1].append(part)
+            size += len(part)
+    return [MonHelpLayout(p) for p in pages]
 
 
 @bot.tree.command(name="monhelp", description="Що робить бот-монітор і як ним користуватись")
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 async def monhelp_cmd(inter: discord.Interaction):
-    await inter.response.send_message(view=MonHelpLayout(), ephemeral=True)
+    first, *rest = monhelp_views()
+    await inter.response.send_message(view=first, ephemeral=True)
+    for view in rest:
+        await inter.followup.send(view=view, ephemeral=True)
 
 
 # ─── Кіно ───────────────────────────────────────────────────────────────────
@@ -6109,7 +6185,11 @@ class LinkPick(discord.ui.View):
 DEFAULT_ACTIVITY = discord.Activity(type=discord.ActivityType.watching, name="голосові канали · /monhelp")
 LIVE_MIN_AGE = 60                  # с: повідомляємо, коли перегляд триває хоча б хвилину (не просто відкрили сторінку)
 LIVE_STALE = 90                    # с: сайт оновлює запис кожні ~20 с; старіше — кімнати вже нема
-KINO_LIVE: dict[tuple[int, int], dict] = {}   # (item, серія) → {msg, uids, started}
+KINO_LIVE: dict[tuple[int, int], dict] = {}   # (item, серія) → {msg, uids, started}; копія в meta live_card:*
+LIVE_CARD = "live_card:"           # картка переживає рестарт бота: meta live_card:<item>:<серія>
+LIVE_REUSE = 30 * 60               # с: старішу після простою картку не оживляємо, а закриваємо
+LIVE_GIVE_UP = 3600                # с: стільки пробуємо закрити картку, якщо Discord не відповідає
+_DISCORD_DOWN = (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError, OSError)
 _presence = [""]
 # «Про мене» в профілі бота: статус Discord не вміє посилань, а опис застосунку — вміє.
 # Свій текст з Developer Portal лишаємо, після BIO_MARK бот дописує посилання на кінозал або на поточну кімнату.
@@ -6189,14 +6269,84 @@ def names_of(g: discord.Guild, uids: list[int]) -> str:
     return ", ".join(discord.utils.escape_markdown(m.display_name if (m := g.get_member(u)) else "хтось") for u in uids)
 
 
+def live_save(key: tuple[int, int], st: dict) -> None:
+    if st["msg"] is None:
+        return
+    try:
+        db.set_meta(f"{LIVE_CARD}{key[0]}:{key[1]}", json.dumps({
+            "cid": st["msg"].channel.id, "mid": st["msg"].id, "gid": st["g"].id, "started": st["started"],
+            "seen": st["seen"], "all": sorted(st["all"]), "ep": st["ep"], "what": st["what"],
+            "r": {k: st["r"].get(k) for k in ("title", "overview", "poster", "started", "playing")}}))
+    except sqlite3.Error:                      # цикл не має вмерти через зайняту базу
+        log.warning("live card save failed %s", key, exc_info=True)
+
+
+def live_forget(key: tuple[int, int]) -> None:
+    KINO_LIVE.pop(key, None)
+    try:
+        db.x("DELETE FROM meta WHERE key=?", (f"{LIVE_CARD}{key[0]}:{key[1]}",))
+    except sqlite3.Error:
+        log.warning("live card delete failed %s", key, exc_info=True)
+
+
+async def live_finish(key: tuple[int, int], st: dict, end: int, now: int) -> None:
+    """Перетворити картку на «Подивились». Discord лежить — лишаємо й пробуємо на наступному колі."""
+    if st["msg"] is not None:
+        try:
+            mins = max(1, (end - st["started"]) // 60)
+            names = names_of(st["g"], sorted(st["all"]))
+            await st["msg"].edit(content=None, embed=live_embed(st["r"], st["ep"], names, len(st["all"]), mins, done=True),
+                                 view=None, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.NotFound, discord.Forbidden):
+            log.info("live card %s: повідомлення видалене або недоступне", key)
+        except _DISCORD_DOWN:
+            log.warning("live final edit failed %s", key, exc_info=True)
+            if now - st.setdefault("failed", now) < LIVE_GIVE_UP:
+                return
+        except Exception:  # noqa: BLE001
+            log.exception("live final edit failed %s", key)
+    live_forget(key)
+
+
+async def live_restore(now: int) -> None:
+    """Підняти картки, надіслані до рестарту, щоб не плодити другу й не лишати вічне «Зараз дивляться»."""
+    for row in db.q("SELECT key, value FROM meta WHERE key LIKE ?", (LIVE_CARD + "%",)):
+        try:
+            item, n = (int(x) for x in row["key"][len(LIVE_CARD):].split(":"))
+            if (item, n) in KINO_LIVE:
+                continue
+            d = json.loads(row["value"])
+            g = bot.get_guild(d["gid"])
+            if not g or g.unavailable:
+                continue                              # сервер ще не піднявся — спробуємо пізніше
+            ch = bot.get_channel(d["cid"])
+            st = {"msg": ch.get_partial_message(d["mid"]) if ch else None, "uids": None, "all": set(d["all"]),
+                  "started": d["started"], "seen": d["seen"], "what": d["what"], "g": g, "r": d["r"], "ep": d["ep"],
+                  "playing": None, "vurl": None, "edited": 0,
+                  # сайт міг перезапуститись разом із ботом: даємо кімнаті час зʼявитись знову
+                  "grace": now + LIVE_STALE}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            log.warning("live card: зіпсований запис %s", row["key"])
+            db.x("DELETE FROM meta WHERE key=?", (row["key"],))
+            continue
+        if ch is None:                                # канал видалили
+            live_forget((item, n))
+            continue
+        KINO_LIVE[(item, n)] = st
+        if now - st["seen"] > LIVE_REUSE:
+            await live_finish((item, n), st, st["seen"], now)
+
+
 @tasks.loop(seconds=30)
 async def kino_live_loop():
     now = now_ts()
     try:
         rows = db.q("SELECT l.*, k.title, k.kind, k.meta, k.guild_id, k.poster, k.overview FROM kino_live l JOIN kino_items k ON k.id=l.item_id "
                     "WHERE l.ts>?", (now - LIVE_STALE,))
+        await live_restore(now)
     except sqlite3.Error:
-        rows = []
+        log.warning("kino live: база недоступна", exc_info=True)
+        return                       # не знаємо, хто дивиться, — картки не чіпаємо
     alive = set()
     for r in rows:
         key = (r["item_id"], r["n"])
@@ -6208,6 +6358,8 @@ async def kino_live_loop():
         ep = kino_ep_label(r, r["n"])
         what = f"**{discord.utils.escape_markdown(r['title'])}**" + (f" · {ep}" if ep else "")
         st = KINO_LIVE.get(key)
+        if st is not None:
+            r = {**dict(r), "started": st["started"]}      # та сама картка — той самий початок
         try:
             emb = live_embed(r, ep, names_of(g, uids), len(uids), 1)
         except Exception:  # noqa: BLE001 — одна дивна кімната не має зупиняти цикл
@@ -6222,33 +6374,42 @@ async def kino_live_loop():
                 continue
             try:
                 vurl = live_voice_url(g, uids)
-                msg = await ch.send(embed=emb, view=live_view(r["item_id"], r["n"], vurl))
+                msg = await ch.send(embed=emb, view=live_view(r["item_id"], r["n"], vurl),
+                                    allowed_mentions=discord.AllowedMentions.none())
             except discord.HTTPException:
                 continue
             KINO_LIVE[key] = {"msg": msg, "uids": set(uids), "all": set(uids), "started": r["started"] or now,
-                              "what": what, "g": g, "r": dict(r), "ep": ep, "playing": r["playing"], "vurl": vurl, "edited": now}
+                              "what": what, "g": g, "r": dict(r), "ep": ep, "playing": r["playing"], "vurl": vurl, "edited": now,
+                              "seen": now}
+            live_save(key, KINO_LIVE[key])
         else:
             st["all"].update(uids)               # хто хоч раз був — потрапить у підсумок
+            st["seen"] = now
+            st["r"] = dict(r)
+            st.pop("grace", None)
+            st.pop("failed", None)
         if st is not None and now - st["edited"] >= 45 and (
                 set(uids) != st["uids"] or r["playing"] != st["playing"] or live_voice_url(g, uids) != st["vurl"]):
             st["edited"] = now                    # не частіше разу на 45 с: інакше впираємось у ліміт Діскорда (429)
             st["uids"] = set(uids)
             st["vurl"] = live_voice_url(g, uids)
             st["playing"] = r["playing"]
-            try:
-                await st["msg"].edit(embed=emb, view=live_view(r["item_id"], r["n"], st["vurl"]))
-            except discord.HTTPException:
-                pass
+            if st["msg"] is not None:
+                try:
+                    await st["msg"].edit(embed=emb, view=live_view(r["item_id"], r["n"], st["vurl"]),
+                                         allowed_mentions=discord.AllowedMentions.none())
+                except discord.NotFound:          # видалили руками — вдруге в цьому перегляді не постимо
+                    st["msg"] = None
+                except discord.HTTPException:
+                    st["uids"] = None             # не вийшло — спробуємо ще раз
+        if st is not None:
+            live_save(key, st)
     for key in [k for k in KINO_LIVE if k not in alive]:          # кімната закрилась
-        st = KINO_LIVE.pop(key)
-        mins = max(1, (now - st["started"]) // 60)
-        try:
-            names = names_of(st["g"], sorted(st["all"]))
-            await st["msg"].edit(content=None, embed=live_embed(st["r"], st["ep"], names, len(st["all"]), mins, done=True),
-                                 view=None)
-        except Exception:  # noqa: BLE001
-            log.exception("live final edit failed")
-            pass
+        st = KINO_LIVE[key]
+        if now < st.get("grace", 0):
+            continue
+        # після рестарту кінець перегляду — коли кімнату бачили востаннє, а не зараз
+        await live_finish(key, st, st["seen"] if "grace" in st or "failed" in st else now, now)
     # статус бота: найбільша кімната
     best = max(rows, key=lambda r: len(json.loads(r["uids"] or "[]")), default=None)
     if best:

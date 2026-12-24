@@ -35,6 +35,7 @@ core.db.c.executescript("""
 CREATE TABLE IF NOT EXISTS kino_ui(uid INTEGER PRIMARY KEY, v TEXT, light INTEGER DEFAULT 0, offer INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS kino_report(id INTEGER PRIMARY KEY, uid INTEGER, ts INTEGER, path TEXT, title TEXT,
   kind TEXT, text TEXT, pos INTEGER, sent INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS kino_hidden(uid INTEGER, item_id INTEGER, ts INTEGER, PRIMARY KEY(uid, item_id));
 """)
 try:                             # «Мій список бачать усі» (Улюблене → Інших)
     core.db.c.execute("ALTER TABLE kino_ui ADD COLUMN pub INTEGER DEFAULT 0")
@@ -600,16 +601,95 @@ def _busy_html(gid: int) -> str:
     return f'<section class="kn-sec"><h2>Завантаження</h2><div class="kn-dls">{"".join(rows)}</div></section>'
 
 
+# ─── «Прибрати з Продовжити»: лише позначка для людини — історію перегляду (kino_watch) не чіпаємо ───
+
+def _hide_ids(it) -> list[int]:
+    """Що ховається разом: увесь серіал (усі записи групи) або всі версії фільму."""
+    rows = kino_engine.group_items(core.db, it) if it["kind"] == "series" else K.version_group(it)
+    return list(dict.fromkeys([it["id"], *(r["id"] for r in rows)]))
+
+
+def _is_hidden(hidden: dict, it, ts) -> bool:
+    """Сховано, доки після натискання «прибрати» не було нового перегляду."""
+    return bool(hidden) and (ts or 0) <= max(hidden.get(i, -1) for i in _hide_ids(it))
+
+
+def _hide_form(iid: int, title: str) -> str:
+    req = K.REQ.get()
+    if req is None:
+        return ""
+    here = req.url.path + (f"?{req.url.query}" if req.url.query else "")
+    return (f'<form method="post" action="/kino/continue/hide" class="kn-cx">'
+            f'<input type="hidden" name="csrf" value="{esc(K.csrf_token(req))}"><input type="hidden" name="iid" value="{iid}">'
+            f'<input type="hidden" name="next" value="{esc(here)}">'
+            f'<button type="submit" title="Прибрати зі списку" aria-label="Прибрати з «Продовжити»: {esc(title)}">'
+            f'{ico("M6 6l12 12M18 6L6 18", 18)}<span>Прибрати</span></button></form>')
+
+
+def _take_undo(request: Request) -> str:
+    u = request.session.pop("kundo", None)
+    if not u:
+        return ""
+    here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    return (f'<div class="k-note kn-undo" role="status"><span>«{esc(u["title"])}» прибрано зі списку. '
+            f'Повернеться, коли знову почнеш дивитись.</span>'
+            f'<form method="post" action="/kino/continue/show" class="kn-f">'
+            f'<input type="hidden" name="csrf" value="{esc(K.csrf_token(request))}">'
+            f'<input type="hidden" name="iid" value="{int(u["iid"])}"><input type="hidden" name="next" value="{esc(here)}">'
+            f'<button type="submit" class="kn-btn kn-ghost" data-start>Повернути</button></form></div>')
+
+
+async def _continue_set(request: Request, hide: bool):
+    """Позначка лише для того, хто натиснув: uid — тільки з сесії."""
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    form = await K.post_form(request)
+    if form is None:
+        K.flash(request, "Не вийшло. Онови сторінку й спробуй ще раз.")
+        return RedirectResponse("/kino", status_code=303)
+    back = RedirectResponse(_safe_next((form.get("next") or ["/kino"])[0]), status_code=303)
+    try:
+        it = K.item(int((form.get("iid") or [""])[0]))
+    except (ValueError, OverflowError):
+        return back
+    if not it or it["guild_id"] != W.guild_id():
+        return back
+    uid = user["id"]
+    ids = _hide_ids(it)
+    if hide:
+        now = int(time.time())
+        for i in ids:
+            core.db.x("INSERT OR REPLACE INTO kino_hidden(uid, item_id, ts) VALUES(?,?,?)", (uid, i, now))
+        request.session["kundo"] = {"iid": it["id"], "title": (it["title"] or "")[:150]}
+    else:
+        core.db.x("DELETE FROM kino_hidden WHERE uid=? AND item_id IN (%s)" % ",".join("?" * len(ids)), (uid, *ids))
+    return back
+
+
+@app.post("/kino/continue/hide")
+async def kino_continue_hide(request: Request):
+    return await _continue_set(request, True)
+
+
+@app.post("/kino/continue/show")
+async def kino_continue_show(request: Request):
+    return await _continue_set(request, False)
+
+
 def _continue_html(uid: int, kind: str | None = None, *, show_next: bool = False) -> str:
     mine = core.db.q("SELECT w.*, k.title FROM kino_watch w JOIN kino_items k ON k.id=w.item_id "
-                     "WHERE w.uid=? AND k.state='ready' AND w.pos>60 AND NOT " + K.done_sql("w") + " ORDER BY w.ts DESC LIMIT 12",
+                     "WHERE w.uid=? AND k.state='ready' AND w.pos>60 AND NOT " + K.done_sql("w") + " ORDER BY w.ts DESC",
                      (uid,))
+    hidden = {r["item_id"]: r["ts"] for r in core.db.q("SELECT item_id, ts FROM kino_hidden WHERE uid=?", (uid,))}
     cards = []                                         # (ts, html)
     shown = set()                                      # серіали, що вже є в «Продовжити» (група записів)
     movies = set()                                     # (primary групи версій, файл), що вже мають картку
-    for w in mine:
+    for w in mine:                                     # без LIMIT у SQL: прибрані не мають займати місце в шести картках
+        if len(cards) >= 6:
+            break
         it = K.item(w["item_id"])
-        if not it or (kind and (it["kind"] or "movie") != kind) or len(cards) >= 6:
+        if not it or (kind and (it["kind"] or "movie") != kind):
             continue
         if it["kind"] == "movie":                      # версії однакової тривалості — одна картка, за найсвіжішим рядком групи
             ids = [r["id"] for r in K.version_group(it)] if K.movie_n(it) == w["n"] else [it["id"]]
@@ -624,15 +704,17 @@ def _continue_html(uid: int, kind: str | None = None, *, show_next: bool = False
                     if K.is_done(got[0]["pos"], got[0]["dur"]) or (got[0]["pos"] or 0) <= 60:
                         continue
                     w = got[0]
+        if _is_hidden(hidden, it, w["ts"]):
+            continue
         f = next((x for x in K.meta_of(it).get("files", []) if x["n"] == w["n"]), {})
         ep = K.ep_label(f, w["n"]) + " · " if it["kind"] == "series" else ""
         pct = int(100 * w["pos"] / w["dur"]) if w["dur"] else 0
         shown.add(kino_engine.group_key(it))
-        cards.append((w["ts"], f'<a class="kn-cont" href="/kino/{it["id"]}?n={w["n"]}" data-iid="{it["id"]}" data-n="{w["n"]}">{K.poster_html(it, "mini")}'
+        cards.append((w["ts"], f'<div class="kn-cw"><a class="kn-cont" href="/kino/{it["id"]}?n={w["n"]}" data-iid="{it["id"]}" data-n="{w["n"]}">{K.poster_html(it, "mini")}'
                      f'<span class="kn-ct"><b>{esc(it["title"])}</b><span class="kn-cs">{esc(ep)}продовжити з {K.fmt_time(w["pos"])}</span>'
-                     f'<span class="bar k-thin"><i class="w{pct}"></i></span></span></a>'))
+                     f'<span class="bar k-thin"><i class="w{pct}"></i></span></span></a>{_hide_form(it["id"], it["title"])}</div>'))
     if show_next or on_tv():
-        cards += _next_up(uid, shown, 6 - len(cards))
+        cards += _next_up(uid, shown, 6 - len(cards), hidden)
         cards.sort(key=lambda c: -c[0])
     if not cards:
         return ""
@@ -673,19 +755,21 @@ def _ep_name(it, f: dict) -> str:
     return th[1]
 
 
-def _next_up(uid: int, shown: set, room: int) -> list[tuple[int, str]]:
+def _next_up(uid: int, shown: set, room: int, hidden: dict) -> list[tuple[int, str]]:
     """«Далі: S04E02 · назва» — серію досмотрено (≥ 93 %), наступна є в кінозалі й ще не почата."""
     if room <= 0:
         return []
     done = core.db.q("SELECT w.item_id, w.n, w.ts FROM kino_watch w JOIN kino_items k ON k.id=w.item_id "
                      "WHERE w.uid=? AND k.state='ready' AND k.kind='series' AND " + K.done_sql("w") + " "
-                     "AND w.ts>? ORDER BY w.ts DESC LIMIT 10", (uid, time.time() - 30 * 86400))
+                     "AND w.ts>? ORDER BY w.ts DESC", (uid, time.time() - 30 * 86400))
     out = []
     for w in done:
         it = K.item(w["item_id"])
         if not it or kino_engine.group_key(it) in shown:
             continue
         shown.add(kino_engine.group_key(it))           # лише найсвіжіше досмотрене цього серіалу
+        if _is_hidden(hidden, it, w["ts"]):
+            continue
         nx = K.next_episode(it, w["n"])
         if not nx:
             continue
@@ -696,9 +780,9 @@ def _next_up(uid: int, shown: set, room: int) -> list[tuple[int, str]]:
         f = next((x for x in K.meta_of(nit).get("files", []) if x["n"] == nx[1]), {})
         name = _ep_name(nit, f)
         sub = "Далі: " + K.ep_label(f, nx[1]) + (f" · «{name}»" if name else "")
-        out.append((w["ts"], f'<a class="kn-cont" href="/kino/{nit["id"]}?n={nx[1]}" data-iid="{nit["id"]}" data-n="{nx[1]}">{K.poster_html(nit, "mini")}'
+        out.append((w["ts"], f'<div class="kn-cw"><a class="kn-cont" href="/kino/{nit["id"]}?n={nx[1]}" data-iid="{nit["id"]}" data-n="{nx[1]}">{K.poster_html(nit, "mini")}'
                              f'<span class="kn-ct"><b>{esc(nit["title"])}</b><span class="kn-cs">{esc(sub)}</span>'
-                             f'<span class="bar k-thin"><i class="w0"></i></span></span></a>'))
+                             f'<span class="bar k-thin"><i class="w0"></i></span></span></a>{_hide_form(nit["id"], nit["title"])}</div>'))
         if len(out) >= room:
             break
     return out
@@ -825,7 +909,7 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
     uid, gid = user["id"], W.guild_id()
     groups = _ready_groups(gid)
     seen = _seen_counts()
-    parts = [K.take_flash(request), _head("Афіша", "", SEARCH_BOX)]
+    parts = [K.take_flash(request), _take_undo(request), _head("Афіша", "", SEARCH_BOX)]
     if not K.fast_path(request):
         parts.append(K.tailnet_note())
     is_app, is_tv = app_ua(request)
@@ -1555,6 +1639,7 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
     if not K.fast_path(request):
         parts.append(K.tailnet_note())
     if on_tv():                                        # «Продовжити» — лише на ТВ; на сайті воно на Афіші
+        parts.append(K.take_flash(request) + _take_undo(request))
         parts.append(_continue_html(user["id"], "series" if t == "series" else None))
     cards = "".join(item_card(x, gr, seen, catalog_versions=True) for x, gr in groups)
     keep_g = f"&g={quote_plus(g)}" if g else ""

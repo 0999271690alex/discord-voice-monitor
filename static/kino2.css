@@ -128,6 +128,16 @@ html:not(.tv) .kn-q:focus-visible::before { outline: 3px solid var(--accent); ou
 .kn-cont { display: flex; gap: 12px; align-items: center; min-width: 300px; max-width: 340px; padding: 10px; border-radius: 14px;
   background: var(--surface); color: var(--text); text-decoration: none; }
 .kn-cont .k-poster { width: 56px; flex: none; }
+/* «×» поруч із карткою «Продовжити» (не всередині посилання, щоб не відкривати фільм) */
+.kn-cw { position: relative; display: flex; min-width: 300px; max-width: 340px; }
+.kn-cw > .kn-cont { flex: 1; min-width: 0; max-width: none; padding-right: 52px; }
+.kn-cx { position: absolute; right: 4px; top: 50%; margin: -22px 0 0; }
+.kn-cx button { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 0;
+  border-radius: 999px; background: none; color: var(--text-2); font: inherit; cursor: pointer; }
+.kn-cx button:hover { background: var(--surface-2); color: var(--text); }
+.kn-cx button:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+.kn-cx span { display: none; }
+.kn-main .kn-undo { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
 .kn-ct { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
 .kn-ct b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kn-dls { display: flex; flex-direction: column; gap: 8px; max-width: 760px; }
@@ -757,6 +767,14 @@ html.tv .kn-card:focus .kn-cn, html.tv .kn-card:focus .kn-cs { color: var(--text
 html.tv .kn-big:focus { box-shadow: var(--kn-ring); }
 html.tv .kn-big:focus .kn-btn { background: #fff; color: #10130a; }
 html.tv .kn-cont:focus { background: var(--surface-2); }
+/* ТВ: «Прибрати» під карткою (↓ з картки), ←/→ по ряду не змінюються; видно лише у картки з фокусом */
+html.tv .kn-cw { flex-direction: column; align-items: center; }
+html.tv .kn-cw > .kn-cont { flex: none; -webkit-align-self: stretch; align-self: stretch; padding-right: 10px; }
+html.tv .kn-cx { position: static; margin: 8px 0 0; }
+html.tv .kn-cx button { width: auto; height: 36px; padding: 0 16px; font-size: 14px; font-weight: 600; }
+html.tv .kn-cx button svg { margin-right: 6px; }
+html.tv .kn-cx span { display: inline; }
+html.tv .kn-cw:not(:focus-within) .kn-cx { visibility: hidden; }
 html.tv .kn-btn.kn-pri:focus { background: #fff; color: #10130a; transform: scale(1.04); }
 html.tv .kn-btn.kn-ghost:focus { background: var(--kn-on); color: var(--kn-onfg); transform: scale(1.04); }
 html.tv .kn-btn { transition: transform .12s ease-out; }
