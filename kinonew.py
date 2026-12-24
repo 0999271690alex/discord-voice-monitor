@@ -1106,6 +1106,40 @@ def _rcompare(ul: float, dl: float) -> tuple[str, bool]:
     return f"У {word} більше, ніж скачали", True
 
 
+_TL_OK: dict = {}                               # остання вдала відповідь Толоки — щоб блок не зникав, коли вона гальмує
+
+
+def _rtoloka(tl: dict) -> str:
+    """Рейтинг і статистика акаунта так, як їх рахує сама Толока (завжди за весь час, хоч би яка вкладка)."""
+    stale = False
+    if "up" in tl:
+        _TL_OK.update(tl=tl, ts=time.time())
+    elif _TL_OK:
+        tl, stale = _TL_OK["tl"], True
+    else:
+        return ('<div class="kn-rtol"><p class="kn-rtn-note">Цифри з Толоки зараз не завантажились. '
+                'Онови сторінку за кілька хвилин.</p></div>')
+    ratio = (tl.get("ratio") or "").split("(")[0].strip().replace(".", ",")
+    when = "за весь час"
+    if stale:
+        t = time.localtime(_TL_OK["ts"])
+        when += f', станом\u00a0на\u00a0{time.strftime("%d.%m", t)},\u00a0{time.strftime("%H:%M", t)}'    # дата — одним шматком
+
+    def size(key: str) -> str:
+        return esc(K.ua_size(tl.get(key) or "—")).replace(" ", "\u00a0")          # «ГБ» не відривається від числа
+
+    def today(key: str) -> str:                              # у старих цифрах «сьогодні» — вже не сьогодні
+        return "" if stale else f'<dd class="kn-rtd">сьогодні {size(key)}</dd>'
+
+    return (f'<div class="kn-rtol"><p class="kn-rtl">Рейтинг на Толоці <b>{esc(ratio)}</b> <small>{when}</small></p>'
+            f'<dl class="kn-rtn"><div><dt>Віддали</dt><dd>{size("up")}</dd>{today("up_today")}</div>'
+            f'<div><dt>Бонус</dt><dd>{size("bonus")}</dd><dd class="kn-rtd">за те, що роздаємо</dd></div>'
+            f'<div><dt>Скачали</dt><dd>{size("down")}</dd>{today("down_today")}</div></dl>'
+            '<p class="kn-rtn-note kn-rtn-ex">'
+            + ("Толока зараз не відповідає, тому показую старі цифри. " if stale else "")
+            + 'Вгорі рахує наш сервер, тут — сама Толока, тому цифри різні. Рейтинг понад 1 — добре.</p></div>')
+
+
 def _rcopies(n_: float) -> str:
     if n_ < 0.95:
         return "менше однієї копії"
@@ -1369,9 +1403,7 @@ async def kino_rating(request: Request, p: str = "week"):
         notes.append(f"Рахуємо лише з {since[8:10]}.{since[5:7]}, тож цифри поки неповні.")
     note = "".join(f'<p class="kn-hint kn-rnote">{t}</p>' for t in notes)
 
-    tl_ratio = (tl.get("ratio") or "").split("(")[0].strip().replace(".", ",") if "error" not in tl else ""
-    tl_line = f'<p class="kn-rtl">Рейтинг на Толоці <b>{esc(tl_ratio)}</b></p>' if tl_ratio else ""
-
+    tol = _rtoloka(tl)
     summary = ""
     if shown or ul >= _RSHOW or mine:
         big = cmp_ = ""
@@ -1379,7 +1411,7 @@ async def kino_rating(request: Request, p: str = "week"):
             line, more = _rcompare(ul, dl)
             top = max(ul, dl) or 1
             big = (f'<div class="kn-rs1"><small>Віддали іншим {words}</small><strong class="kn-rbig">{_rgb(ul)}</strong>'
-                   + (f'<p class="kn-rok{" on" if more else ""}">{line}</p>' if line else "") + tl_line + "</div>")
+                   + (f'<p class="kn-rok{" on" if more else ""}">{line}</p>' if line else "") + "</div>")
             cmp_ = (f'<dl class="kn-rcmp"><div class="kn-rup"><dt>Віддали</dt>{W.bar(ul, top)}<dd>{_rgb(ul)}</dd></div>'
                     f'<div><dt>Скачали</dt>{W.bar(dl, top)}<dd>{_rgb(dl)}</dd></div></dl>')
         why = ('<p class="kn-rwhy">Ми качаємо фільми з Толоки, а вона пускає лише тих, хто роздає сам. '
@@ -1394,9 +1426,9 @@ async def kino_rating(request: Request, p: str = "week"):
             if taken:
                 facts += f'<span class="kn-rfl">Забрали в кінозал {words}: <b>{taken}</b></span>'
             facts = f'<p class="kn-rfx">{facts}</p>' if facts else ""
-        summary = f'<section class="kn-rs">{big or tl_line}<div class="kn-rs2">{cmp_}{why}{facts}</div></section>'
-    elif tl_line:
-        summary = f'<section class="kn-rs">{tl_line}</section>'
+        summary = f'<section class="kn-rs">{big}<div class="kn-rs2">{cmp_}{tol}{why}{facts}</div></section>'
+    elif _TL_OK:
+        summary = f'<section class="kn-rs">{tol}</section>'
 
     if shown:
         peak = shown[0]["up"]

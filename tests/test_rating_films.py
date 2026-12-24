@@ -141,7 +141,7 @@ class OnePage(unittest.TestCase):
         self.assertEqual(self.hold(True, {"act": ["pause"], "back": ["https://evil.example"]})[0], "/kino/seeds")
         self.assertEqual(self.hold(True, None)[0], "/kino/seeds")                    # чужа форма
 
-    def page(self, admin):
+    def page(self, admin, worker=None):
         class Q:
             async def call(self, *a, **k):
                 return type("R", (), {"json": lambda s: {"server_state": {"alltime_ul": 3 << 30, "alltime_dl": 1 << 30}}})()
@@ -152,7 +152,7 @@ class OnePage(unittest.TestCase):
         req = _Req()
         with mock.patch.object(self.K, "kgate", mock.AsyncMock(return_value=(self.user, None))), \
                 mock.patch.object(kinonew.kino_engine, "qbit", lambda: Q()), \
-                mock.patch.object(kinonew.kino, "worker", mock.AsyncMock(return_value=tl)), \
+                mock.patch.object(kinonew.kino, "worker", worker or mock.AsyncMock(return_value=tl)), \
                 mock.patch.object(kinonew.W.dirs, "is_admin", return_value=admin), \
                 mock.patch.object(self.K, "kpage", lambda title, body, user: (title, body)):
             return asyncio.run(kinonew.kino_rating(req, "week"))
@@ -164,12 +164,26 @@ class OnePage(unittest.TestCase):
         self.assertNotIn("kn-rstate", top)
         self.assertNotIn("/kino/torrents", body)
         self.assertIn("Рейтинг на Толоці <b>2,5</b>", top)
+        self.assertIn("<dt>Віддали</dt><dd>1,0\u00a0ГБ</dd>", top)            # статистика Толоки — вгорі, не в деталях
+        self.assertNotIn("kn-rtn", tech)
         self.assertIn('name="back" value="rating"', tech)
-        self.assertIn("Акаунт кіноклубу на Толоці", tech)
         self.assertNotIn("/kino/seeds/hold", self.page(False)[1])
         core.db.set_meta(self.K.HOLD_KEY, "1")
         top = self.page(False)[1].split('<details class="kn-tech"')[0]
         self.assertIn("Роздачі зупинені вручну", top)
+
+    def test_slow_toloka_keeps_last_numbers(self):
+        kinonew._TL_OK.clear()
+        down = mock.AsyncMock(side_effect=asyncio.TimeoutError)
+        self.assertIn("Цифри з Толоки зараз не завантажились", self.page(False, down)[1])
+        self.assertIn("сьогодні", self.page(False)[1].split("kn-rtn")[1])       # вдала відповідь — запамʼятали
+        body = self.page(False, down)[1]
+        self.assertIn("Рейтинг на Толоці <b>2,5</b>", body)
+        self.assertIn("за весь час, станом\u00a0на", body)
+        self.assertIn("показую старі цифри", body)
+        block = body.split('<div class="kn-rtol">')[1].split("</dl>")[0]
+        self.assertNotIn("сьогодні", block)                                     # вчорашнє «сьогодні» не показуємо
+        kinonew._TL_OK.clear()
 
 
 if __name__ == "__main__":

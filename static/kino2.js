@@ -736,8 +736,10 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   function mid(r) { return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
   function focusEl(el) { try { el.focus({ preventScroll: true }); } catch (x) { el.focus(); } }
   function maxY() { return Math.max(0, root.scrollHeight - window.innerHeight); }
+  var aimY = 0;                       // куди веде останнє прокручування: поки плавне не доїхало, pageYOffset показує старе
   function scrollToY(y) {
     y = Math.max(0, Math.min(maxY(), y));
+    aimY = y;
     if (smooth) window.scrollTo({ top: y, behavior: 'smooth' }); else window.scrollTo(0, y);
   }
   function canDown() { return window.pageYOffset + window.innerHeight < root.scrollHeight - 2; }
@@ -866,6 +868,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
 
   function lastTarget() { var l = items(main); return l.length ? l[l.length - 1] : null; }
   function reveal(el) {
+    aimY = window.pageYOffset;
     if (el.closest('.kn-rail') && !layer()) { scrollToY(0); return; }
     var L = layer();
     if (L) {                                              // вікно/меню поверх — сторінку не крутимо, лише сам шар
@@ -1025,7 +1028,9 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
       var back = window.pageYOffset;
       if (back > 0) { window.scrollTo(0, 0); }
       go(st);
-      return true;
+      // буває, що сторінка сама відкривається трохи прокрученою до start-елемента: тоді «Назад» нічого не змінив
+      // і має спрацювати далі, інакше з такої сторінки не вийти
+      if (a !== st || Math.abs(aimY - back) > 2) return true;
     }
     if (home) {                                           // Афіша: перше «Назад» — підказка, друге за 2 с — вихід
       if (Date.now() - exitAt < 2000) return false;

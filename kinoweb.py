@@ -2047,6 +2047,12 @@ async def kino_api_versions(request: Request, iid: int, n: int):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
+    (19, "2.8", ["Кнопка ⏮ більше не кидає фільм на початок, а перемотує на 20 секунд назад — на пульті, у віконці, на екрані блокування й на навушниках.",
+                 "Дивитись разом: пауза чи перемотка одразу після попередньої більше не губиться.",
+                 "Дивитись разом: два пристрої з одним акаунтом тепер рахуються як двоє — один не знімає паузу й не збиває місце іншому.",
+                 "Дивитись разом: коли в кімнаті перевіряють швидкість інтернету, на екрані видно, в кого скільки і чи вистачає на фільм.",
+                 "Якщо вийти з дому посеред фільму, відео продовжиться через інтернет, а не зависне.",
+                 "Якщо перемотати назад під час відліку до наступної серії, вона сама не ввімкнеться."]),
     (18, "2.7", ["Якщо сторінка всередині програми впаде, програма тепер не закриється, а відкриє кінозал заново.",
                  "Якщо програма вилетить, при наступному запуску вона надішле звіт про помилку адміну: твоє імʼя, модель пристрою, версію Android і технічні деталі збою."]),
     (17, "2.6", ["Дивитись разом: спільна швидкість перегляду від ×0,5 до ×2. Кнопка «⚡» у плеєрі, обрана швидкість стає однаковою в усіх у кімнаті.",
@@ -3290,8 +3296,9 @@ def seed_low_warning(s: dict | None, tl: dict) -> str:
 
 
 async def tech_details(request: Request, user: dict, s: dict | None, ts: list, tl: dict, how: bool = True) -> str:
-    """«Технічні деталі» сторінки «Роздачі»: керування роздачею, qBittorrent, акаунт на Толоці, усі торенти.
-    s — server_state qBittorrent (None — не відповів), tl — відповідь воркера про акаунт (або {"error": …})."""
+    """«Технічні деталі» сторінки «Роздачі»: керування роздачею, qBittorrent, усі торенти.
+    s — server_state qBittorrent (None — не відповів), tl — відповідь воркера про акаунт (або {"error": …});
+    самі цифри Толоки вгорі сторінки (kinonew._rtoloka), тут лише причина, чому вона не відповіла."""
     app_, tv_ = kinonew.app_ua(request)                  # у програмі на телефоні вже є своя «← Назад» (kino.js) — другої не треба
     st = seeds_state()
     if s is None:
@@ -3329,31 +3336,8 @@ async def tech_details(request: Request, user: dict, s: dict | None, ts: list, t
             core.log.warning("kino rating: рейтинг Толоки не взято: %s", tl["error"])
             why = "Толока зараз не відповідає. Спробуй за кілька хвилин."
         parts.append(f'<section class="card"><h2>Акаунт на Толоці</h2><p class="muted">{esc(why)}</p></section>')
-    else:
-        rt = (tl.get("ratio") or "").split("(")[0].strip().replace(".", ",")
-        try:
-            rv = float(rt.replace(",", "."))
-        except ValueError:
-            rv = None
-        scale = max(2.0, (int(rv) + 2) if rv is not None else 2.0)
-        scale_bar = ""
-        if rv is not None:
-            scale_bar = (f'<div class="kt-scale" aria-hidden="true"><i class="w{min(100, round(100 * rv / scale))}"></i>'
-                         f'<span class="kt-lim w{round(100 / scale)}"></span></div>'
-                         f'<div class="kt-ticks"><span>0</span><span>межа 1,0</span><span>{scale:g}</span></div>')
-        extra = tl["ratio"].split("(", 1)[1].rstrip(")") if "(" in tl.get("ratio", "") else ""
-        parts.append(
-            '<section class="kt-tol"><h2>Акаунт кіноклубу на Толоці</h2>'
-            f'<div class="kt-rt"><b>{esc(rt)}</b><span>Рейтинг на Толоці: (роздано + бонус) / скачано'
-            + (f' · {esc(extra)}' if extra else "") + f'</span></div>{scale_bar}'
-            '<dl class="kt-nums">'
-            f'<div><dt>Роздано</dt><dd>{esc(ua_size(tl["up"]))}<small>сьогодні {esc(ua_size(tl.get("up_today") or "—"))}</small></dd></div>'
-            f'<div><dt>Бонус</dt><dd>{esc(ua_size(tl["bonus"]))}<small>за сидування</small></dd></div>'
-            f'<div><dt>Скачано</dt><dd>{esc(ua_size(tl["down"]))}<small>сьогодні {esc(ua_size(tl.get("down_today") or "—"))}</small></dd></div></dl>'
-            '<p class="muted small">Так рахує сама Толока — з профілю акаунта. Рейтинг вище 1 — добре: '
-            'роздаємо більше, ніж качаємо.</p></section>')
-    parts.append('<p class="kn-hint">Співвідношення qBittorrent і рейтинг Толоки рахують різні сторони: перше — наш qBittorrent, '
-                 'другий — сама Толока (і додає бонус за сидування). Тому цифри не мусять збігатися.</p>')
+    parts.append('<p class="kn-hint">Тут співвідношення рахує наш qBittorrent, а рейтинг на Толоці вгорі — сама Толока '
+                 '(ще й додає бонус за те, що роздаємо). Тому цифри різні.</p>')
     if ts:
         tv = kinonew.on_tv()
         peak = max((t.get("uploaded") or 0) for t in ts) or 1
