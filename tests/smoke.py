@@ -53,7 +53,7 @@ def main() -> None:
     except Exception as e:  # без Discord API сторінки однаково мають відкриватись (як «нема доступу»)
         print("  ! Discord API недоступний:", e)
     db = sqlite3.connect(os.environ["DB_PATH"])
-    uid = W.dirs.owner or (db.execute("SELECT uid FROM sessions GROUP BY uid ORDER BY COUNT(*) DESC LIMIT 1").fetchone() or [0])[0]
+    uid = W.dirs.owner or (db.execute("SELECT user_id FROM sessions GROUP BY user_id ORDER BY COUNT(*) DESC LIMIT 1").fetchone() or [0])[0]
     iid = (db.execute("SELECT id FROM kino_items WHERE state='ready' ORDER BY id DESC LIMIT 1").fetchone() or [None])[0]
     cookie = itsdangerous.TimestampSigner(W._secret_key()).sign(
         base64.b64encode(json.dumps({"uid": uid}).encode())).decode()

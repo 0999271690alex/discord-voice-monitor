@@ -512,6 +512,9 @@ th.kn-num { text-align: right; }
 .kn-main .k-person { font-weight: 700; padding: 16px 8px; }
 html:not(.tv) .kn-plain { min-height: 100vh; }
 html:not(.tv) .kn-plain .kn-main { max-width: 980px; margin: 0 auto; }
+/* вхід: картка очікування чи відмови — по центру, з кнопками під палець */
+.kn-plain .kn-main .center-card { max-width: 460px; margin: 8vh auto 0; border-top: 0; }
+.kn-plain .center-card a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }
 .kn-why { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 8px 7px; font-size: 12px; line-height: 1.25; color: #fff;
   background: linear-gradient(transparent, rgba(0, 0, 0, .85)); border-radius: 0 0 12px 12px; }
 .kn-btn.kn-on { background: rgba(198, 239, 95, .22); }
@@ -1054,7 +1057,7 @@ html.tv .kn-lh b { font: 800 22px var(--display, sans-serif); }
 html.tv .kn-login h1 { margin: 0 0 8px; font: 800 38px/1.15 var(--display, sans-serif); }
 html.tv .kn-lsub { margin: 0 0 18px; font-size: 18px; color: var(--text-2, #c4beb2); }
 html.tv .kn-lerr { margin: 0 0 14px; padding: 10px 16px; border-radius: 12px; background: rgba(255, 120, 100, .14); color: #ffb3a8; font-size: 16px; }
-html.tv .kn-lnote { margin: 16px 0 0; font-size: 14px; color: var(--text-3, #9d978b); }
+html.tv .kn-lnote { margin: 16px 0 0; font-size: 17px; color: var(--text-3, #9d978b); }
 html.tv .kn-who { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; margin: 0 -6px 14px; }
 html.tv .kn-av { -webkit-flex: none; flex: none; width: 108px; margin: 0 6px 10px; padding: 10px 4px 8px; border: 0; border-radius: 16px; background: var(--surface, #1c1b18);
   color: var(--text, #f1eee7); font: 700 15px var(--font, sans-serif); text-align: center; cursor: pointer; }

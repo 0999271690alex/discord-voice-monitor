@@ -224,14 +224,14 @@ def login_tv(csrf: str, err: str, people: list, tail: bool) -> str:
             f'data-field="nick" data-csrf="{esc(csrf)}" data-lang="en" data-label="Увійти"{"" if who else " data-start"}>Ввести нік</button></div>{note}</div>')
 
 
-def wait_tv(r, back: str, nick: str, csrf: str, ttl: int) -> str:
+def wait_tv(r, back: str, nick: str, csrf: str, ttl: int, hint: str = "") -> str:
     """Очікування підтвердження входу (макети tv/10-login-wait, -expired). Код — головний шлях; QR не робимо."""
     left = int(r["ts"] + ttl - time.time())
     since = int(time.time() - r["ts"])
     exp = r["state"] in ("no", "used") or left <= 0
     code = f'<div class="kn-lcode"><small>Код на екрані</small><b class="k-code">{esc(r["code"])}</b><span>має збігатися з кодом у ЛС</span></div>'
     if r["state"] == "no":
-        st = '<p class="kn-lst kn-bad" id="kwaitmsg">Вхід відхилено в Discord.</p>'
+        st = '<p class="kn-lst kn-bad" id="kwaitmsg">Вхід відхилено в Discord. Нових запитів не буде 10&nbsp;хвилин.</p>'
     elif exp:
         st = '<p class="kn-lst kn-bad" id="kwaitmsg">Час вийшов — запит більше не дійсний</p>'
     else:
@@ -241,13 +241,17 @@ def wait_tv(r, back: str, nick: str, csrf: str, ttl: int) -> str:
               f'<input type="hidden" name="nick" value="{esc(nick)}"><button type="submit" class="kn-btn {"kn-pri" if exp else "kn-ghost"}"'
               f'{" data-start" if exp else ""}{f" disabled data-cd={resend_in}" if resend_in else ""}>Надіслати ще раз'
               f'{f" · <span data-cdt>0:{resend_in:02d}</span>" if resend_in else ""}</button></form>')
-    other = f'<a class="kn-btn {"kn-ghost" if exp else "kn-pri"}" href="{esc(back)}"{"" if exp else " data-start"}>Інший нік</a>'
-    acts = (resend + other) if exp else (other + resend)
+    again = exp and r["state"] != "no"      # після «Ні» повторити 10 хв не можна — головна тоді «Інший нік»
+    other = f'<a class="kn-btn {"kn-ghost" if again else "kn-pri"}" href="{esc(back)}"{"" if again else " data-start"}>Інший нік</a>'
+    acts = other if r["state"] == "no" else (resend + other) if again else (other + resend)
     steps = ('<ol class="kn-steps"><li><b>1</b><span>Відкрий <em>Discord</em> на телефоні</span></li>'
              '<li><b>2</b><span>У ЛС від <em>mon</em> натисни «Так, це я»</span></li>'
              '<li><b>3</b><span>ТВ увійде сам — нічого не тисни</span></li></ol>')
-    return (f'<div class="kn-login kn-wait" id="kwait"><header class="kn-lh"><span class="kn-lk">К</span><b>Кінозал</b></header>'
-            f'<h1>Підтверди вхід у Discord</h1><div class="kn-wcols"><div class="kn-wl">{code}{st}<div class="kn-lact">{acts}</div></div>{steps}</div></div>')
+    note = f'<p class="kn-lnote">{esc(hint)}</p>' if hint else ""
+    # kino.js опитує, лише поки є чого чекати («ok» під кінець строку теж): інакше «час вийшов» перезавантажував би себе без кінця
+    poll = "" if exp and r["state"] != "ok" else ' id="kwait"'
+    return (f'<div class="kn-login kn-wait"{poll}><header class="kn-lh"><span class="kn-lk">К</span><b>Кінозал</b></header>'
+            f'<h1>Підтверди вхід у Discord</h1><div class="kn-wcols"><div class="kn-wl">{code}{st}<div class="kn-lact">{acts}</div></div>{steps}</div>{note}</div>')
 
 
 def film_state_tv(it, user: dict):

@@ -46,12 +46,14 @@ $S "$BOT_HOST" "set -e; cd '$BOT_TMP'; python3 -I -c 'import ast; ast.parse(open
     install -o root -g root -m 644 watchdog.py /usr/local/libexec/voicemon/watchdog.py" \
     || { echo "✗ не вдалося оновити root-копії в /usr/local/libexec/voicemon"; RC=1; }
 
-# Воркер кінозалу (CT102)
-here=$(cat kino_worker.py kino_fmp4.py | sha256sum | cut -c1-64)       # воркер + модуль ремонту сегментів
+# Воркер кінозалу (CT102) — теж саме закомічене: порівнюємо й шлемо копії з HEAD, не з робочої теки
+git show HEAD:kino_worker.py > "$L/kino_worker.py" && git show HEAD:kino_fmp4.py > "$L/kino_fmp4.py" \
+    && git show HEAD:deploy/kino-worker-swap.sh > "$L/kino-worker-swap.sh" || { echo "✗ git show"; exit 1; }
+here=$(cat "$L/kino_worker.py" "$L/kino_fmp4.py" | sha256sum | cut -c1-64)       # воркер + модуль ремонту сегментів
 there=$($S "$KINO_HOST" 'cat /opt/kino/kino_worker.py /opt/kino/kino_fmp4.py | sha256sum' 2>/dev/null | cut -c1-64)
 # одноразово: systemd сам ставить нову версію перед стартом і повертає стару, якщо нова падає
 KINO_TMP=$($S "$KINO_HOST" 'mktemp -d /tmp/vm-ship.XXXXXX')
-[ -n "$KINO_TMP" ] && scp -q -i "$KEY" deploy/kino-worker-swap.sh kino_worker.py kino_fmp4.py "$KINO_HOST:$KINO_TMP/" \
+[ -n "$KINO_TMP" ] && scp -q -i "$KEY" "$L/kino-worker-swap.sh" "$L/kino_worker.py" "$L/kino_fmp4.py" "$KINO_HOST:$KINO_TMP/" \
     || { echo "✗ не вдалось скопіювати на CT102"; exit 1; }
 $S "$KINO_HOST" "install -m 755 '$KINO_TMP/kino-worker-swap.sh' /usr/local/sbin/kino-worker-swap.sh" || exit 1
 $S "$KINO_HOST" '

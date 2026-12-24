@@ -15,6 +15,7 @@ import math
 import os
 import random
 import re
+import signal
 import sqlite3
 import xml.etree.ElementTree as ET
 import time
@@ -333,6 +334,13 @@ class Tracker:
         out["best_talk"] = seg.talk_until(ts)
         return out
 
+    def save(self, ts: int) -> None:
+        """Лічильники відкритих сесій — у базу: після рестарту resume() бере їх звідти, а не з нуля."""
+        for key, seg in self.open.items():
+            v = self.live(key, ts)
+            db.x("UPDATE sessions SET muted=?, deafened=?, streaming=?, video=?, best_talk=? WHERE id=?",
+                 (v["muted"], v["deafened"], v["streaming"], v["video"], v["best_talk"], seg.row))
+
     def stop(self, key, ts: int) -> int | None:
         seg = self.open.pop(key, None)
         if not seg:
@@ -409,6 +417,10 @@ class MonitorBot(commands.Bot):
         self.audit_lock: dict[int, asyncio.Lock] = {}
 
     async def setup_hook(self) -> None:
+        try:   # systemctl stop/restart шле SIGTERM: без обробника процес гине, не записавши лічильники
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, self.on_sigterm)
+        except NotImplementedError:   # Windows: локальний запуск
+            pass
         # Закрити сесії, що лишились відкритими, ще ДО того, як прийдуть перші події з Discord
         # (раніше це робилось в on_ready, і події перших секунд після старту губились).
         self.boot_ts = now_ts()
@@ -451,8 +463,23 @@ class MonitorBot(commands.Bot):
         srvmon.setup(self, db, kino, kino_engine)       # стан сервера: звіт щодня о 10:00 і тривоги
 
 
+    def save_state(self) -> None:
+        ts = now_ts()
+        db.set_meta("last_alive", ts)  # точний момент вимкнення — щоб знати, що пропущено
+        tracker.save(ts)
+
+    def on_sigterm(self) -> None:
+        """Записати лічильники й завершитись так само, як і без обробника (одразу, нічого не чекаючи)."""
+        try:
+            if self.booted:   # ще не підключились — зберігати нічого, а свіжий «пульс» зіпсував би звіт про простій
+                self.save_state()
+        except Exception:  # noqa: BLE001 — вимкнутись треба в будь-якому разі
+            log.exception("стан перед вимкненням не збережено")
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.raise_signal(signal.SIGTERM)
+
     async def close(self) -> None:
-        db.set_meta("last_alive", now_ts())  # точний момент вимкнення — щоб знати, що пропущено
+        self.save_state()
         await super().close()
 
 
@@ -911,9 +938,11 @@ async def _send(channel, text: str) -> None:
 
 @tasks.loop(seconds=60)
 async def heartbeat():
-    db.set_meta("last_alive", now_ts())
+    ts = now_ts()
+    db.set_meta("last_alive", ts)
     if bot.is_ready() and not bot.is_closed():  # для сторожа: бот не просто живий, а й на зв'язку з Discord
         db.set_meta("gateway_alive", now_ts())
+    tracker.save(ts)      # щоб і різке вбивство (SIGKILL, живлення) не стерло мут, стрім і камеру тих, хто сидить
 
 
 @tasks.loop(minutes=10)
@@ -1074,14 +1103,19 @@ def local_date(ts: float) -> dt.date:
 
 # ─── Підрахунки ─────────────────────────────────────────────────────────────
 
-def session_rows(gid: int, since: int, now: int, uid: int | None = None) -> list[sqlite3.Row]:
-    sql = ("SELECT user_id, channel_id, start, COALESCE(end, ?) AS end, end IS NULL AS live,"
+def session_rows(gid: int, since: int, now: int, uid: int | None = None) -> list:
+    sql = ("SELECT id, user_id, channel_id, start, COALESCE(end, ?) AS end, end IS NULL AS live,"
            " muted, deafened, streaming, video, best_talk FROM sessions WHERE guild_id=? AND COALESCE(end, ?) > ? AND start <= ?")
     params = [now, gid, now, since, now]
     if uid is not None:
         sql += " AND user_id=?"
         params.append(uid)
-    return db.q(sql, params)
+    rows = db.q(sql, params)
+    for i, r in enumerate(rows):
+        seg = tracker.open.get((gid, r["user_id"])) if r["live"] else None
+        if seg and seg.row == r["id"]:  # жива сесія: лічильники — лише з памʼяті (в базі їхній знімок, разом було б двічі)
+            rows[i] = {**dict(r), **tracker.live((gid, r["user_id"]), now)}
+    return rows
 
 
 def clip(r, since: int, now: int) -> int:
@@ -1487,9 +1521,8 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
         return await inter.response.send_message(embed=e, ephemeral=True)
 
     total = sum(clip(r, since, now) for r in rows)
-    live = tracker.live((gid, user.id), now)
-    muted = sum(r["muted"] for r in rows) + live["muted"]
-    stream = sum(r["streaming"] for r in rows) + live["streaming"]
+    muted = sum(r["muted"] for r in rows)
+    stream = sum(r["streaming"] for r in rows)
     longest = max(rows, key=lambda r: r["end"] - r["start"])
     visits = count_events(gid, since, ("join",), uid=user.id) or len(rows)
     by_ch: dict[int, int] = {}
@@ -1525,7 +1558,7 @@ async def stats_cmd(inter: discord.Interaction, user: discord.Member | None = No
     e.add_field(name="🏆 Найдовше", value=f"{fmt_dur(longest['end'] - longest['start'])}\n-# <t:{longest['start']}:d>")
     e.add_field(name="🔇 З вимкненим мікро", value=f"{fmt_dur(muted)} ({muted * 100 // max(total, 1)}%)")
     e.add_field(name="📺 Стрімив", value=fmt_dur(stream) if stream else "—")
-    video = sum(r["video"] or 0 for r in rows) + live["video"]
+    video = sum(r["video"] or 0 for r in rows)
     e.add_field(name="🎥 Камера", value=fmt_dur(video) if video else "—")
     alone = alone_time(gid, user.id, since, now)
     e.add_field(name="🧍 Сам у каналі", value=f"{fmt_dur(alone)} ({alone * 100 // max(total, 1)}%)" if alone else "—")
@@ -1960,12 +1993,6 @@ def week_data(guild: discord.Guild, now: int, days: int = ROLE_WINDOW) -> dict[i
         u.best_talk = max(u.best_talk, r["best_talk"] or 0)
         u.longest = max(u.longest, clip(r, since, now))
         per_user.setdefault(r["user_id"], []).append(r)
-    for (gid, uid) in tracker.open:
-        if gid == guild.id and uid in out:
-            lv = tracker.live((gid, uid), now)
-            out[uid].muted += lv["muted"]
-            out[uid].stream += lv["streaming"]
-            out[uid].best_talk = max(out[uid].best_talk, lv["best_talk"])
     for uid, rs in per_user.items():
         hours, _ = spread(rs, since, now)
         out[uid].night = sum(hours[0:5])
@@ -2708,7 +2735,7 @@ def user_profile(gid: int, uid: int, now: int) -> dict:
         "total": sum(r["end"] - r["start"] for r in rows),
         "longest": max((r["end"] - r["start"] for r in rows), default=0),
         "channels": len({r["channel_id"] for r in rows}),
-        "stream": sum(r["streaming"] for r in rows) + live["streaming"],
+        "stream": sum(r["streaming"] for r in rows),
         "first": min((r["start"] for r in rows), default=None),
         "nights": sum(1 for s in nights.values() if s >= 60),
         "streak_best": best,
@@ -5666,6 +5693,20 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
         return await inter.followup.send(view.text(), view=view, ephemeral=True)
     vids = sorted(lay["videos"], key=lambda v: -v["size"])
     chosen = [v for v in vids if v["size"] >= vids[0]["size"] * 0.35][:4]   # CD1/CD2 — кілька частин
+    if not size:        # свій .torrent чи magnet: розмір відомий лише тепер, ще нічого не качалось
+        need = sum(v["size"] for v in chosen)
+        no = None
+        if need > KINO_MAX_GB * 2**30:
+            no = f"✋ Роздача {kino.gb(need)} — забагато (максимум {KINO_MAX_GB:g} ГБ). Пошукай легшу версію."
+        else:
+            try:
+                await kino_make_room(g, need)
+            except kino.NoSpace as e:
+                no = f"{e}\nАбо через `/кіно видалити`. Потім додай ще раз."
+        if no:
+            await kino_engine.remove(db, iid)
+            kino_set(iid, state="error", error=no.split("\n")[0][:300])
+            return await inter.followup.send(no, ephemeral=True)
     await kino_go(inter, iid, files, chosen)
 
 
@@ -5792,6 +5833,10 @@ class EpisodePick(discord.ui.View):
         chosen = self.sp.chosen_files()
         if not chosen:
             return await inter.response.send_message("Нічого не вибрано 🙂", ephemeral=True)
+        total = sum(f["size"] for f in chosen)     # свій серіальний торент міг бути більший за ліміт цілком
+        if total > KINO_MAX_GB * 2**30:
+            return await inter.response.send_message(
+                f"✋ Вибрано {kino.gb(total)} — максимум {KINO_MAX_GB:g} ГБ за раз. Вибери менше серій.", ephemeral=True)
         await inter.response.edit_message(content=self.sp.summary() + "\n⏳ Ставлю качатись…", view=None)
         it = kino_item(self.sp.iid)
         try:
@@ -6107,16 +6152,19 @@ async def kino_login_button(inter: discord.Interaction):
     _, verdict, token = (cid.split(":", 2) + ["", ""])[:3]
     rows = db.q("SELECT * FROM kino_login WHERE token=?", (token,))
     r = rows[0] if rows else None
+    if verdict == "no":   # «Ні» (навіть запізніле): сайт 10 хв не приймає нових запитів на цю людину
+        db.set_meta(f"kino_login_no:{inter.user.id}", now_ts())
+    paused = " Нових запитів не буде 10 хвилин." if verdict == "no" else ""
     if not r or r["uid"] != inter.user.id:
-        text = "⌛ Цей запит уже недійсний."
+        text = "⌛ Цей запит уже недійсний." + paused
     elif r["state"] != "pending" or now_ts() - r["ts"] > 180:
-        text = "⌛ Запит застарів — спробуй увійти ще раз."
+        text = "⌛ Запит уже застарів." + paused if paused else "⌛ Запит застарів — спробуй увійти ще раз."
     elif verdict == "ok":
         db.x("UPDATE kino_login SET state='ok' WHERE token=?", (token,))
         text = f"✅ Вхід у кінозал підтверджено (код {r['code']}). Приємного перегляду!"
     else:
         db.x("UPDATE kino_login SET state='no' WHERE token=?", (token,))
-        text = "🚫 Вхід відхилено. Якщо таке повторюється — скажи адміну."
+        text = "🚫 Вхід відхилено. Нових запитів не буде 10 хвилин, навіть від тебе. Якщо таке повторюється — скажи адміну."
     try:
         await inter.response.edit_message(content=text, view=None)
     except discord.HTTPException:
@@ -6995,6 +7043,33 @@ def kino_files(it, t) -> list[str]:
     """Шляхи файлів для воркера: тека торента (докачані серії лежать у теці попереднього запису)."""
     folder = os.path.basename(((t or {}).get("save_path") or "").rstrip("/")) or f"k{it['id']}"
     return [f"{folder}/{f['name']}" for f in json.loads(it["files"] or "[]")]
+
+
+# ─── Фонові задачі: одна помилка не має зупиняти їх до рестарту ─────────────
+
+def keep_running(loop: tasks.Loop) -> None:
+    """Несподівана помилка в задачі: записати з трасуванням і запустити задачу знову.
+
+    Бібліотека сама повторює лише мережеві збої, на решті цикл завершується назавжди. Пауза перед
+    перезапуском не коротша за крок циклу, а після кількох збоїв поспіль росте: 30 с, 60 с, … до 15 хв."""
+    step = (loop.hours or 0) * 3600 + (loop.minutes or 0) * 60 + (loop.seconds or 0)   # з time= тут 0
+    fails = 0
+
+    @loop.error
+    async def restart_later(exc: BaseException) -> None:
+        nonlocal fails
+        fails = 1 if loop.current_loop else fails + 1     # були вдалі кроки — лічимо збої спочатку
+        delay = max(step, min(30 * 2 ** min(fails - 1, 5), 900))
+        log.error("фонова задача %s впала, перезапуск через %d с", loop.coro.__name__, delay, exc_info=exc)
+        # стара задача завершиться з тією ж помилкою: вона вже в журналі, asyncio не має повторювати її
+        asyncio.current_task().add_done_callback(lambda t: t.cancelled() or t.exception())
+        await asyncio.sleep(delay)
+        loop.restart()
+
+
+for _obj in [*vars(srvmon).values(), *globals().values()]:
+    if isinstance(_obj, tasks.Loop):
+        keep_running(_obj)
 
 
 def main() -> None:

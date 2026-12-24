@@ -19,6 +19,7 @@
 Перезапусків одного сервісу — не більше MAX_RESTARTS за годину, далі тільки сповіщення «не можу підняти».
 Сповіщення: особисте повідомлення від бота (через REST з його токеном, тож працює й коли сам бот лежить)
 власнику сервера або WATCHDOG_USER з .env. Пише, коли щось зламалось, і коли знову все гаразд.
+Що не відправилось, лишається в черзі (state.json) і надсилається наступними запусками.
 """
 from __future__ import annotations
 
@@ -49,6 +50,7 @@ STUCK_QUEUED = 6 * 3600      # с у черзі на підготовку, ко�
 STUCK_CHOOSING = 2 * 3600    # meta/choosing: бот сам прибирає за 75 хв — якщо лежить довше, його цикл кіно став
 MOVING = 3600                # «інші рухаються»: приріст був за останню годину
 GAP = 900                    # сторож не працював довше — відлік застрягання починаємо заново
+OUTBOX_MAX = 20              # скільки недоставлених сповіщень памʼятаємо (найстаріші випадають)
 API = "https://discord.com/api/v10"
 UA = "voice-monitor-watchdog/1.0"
 
@@ -153,6 +155,26 @@ def owner_id(st: dict) -> str | None:
 
 
 def notify(st: dict, text: str) -> None:
+    """Поставити сповіщення в чергу (зберігається в стані). Надсилає flush()."""
+    box = st.setdefault("outbox", [])
+    box.append([int(time.time()), text])
+    del box[:-OUTBOX_MAX]
+
+
+def flush(st: dict) -> None:
+    """Надіслати чергу по порядку. Що не дійшло, лишається до наступного запуску; доставлене не повторюється."""
+    box = st.get("outbox", [])
+    while box:
+        ts, text = box[0]
+        if time.time() - ts > 300:      # дійшло із запізненням — щоб було видно, коли це сталося
+            text = f"{text[:1800]}\n-# Це з <t:{ts}:f>: раніше надіслати не вдалося."
+        if not send(st, text):
+            return
+        box.pop(0)
+
+
+def send(st: dict, text: str) -> bool:
+    """→ True, якщо це повідомлення більше не треба надсилати."""
     uid = owner_id(st)
     try:
         if uid:
@@ -160,11 +182,15 @@ def notify(st: dict, text: str) -> None:
                 st["dm"] = discord("POST", "/users/@me/channels", {"recipient_id": uid})["id"]
             discord("POST", f"/channels/{st['dm']}/messages",
                     {"content": text[:1900], "allowed_mentions": {"parse": []}})   # назви фільмів — чужий текст
-            return
+            return True
     except Exception as e:  # noqa: BLE001
         st.pop("dm", None)
         print("notify failed:", e)
+        if isinstance(e, urllib.error.HTTPError) and e.code == 400:   # саме цей текст Discord не прийме ніколи
+            print("ALERT (dropped):", text)
+            return True
     print("ALERT:", text)
+    return False
 
 
 def restart(st: dict, unit: str, why: str, kill: bool = False) -> str:
@@ -405,11 +431,11 @@ def main() -> None:
     was = st.get("open", {})
     now = check(st)
     for key, text in now.items():
-        if key not in was and text:                       # нова біда
+        if text and not was.get(key):                     # нова біда ("" у was — ще лише перша невдала перевірка)
             notify(st, f"🐕 Сторож: {text}")
-        elif key in was and text and text != was[key] and text.startswith("🆘"):
+        elif text and text != was[key] and text.startswith("🆘"):
             notify(st, f"🐕 Сторож: {text}")              # ескалація до «не можу підняти»
-    fixed = [k for k in was if k not in now]
+    fixed = [k for k in was if k not in now and was[k]]   # про що не писали, те й не «виправилось»
     labels = st.get("labels", {})
     films = [f"«{labels.get(k, 'кіно')}»" for k in fixed if k.startswith("stuck:")]
     if films:
@@ -422,6 +448,7 @@ def main() -> None:
                              "disk": "місце на диску", "kino-worker": "кіно-воркер", "kino-qbit": "qBittorrent",
                              "kino-jackett": "Jackett", "autorelease": "автовикладка",
                              "ytdlp": "оновлення yt-dlp"}.get(k, k)) for k in fixed) + ").")
+    flush(st)                                             # нові сповіщення й ті, що не дійшли раніше
     st["labels"] = {k: v for k, v in labels.items() if k in now}
     st["open"] = {k: (v or was.get(k, "")) for k, v in now.items()}
     st["last_run"] = int(time.time())
@@ -436,5 +463,6 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["test"]:  # перевірити сповіщення
         s = {}
         notify(s, "🐕 Сторож на зв'язку: так виглядатимуть сповіщення, коли щось впаде.")
+        flush(s)
     else:
         main()

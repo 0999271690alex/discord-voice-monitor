@@ -2776,7 +2776,39 @@ def clamp(v) -> float:
 
 # ─── Вхід через ЛС від mon (телефон, телевізор) ─────────────────────────────
 
-_login_rate: list[float] = []
+_login_rate: list[tuple[float, str]] = []      # (коли, клієнт) — прийняті запити за останні 10 хв
+LOGIN_PER_CLIENT, LOGIN_PER_ALL = 8, 60        # за 10 хв: з однієї адреси й загалом (запас від DoS і спаму в ЛС)
+LOGIN_NO_BLOCK = 600                           # після «Ні» в ЛС нові запити на цю людину не приймаються
+LOGIN_HINT = ("Нічого не прийшло? Перевір нік і дозволь особисті повідомлення від учасників серверу "
+              "(Налаштування серверу → Приватність). Після «Ні» нових запитів не буде 10 хвилин.")
+
+
+def login_client(request: Request) -> str:
+    """Ключ ліміту на клієнта; порожньо — не рахуємо окремо. Адресу визначає uvicorn (--proxy-headers):
+    X-Forwarded-For він бере лише від 127.0.0.1, тобто від tailscaled, а не від самого клієнта."""
+    try:
+        a = ipaddress.ip_address(client_ip(request))
+    except ValueError:
+        return ""
+    a = getattr(a, "ipv4_mapped", None) or a
+    if a.is_loopback:
+        return ""
+    if a.version == 6 and not any(a in n for n in TAILNET):
+        return str(ipaddress.ip_network(f"{a}/64", strict=False))     # в однієї людини тут мільярди адрес
+    return str(a)
+
+
+def login_stop(head: str, text: str, back: str) -> HTMLResponse:
+    return kpage("Зачекай", '<div class="card center-card"><span class="big" aria-hidden="true">⏳</span>'
+                 f'<h1>{head}</h1><p>{text}</p><p><a class="btn" href="{back}">Назад</a></p></div>', None, status=429)
+
+
+async def login_dm_later(uid: int, token: str, code: str, where: str) -> None:
+    try:
+        if not await send_login_dm(uid, token, code, where):
+            core.log.warning("вхід за ніком: mon не зміг надіслати ЛС")
+    except Exception:  # noqa: BLE001 — фонова задача: інакше помилка тихо зникне
+        core.log.exception("вхід за ніком: ЛС не надіслано")
 
 
 @app.get("/kino/login", response_class=HTMLResponse)
@@ -2835,10 +2867,15 @@ async def kino_login_start(request: Request):
     if not secrets.compare_digest(str(form.get("csrf", "")), request.session.get("kcsrf", "") or "-"):
         return RedirectResponse(back, status_code=303)
     await W.dirs.refresh(W.guild_id())
+    tail, ghost = via_tailnet(request), False
     if form.get("nick"):                             # нік (працює і без Tailscale)
         uid = find_member(form["nick"])
         if uid is None:
-            return RedirectResponse(back + "?e=nick", status_code=303)
+            want = form["nick"].strip().lstrip("@").casefold()
+            if tail or not want:                     # у tailnet список ніків і так видно
+                return RedirectResponse(back + "?e=nick", status_code=303)
+            # чужим не кажемо, чи є такий нік: далі все як зі справжнім (вигаданий відʼємний id), лише без ЛС
+            uid, ghost = -1 - int.from_bytes(hashlib.sha256(want.encode()).digest()[:7], "big"), True
     else:                                            # кнопка з аватаркою — лише в tailnet
         try:
             uid = int(str(form.get("uid", "")))
@@ -2846,32 +2883,37 @@ async def kino_login_start(request: Request):
             return RedirectResponse(back, status_code=303)
         if not via_tailnet(request):
             return RedirectResponse(back, status_code=303)
-    if uid not in login_people():
+    if uid not in login_people() and not ghost:     # список рахуємо й для вигаданого: однакова робота — однаковий час
         return RedirectResponse(back + "?e=nick", status_code=303)
     now = time.time()
-    _login_rate[:] = [t for t in _login_rate if now - t < 600]
+    _login_rate[:] = [(t, c) for t, c in _login_rate if now - t < 600]
     recent = core.db.q("SELECT 1 FROM kino_login WHERE uid=? AND ts>?", (uid, int(now) - 60))
     mine = request.session.get("klogin")                 # вже чекаємо цей запит (повернувся «Назад» і натиснув ще раз) —
-    if recent and mine:                                   # відхилили запит у Discord / він протух — повтор одразу, без 60 с очікування
-        r1 = core.db.q("SELECT state, uid FROM kino_login WHERE token=?", (mine,))
-        if r1 and r1[0]["uid"] == uid and r1[0]["state"] in ("no", "expired"):
-            recent = []
     if recent and mine:                                   # не лякати «зачекай», а повернути на сторінку очікування:
         r0 = core.db.q("SELECT state, uid FROM kino_login WHERE token=?", (mine,))   # якщо вже підтвердив у ЛС — увійде
-        if r0 and r0[0]["uid"] == uid and r0[0]["state"] in ("pending", "ok"):
+        if r0 and r0[0]["uid"] == uid and r0[0]["state"] in (("pending", "ok") if tail else ("pending", "ok", "no")):
             return RedirectResponse("/kino/login/wait", status_code=303)
-    if recent or len(_login_rate) >= 20:
-        return kpage("Зачекай", '<div class="card center-card"><span class="big" aria-hidden="true">⏳</span>'
-                     '<h1>Запит уже надіслано</h1><p>Глянь ЛС від mon або спробуй за хвилину.</p>'
-                     f'<p><a class="btn" href="{back}">Назад</a></p></div>', None, status=429)
-    _login_rate.append(now)
+    client = login_client(request)
+    if client and sum(c == client for _, c in _login_rate) >= LOGIN_PER_CLIENT:
+        return login_stop("Забагато спроб", "Із цієї мережі надто часто намагаються увійти. Спробуй за кілька хвилин.", back)
+    if len(_login_rate) >= LOGIN_PER_ALL:
+        return login_stop("Зачекай трохи", "Зараз надто багато спроб входу. Спробуй за кілька хвилин.", back)
+    blocked = int(core.db.meta(f"kino_login_no:{uid}") or 0) > now - LOGIN_NO_BLOCK     # ставить кнопка «Ні» (bot.py)
+    if blocked and tail:
+        return login_stop("Вхід відхилено", "У Discord нещодавно натиснули «Ні». Після цього нових запитів не буде 10 хвилин.", back)
+    if recent:
+        return login_stop("Запит уже надіслано", "Глянь ЛС від mon або спробуй за хвилину.", back)
+    _login_rate.append((now, client))
     token = secrets.token_urlsafe(18)
     code = f"{secrets.choice(list(LOGIN_EMOJI.replace(chr(0xFE0F), '')))} {secrets.randbelow(90) + 10}"
     core.db.x("DELETE FROM kino_login WHERE ts<?", (int(now) - 3600,))
     core.db.x("INSERT INTO kino_login(token, uid, code, ts, state, ip) VALUES(?,?,?,?,?,?)",
               (token, uid, code, int(now), "pending", client_ip(request)))
-    ok = await send_login_dm(uid, token, code, "сайт статистики" if nxt == "/" else "кінозал")
-    if not ok:
+    where = "сайт статистики" if nxt == "/" else "кінозал"
+    if not tail:     # чужим — та сама відповідь для будь-якого ніка: ЛС у фоні, щоб ні затримка, ні помилка нічого не видали
+        if not ghost and not blocked:
+            spawn(login_dm_later(uid, token, code, where))
+    elif not await send_login_dm(uid, token, code, where):
         core.db.x("DELETE FROM kino_login WHERE token=?", (token,))
         return kpage("Не вийшло", '<div class="card center-card"><span class="big" aria-hidden="true">📭</span>'
                      '<h1>mon не зміг написати тобі в ЛС</h1><p>Дозволь особисті повідомлення від учасників серверу '
@@ -2879,6 +2921,7 @@ async def kino_login_start(request: Request):
                      f'<p><a class="btn" href="{back}">Назад</a></p></div>', None, status=502)
     request.session["klogin"] = token
     request.session["knext"] = nxt
+    request.session["knick"] = str(form.get("nick", "")).strip()[:100]     # для «Надіслати ще раз»: те, що набрано
     return RedirectResponse("/kino/login/wait", status_code=303)
 
 
@@ -2903,7 +2946,7 @@ async def send_login_dm(uid: int, token: str, code: str, where: str = "кіно�
                 return False
             r = await c.post(f"{W.API}/channels/{ch['id']}/messages", json={
                 "content": (f"🍿 Хтось входить на **{where}** під твоїм іменем.\nКод на екрані: **{code}**\n"
-                            "-# Якщо це не ти — тисни «Ні», нічого не станеться."),
+                            "-# Якщо це не ти — тисни «Ні»: ніхто не увійде, а нових запитів не буде 10 хвилин."),
                 "components": [{"type": 1, "components": [
                     {"type": 2, "style": 3, "label": "Так, це я", "emoji": {"name": "✅"},
                      "custom_id": f"kinologin:ok:{token}"},
@@ -2921,14 +2964,27 @@ async def kino_login_wait(request: Request):
     if not r:
         return RedirectResponse("/kino/login")
     r = r[0]
+    public = not via_tailnet(request)
+    hint = LOGIN_HINT if public else ""
+    if public and r["state"] == "no":        # чужим «Ні» не показуємо: інакше видно, що нік справжній
+        r = {**dict(r), "state": "pending"}
     if kinonew.on_tv():
-        return kpage("Підтверди вхід", kinonew.wait_tv(r, login_back(request.session.get("knext", "/kino")), W.dirs.name(int(r["uid"])),
-                                                       csrf_token(request), LOGIN_TTL), None)
+        return kpage("Підтверди вхід", kinonew.wait_tv(r, login_back(request.session.get("knext", "/kino")),
+                                                       request.session.get("knick") or W.dirs.name(int(r["uid"])),
+                                                       csrf_token(request), LOGIN_TTL, hint), None)
+    if r["state"] == "no" or r["state"] == "pending" and time.time() - r["ts"] > LOGIN_TTL:
+        # без id="kwait": інакше kino.js перевіряє, бачить «кінець» і перезавантажує цю саму сторінку без кінця
+        return kpage("Підтверди вхід", f"""<div class="card center-card"><span class="big" aria-hidden="true">⌛</span>
+<h1>{"Вхід відхилено в Discord" if r["state"] == "no" else "Час вийшов"}</h1>
+{"<p>Нових запитів не буде 10 хвилин.</p>" if r["state"] == "no" else ""}
+{f'<p class="muted small">{hint}</p>' if hint else ""}
+<p><a class="btn" href="{login_back(request.session.get("knext", "/kino"))}">{"Назад" if r["state"] == "no" else "Спробувати ще раз"}</a></p></div>""", None)
     return kpage("Підтверди вхід", f"""<div class="card center-card k-wait" id="kwait">
 <span class="big" aria-hidden="true">📨</span><h1>Глянь ЛС від mon</h1>
 <p>Натисни «Так, це я» в Discord. Код має збігатися:</p>
 <p class="k-code">{esc(r["code"])}</p>
 <p class="muted small" id="kwaitmsg">Чекаю підтвердження…</p>
+{f'<p class="muted small">{hint}</p>' if hint else ""}
 <p><a href="{login_back(request.session.get("knext", "/kino"))}">Скасувати</a></p></div>""", None)
 
 
@@ -2939,16 +2995,19 @@ async def kino_login_check(request: Request):
     if not r:
         return JSONResponse({"state": "expired"})
     r = r[0]
-    if r["state"] == "pending" and time.time() - r["ts"] > LOGIN_TTL:
+    state = r["state"]
+    if state == "no" and not via_tailnet(request):   # як у ніка, якого нема: чекаємо, потім «час вийшов»
+        state = "pending"
+    if state == "pending" and time.time() - r["ts"] > LOGIN_TTL:
         return JSONResponse({"state": "expired"})
-    if r["state"] == "ok":
+    if state == "ok":
         core.db.x("UPDATE kino_login SET state='used' WHERE token=?", (token,))
         nxt = "/" if request.session.get("knext") == "/" else "/kino"
         request.session.clear()
         request.session["uid"] = int(r["uid"])
         W._access.pop(int(r["uid"]), None)
         return JSONResponse({"state": "ok", "next": nxt})
-    return JSONResponse({"state": r["state"] if r["state"] in ("pending", "no") else "expired"})
+    return JSONResponse({"state": state if state in ("pending", "no") else "expired"})
 
 
 # ─── Керування: додати посиланням, пошук на Толоці, вибір серій, видалення ──
