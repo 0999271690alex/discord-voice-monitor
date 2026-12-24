@@ -25,6 +25,7 @@ import android.widget.Toast;
 import androidx.annotation.OptIn;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.MimeTypes;
@@ -72,6 +73,7 @@ public class PlayerActivity extends Activity {
     private int nextIid;
     private double resume, dur0;
     private String src;                    // посилання на потік (з токеном) — його ж відкриває VLC
+    private String lan = "";               // локальна адреса, з якої зараз вантажиться відео ("" — звичайна)
     private Double keepAt;                 // після оновлення посилання — продовжити звідси, а не з «resume»
 
     // спільний перегляд
@@ -85,6 +87,16 @@ public class PlayerActivity extends Activity {
     private long rttMs, ignoreUntil, lastSave;
     private final Set<String> who = new HashSet<>();
     private final Map<String, String> names = new HashMap<>();   // id → ім'я, щоб сказати, хто саме вийшов
+
+    // Свої дії → у кімнату. Кожен програмний ▶/⏸ і стрибок — лише через setPlaying()/seek(): вони ставлять позначку,
+    // а слухач плеєра її з'їдає. Усе непозначене — людина (пульт, панель, віконце, екран блокування) і йде в кімнату
+    // завжди, хай би скільки минуло після чужої дії. Чужі стани застосовуємо лише з позначкою — тож луни нема.
+    private int ownPlays, ownPauses, ownSeeks;
+    private final Echo echo = new Echo();
+    // Утримання ⏪ — десятки стрибків, а сервер приймає 20 дій за 5 с: у кімнату шлемо перемотку, коли клацання стихло
+    private static final long SEEK_SEND_MS = 250;
+    private boolean seekWaiting;                                 // перемотка ще не пішла в кімнату
+    private final Runnable sendSeek = this::flushSeek;
 
     private static final class Room {
         final boolean playing;
@@ -208,14 +220,54 @@ public class PlayerActivity extends Activity {
                 .setPreferredAudioLanguages("uk", "en")
                 .build());
         player.addListener(listener);
+        ownPlays = ownPauses = ownSeeks = 0;                     // подій старого програвача вже не буде
         speedSet = 1f;
         if (base() != 1f) speed(base());                         // новий програвач (після «Нема звуку?») — та сама швидкість
         view.setPlayer(player);
         // кнопки ▶/⏸ у віконці поверх програм і на екрані блокування; пауза звідти йде в кімнату, як з пульта
         // id — унікальний: два програвачі одночасно (подвійне «Дивитись», «Нема звуку?») з однаковим id падали
-        session = new androidx.media3.session.MediaSession.Builder(this, player)
+        session = new androidx.media3.session.MediaSession.Builder(this, noRestart(player))
                 .setId("kino-" + SystemClock.uptimeMillis() + "-" + System.identityHashCode(player))
                 .build();
+    }
+
+    /** Кнопки з віконця, екрана блокування чи гарнітури. «Попередня» — крок назад, а не 0:00 (туди пішла б уся кімната).
+     *  Із заблокованим екраном своє місце стоїть, а інші дивляться далі — тоді крок рахуємо від місця кімнати. */
+    private Player noRestart(Player p) {
+        return new ForwardingPlayer(p) {
+            @Override
+            public void seekToPrevious() {
+                seekBack();
+            }
+
+            @Override
+            public void seekToPreviousMediaItem() {
+                seekBack();
+            }
+
+            @Override
+            public void seekBack() {
+                if (bg && roomShared && st != null) seekTo(Math.max(0, (long) (expected() * 1000) - getSeekBackIncrement()));
+                else super.seekBack();
+            }
+
+            @Override
+            public void seekForward() {
+                if (bg && roomShared && st != null) seekTo((long) (expected() * 1000) + getSeekForwardIncrement());
+                else super.seekForward();
+            }
+        };
+    }
+
+    private void setPlaying(boolean play) {
+        if (player.getPlayWhenReady() == play) return;           // події не буде — і позначати нічого
+        if (play) ownPlays++; else ownPauses++;
+        player.setPlayWhenReady(play);
+    }
+
+    private void seek(long ms) {
+        ownSeeks++;
+        player.seekTo(ms);
     }
 
     private void noSound() {
@@ -232,7 +284,7 @@ public class PlayerActivity extends Activity {
         ignore(2500);
         player.setMediaItem(item, p);
         player.prepare();
-        player.setPlayWhenReady(play);
+        setPlaying(play);
         toast("🔊 Тепер звук розкодовує сама програма");
         diag("nosound", 1, seed != null ? "seed" : "kino");
     }
@@ -277,15 +329,15 @@ public class PlayerActivity extends Activity {
         if (skipMode == 1 && intro != null) {
             introDismissed = true;
             showSkip(0);
-            // у кімнату шлемо самі, а не через onPositionDiscontinuity: там перемот губився,
-            // якщо натиснули в «тихе» вікно після чужої дії (ignoring)
+            // у кімнату шлемо самі: перемотка заставки буває меншою за поріг 1,5 с у слухачі
             ignore(1500);
             if (!player.getPlayWhenReady()) {                    // на паузі: спершу ▶, щоб відлуння перемоту вже несло playing
-                player.play();
+                setPlaying(true);
                 local("play");
             }
-            player.seekTo((long) (intro[1] * 1000));
+            seek((long) (intro[1] * 1000));
             local("seek");
+            flushSeek();                                         // одна дія — не чекаємо
         } else if (skipMode == 2) {
             goNext();
         }
@@ -466,6 +518,7 @@ public class PlayerActivity extends Activity {
                         .build());
             }
             src = j.getString("src");
+            lan = j.optString("lan_ok", "");
             MediaItem item = new MediaItem.Builder()
                     .setUri(Net.viaLan(j, src))        // удома — напряму по локальній мережі (src лишається для VLC)
                     // роздача — сам файл (MKV/MP4), тип програвач визначить сам; кінозал — HLS
@@ -477,7 +530,7 @@ public class PlayerActivity extends Activity {
             player.setMediaItem(item, (long) ((keepAt != null ? keepAt : resume) * 1000));
             switching = false;
             keepAt = null;
-            player.setPlayWhenReady(false);
+            setPlaying(false);
             player.prepare();
             toast(ep.isEmpty() ? title : title + " · " + ep);
 
@@ -501,15 +554,17 @@ public class PlayerActivity extends Activity {
     private final Player.Listener listener = new Player.Listener() {
         @Override
         public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+            boolean own = playWhenReady ? ownPlays > 0 : ownPauses > 0;
+            if (own) { if (playWhenReady) ownPlays--; else ownPauses--; }
             if (!playWhenReady) savePos(true);
             if (!started && !closed) {                           // не на екрані: грає — живемо, стоїть 15 хв — виходимо
                 h.removeCallbacks(bgQuit);
                 if (!playWhenReady) h.postDelayed(bgQuit, BG_QUIT_MS);
             }
-            if (ignoring() || reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) return;
+            if (own || reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) return;
             if (bg && playWhenReady) {                           // ▶ з екрана блокування — дивимось (слухаємо) далі
                 leaveBg();
-                if (st != null && who.size() <= 1) { local("play"); return; }   // сам: звідси, а не з «віртуальної» позиції кімнати
+                if (st != null && !roomShared) { local("play"); return; }   // сам: звідси, а не з «віртуальної» позиції кімнати
             }
             if (st != null && playWhenReady != st.playing) local(playWhenReady ? "play" : "pause");
         }
@@ -526,8 +581,9 @@ public class PlayerActivity extends Activity {
 
         @Override
         public void onPositionDiscontinuity(Player.PositionInfo o, Player.PositionInfo nw, int reason) {
-            if (reason != Player.DISCONTINUITY_REASON_SEEK || ignoring() || st == null) return;
-            if (Math.abs(pos() - expected()) > 1.5) local("seek");
+            if (reason != Player.DISCONTINUITY_REASON_SEEK) return;
+            if (ownSeeks > 0) { ownSeeks--; return; }
+            if (st != null && Math.abs(pos() - expected()) > 1.5) local("seek");
         }
 
         @Override
@@ -556,7 +612,8 @@ public class PlayerActivity extends Activity {
                     toast("Наступна серія за 5 секунд…");
                     int was = n, wasIid = iid;
                     h.postDelayed(() -> {
-                        if (n == was && iid == wasIid && nextN != null)
+                        // відмотали назад під час відліку — серія вже не скінчилась, не перемикаємо
+                        if (n == was && iid == wasIid && nextN != null && player.getPlaybackState() == Player.STATE_ENDED)
                             switchEpisode(nextIid, nextN, false);
                     }, 5000);
                 }
@@ -656,6 +713,8 @@ public class PlayerActivity extends Activity {
         return st.pos + Math.max(0, (SystemClock.elapsedRealtime() - st.recv) / 1000.0 - st.hold) * st.rate;
     }
 
+    // «Тихе вікно» після власних змін плеєра: лише щоб не рахувати довантаження зависанням і не вважати вибором людини
+    // зміну швидкості, яку повернув сам плеєр. Пауза й перемотка від нього НЕ залежать (див. ownPlays/ownSeeks).
     private boolean ignoring() {
         return SystemClock.elapsedRealtime() < ignoreUntil;
     }
@@ -679,7 +738,7 @@ public class PlayerActivity extends Activity {
         if (dur != C.TIME_UNSET && dur > 1000) t = Math.min(t, dur / 1000.0 - 1);
         lastJump = now;
         ignore(1500);
-        player.seekTo((long) (Math.max(0, t) * 1000));
+        seek((long) (Math.max(0, t) * 1000));
     }
 
     private boolean jumpedRecently() {
@@ -689,8 +748,27 @@ public class PlayerActivity extends Activity {
     private void local(String type) {
         if (st == null) return;
         boolean playing = "play".equals(type) || (!"pause".equals(type) && st.playing);
-        st = new Room(playing, pos(), 0, st.rate);
-        send(obj("t", type, "pos", pos()));
+        st = new Room(playing, pos(), 0, st.rate);           // одразу, щоб tick не «відкотив» свою дію
+        if ("seek".equals(type)) {                           // перемотку — трохи згодом: раптом ще клацають
+            seekWaiting = true;
+            h.removeCallbacks(sendSeek);
+            h.postDelayed(sendSeek, SEEK_SEND_MS);
+            return;
+        }
+        flushSeek();                                         // спершу перемотка, тоді пауза чи старт
+        act(type, pos());
+    }
+
+    private void flushSeek() {
+        if (!seekWaiting) return;
+        h.removeCallbacks(sendSeek);
+        seekWaiting = false;
+        if (st != null) act("seek", pos());
+    }
+
+    /** play/pause/seek у кімнату; поки нема відлуння, старіші стани не застосовуємо. */
+    private void act(String type, double at) {
+        if (send(obj("t", type, "pos", at))) echo.sent(SystemClock.elapsedRealtime());
     }
 
     // Розійшлись на кілька секунд — НЕ стрибаємо (стрибок = нове місце вантажиться = картинка на секунду застигає,
@@ -717,7 +795,7 @@ public class PlayerActivity extends Activity {
             diag("jump", pos() - exp, why);
             jump(exp + (st.playing ? 1 : 0), false);   // +1 с на довантаження
         }
-        if (player.getPlayWhenReady() != st.playing) player.setPlayWhenReady(st.playing);
+        setPlaying(st.playing);
         speed(base());                                           // база кімнати; підгонку додає tick
     }
 
@@ -736,7 +814,7 @@ public class PlayerActivity extends Activity {
             if (st == null || ws == null || player.getPlaybackState() != Player.STATE_READY) return;
             double d = pos() - expected();
             if (st.playing) {
-                if (!player.getPlayWhenReady()) { ignore(600); player.setPlayWhenReady(true); return; }
+                if (!player.getPlayWhenReady()) { ignore(600); setPlaying(true); return; }
                 if (Math.abs(d) > FAR) {
                     if (jumpedRecently()) return;               // попередній стрибок ще вантажиться
                     speed(base());
@@ -747,7 +825,7 @@ public class PlayerActivity extends Activity {
                 else if (Math.abs(d) > 0.3) speed(base() * (d > 0 ? 0.95f : 1.05f));
                 else speed(base());
             } else {
-                if (player.getPlayWhenReady()) { ignore(600); player.setPlayWhenReady(false); }
+                if (player.getPlayWhenReady()) { ignore(600); setPlaying(false); }
                 if (Math.abs(d) > 0.5 && !jumpedRecently()) jump(expected(), false);
             }
         }
@@ -827,6 +905,7 @@ public class PlayerActivity extends Activity {
         if (st != null && seed == null) localRate = (float) st.rate;   // обрив: швидкість не стрибає на ×1
         st = null;
         myCid = 0;
+        forgetActs();
         speed(base());                                           // кімнати нема — лишається власна швидкість
         if (code == 4403) {
             // сервер так само (403, не 401) відповідає, коли вхід закінчився: перевіряємо, чи сесія ще жива
@@ -845,7 +924,7 @@ public class PlayerActivity extends Activity {
 
     private void alone() {
         toast("Дивитись разом не вдалося — дивишся сам(-а). Перевір Tailscale.");
-        if (!problem && !bg && !player.getPlayWhenReady()) player.play();
+        if (!problem && !bg) setPlaying(true);
     }
 
     private void closeWs() {
@@ -858,6 +937,14 @@ public class PlayerActivity extends Activity {
         open = false;
         st = null;
         myCid = 0;
+        forgetActs();
+    }
+
+    /** З'єднання з кімнатою нема: відлуння вже не прийдуть, незіслана перемотка не потрібна. */
+    private void forgetActs() {
+        h.removeCallbacks(sendSeek);
+        seekWaiting = false;
+        echo.reset();
     }
 
     private static JSONObject obj(Object... kv) {
@@ -869,8 +956,8 @@ public class PlayerActivity extends Activity {
         return o;
     }
 
-    private void send(JSONObject o) {
-        if (ws != null) ws.send(o.toString());
+    private boolean send(JSONObject o) {
+        return ws != null && ws.send(o.toString());
     }
 
     private void onMsg(String text) {
@@ -913,12 +1000,19 @@ public class PlayerActivity extends Activity {
             return;
         }
         if ("welcome".equals(t)) { myCid = d.optInt("cid", 0); return; }
+        if ("drop".equals(t)) { echo.dropped(); return; }    // сервер відкинув дію (забагато за 5 с) — відлуння не буде
         if ("speed".equals(t)) {                             // «Разом»: чийсь результат перевірки швидкості
             String note = d.optString("note");
             if (!note.isEmpty()) toast(note);
             return;
         }
         if (!"state".equals(t)) return;
+        String why = d.optString("why"), by = d.optString("by");
+        boolean own = isMine(d, by);
+        // свої дії ще в дорозі (чи перемотка чекає відправки) — стан старіший за них, за ним не підганяємось.
+        // echo.stale() першим: відлуння рахуємо навіть тоді, коли чекає перемотка
+        boolean old = echo.stale(SystemClock.elapsedRealtime(),
+                own && ("play".equals(why) || "pause".equals(why) || "seek".equals(why))) || seekWaiting;
         boolean playing = d.optBoolean("playing");
         // hold (нові сервери): годинник кімнати стоїть на pos ще hold с від відправки; до нас лист ішов ~rtt/2.
         // Без hold (старі сервери) — 0: виходить pos + rtt/2 + скільки минуло, як і раніше.
@@ -926,7 +1020,7 @@ public class PlayerActivity extends Activity {
         if (Double.isNaN(hold) || hold < 0) hold = 0;
         double rate = d.optDouble("rate", 1);
         if (Double.isNaN(rate) || rate < 0.25 || rate > 4 || seed != null) rate = 1;   // роздачі: швидкості кімнати нема
-        st = new Room(playing, d.optDouble("pos"), playing ? hold - rttMs / 2000.0 : 0, rate);
+        if (!old) st = new Room(playing, d.optDouble("pos"), playing ? hold - rttMs / 2000.0 : 0, rate);
 
         JSONArray list = d.optJSONArray("who");
         Set<String> now = new HashSet<>();
@@ -941,7 +1035,6 @@ public class PlayerActivity extends Activity {
             if (!firstState && !who.contains(id) && !id.equals(me))
                 toast("👋 " + (nm.isEmpty() ? "Хтось" : nm) + " зайшов(-ла)");
         }
-        String why = d.optString("why"), by = d.optString("by");
         if (!firstState && ("join".equals(why) || "leave".equals(why))) {
             for (String id : who) {
                 if (now.contains(id)) continue;
@@ -949,12 +1042,12 @@ public class PlayerActivity extends Activity {
                 toast("🚪 " + (nm == null || nm.isEmpty() ? "Хтось" : nm) + " вийшов(-ла)");
                 break;
             }
-        } else if (!by.isEmpty() && !"0".equals(by) && !isMine(d, by)) {
+        } else if (!by.isEmpty() && !"0".equals(by) && !own) {
             String name = d.optString("byName");
             if ("pause".equals(why)) toast("⏸ " + name + " — пауза");
             else if ("play".equals(why)) toast("▶ " + name + " — далі");
             else if ("seek".equals(why)) toast("⏩ " + name + " перемотує");
-            else if ("rate".equals(why)) toast("⚡ " + name + " — швидкість " + rateText(st.rate));
+            else if ("rate".equals(why)) toast("⚡ " + name + " — швидкість " + rateText(rate));
         }
         who.clear();
         who.addAll(now);
@@ -964,14 +1057,14 @@ public class PlayerActivity extends Activity {
 
         if (firstState) {
             firstState = false;
-            if (now.size() <= 1 && !playing) {                   // у кімнаті сам — просто стартуємо
+            if (!roomShared && !playing) {                       // у кімнаті сам (і з інших своїх пристроїв теж) — стартуємо
                 st = new Room(true, st.pos, 0, st.rate);
-                send(obj("t", "play", "pos", st.pos));
+                act("play", st.pos);
             } else if (now.size() > 1) {
                 toast("👥 З тобою дивляться: " + (now.size() - 1));
             }
         }
-        apply(why, isMine(d, by));
+        if (!old) apply(why, own);
     }
 
     private int myCid;                     // id нашого з'єднання з кімнатою (з «welcome»); 0 — ще не знаємо
@@ -1070,6 +1163,13 @@ public class PlayerActivity extends Activity {
         }
         if (k == KeyEvent.KEYCODE_MEDIA_NEXT) {                  // кнопка ⏭ на пульті
             if (e.getAction() == KeyEvent.ACTION_DOWN && nextN != null) goNext();
+            return true;
+        }
+        if (k == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {              // ⏮ — як ⏪, а не «на початок» для всієї кімнати
+            if (!problem && e.getAction() == KeyEvent.ACTION_DOWN) {
+                player.seekBack();
+                view.showController();
+            }
             return true;
         }
         if (problem) return super.dispatchKeyEvent(e);          // повідомлення: стрілки й OK — по його кнопках
@@ -1203,7 +1303,42 @@ public class PlayerActivity extends Activity {
             load(n);                                             // той самий шлях, що й на старті: новий токен
             return;
         }
+        if (c / 1000 == 2 && !lan.isEmpty()) {                   // 2xxx — мережа, а грали з локальної адреси
+            retryLan(e.getErrorCodeName());
+            return;
+        }
         backoff(e.getErrorCodeName());
+    }
+
+    /** Домашня адреса відповідає — повторюємо з неї. Мовчить, а звичайна відповідає — ми вже не вдома:
+     *  переходимо на звичайну. Мовчать обидві (сайт саме перезапускається) — чекаємо, нічого не міняючи. */
+    private void retryLan(String why) {
+        String was = lan;
+        Runnable again = () -> { if (stillBroken(was)) backoff(why); };
+        Net.pingLan(was, again,
+                () -> Net.pingPublic(() -> { if (stillBroken(was) && !leaveLan()) backoff(why); }, again));
+    }
+
+    /** Поки перевіряли мережу, програвач не закрили, не перемкнули серію і помилка ще та сама. */
+    private boolean stillBroken(String was) {
+        return !closed && !switching && was.equals(lan) && player.getPlayerError() != null;
+    }
+
+    /** Грали з локальної адреси, а вона зникла: кілька хвилин її не чіпаємо — звичайною з того ж місця. */
+    private boolean leaveLan() {
+        MediaItem item = player.getCurrentMediaItem();
+        if (lan.isEmpty() || item == null || item.localConfiguration == null) return false;
+        List<MediaItem.SubtitleConfiguration> subs = new ArrayList<>();
+        for (MediaItem.SubtitleConfiguration s : item.localConfiguration.subtitleConfigurations)
+            subs.add(s.buildUpon().setUri(Uri.parse(Net.viaPublic(lan, s.uri.toString()))).build());
+        Uri url = Uri.parse(Net.viaPublic(lan, item.localConfiguration.uri.toString()));
+        android.util.Log.w("KinoTV", "lan lost, switching to " + url.getHost());
+        lan = "";
+        Net.lanFailed();
+        ignore(1500);                                            // довантаження — не «зависання»
+        player.setMediaItem(item.buildUpon().setUri(url).setSubtitleConfigurations(subs).build(), player.getCurrentPosition());
+        player.prepare();                                        // ▶/⏸ і кімнату не чіпаємо
+        return true;
     }
 
     /** why — технічна причина (назва помилки): лише в журнал, людям — словами. */
@@ -1348,8 +1483,8 @@ public class PlayerActivity extends Activity {
         problem = true;
         h.removeCallbacks(retryPrep);
         showSkip(0);
-        ignore(1000);                                            // пауза лише в себе — у кімнату не шлемо
-        player.setPlayWhenReady(false);
+        ignore(1000);
+        setPlaying(false);                                       // пауза лише в себе — у кімнату не шлемо
         speed(base());
         view.hideController();
         view.setUseController(false);
@@ -1377,7 +1512,7 @@ public class PlayerActivity extends Activity {
     private void resync(boolean playAlone) {
         if (closed || problem || bg) return;
         if (st != null) apply("resume");
-        else if (ws == null && playAlone) player.play();
+        else if (ws == null && playAlone) setPlaying(true);
     }
 
     // ── Вхід закінчився ─────────────────────────────────────────────────────
@@ -1412,7 +1547,7 @@ public class PlayerActivity extends Activity {
         if (!problem && (reloading || player.getPlaybackState() == Player.STATE_IDLE && player.getMediaItemCount() > 0))
             retryNow();
         if (problem) return;
-        if (st != null && who.size() <= 1) {
+        if (st != null && !roomShared) {
             // у кімнаті сам: сервер «грав» без нас — не перескакуємо вперед, а лишаємось на паузі там, де були,
             // і кажемо це серверу; ▶ — і далі звідси
             if (st.playing) local("pause");
@@ -1448,7 +1583,7 @@ public class PlayerActivity extends Activity {
         savePos(true);
         bg = true;
         ignore(1000);
-        player.setPlayWhenReady(false);
+        setPlaying(false);
         speed(base());
         h.removeCallbacks(tick);
         h.removeCallbacks(pinger);                               // не «дивиться» для сервера, телефон не будимо
@@ -1466,6 +1601,7 @@ public class PlayerActivity extends Activity {
     private void shutdown() {
         if (closed) return;
         savePos(true);
+        flushSeek();                                             // перемотав і одразу вийшов — кімната теж дізнається
         flushStalls();                                           // що назбиралось — поки з'єднання ще живе
         closed = true;
         if (speedDialog != null) speedDialog.dismiss();

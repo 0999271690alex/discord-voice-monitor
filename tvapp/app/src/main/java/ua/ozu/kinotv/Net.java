@@ -91,20 +91,33 @@ final class Net {
     static void lanize(JSONObject j, Runnable done) {
         String lan = j.optString("lan", "");
         if (!lan.startsWith(LAN_PREFIX) || System.currentTimeMillis() < lanBadUntil) { done.run(); return; }
-        LAN.newCall(new Request.Builder().url(lan + "/kino/lanping").header("User-Agent", "KinoTV/1").build())
+        pingLan(lan,
+                () -> { try { j.put("lan_ok", lan); } catch (Exception ignored) { } done.run(); },
+                () -> { lanFailed(); done.run(); });
+    }
+
+    /** Чи відповідає локальна адреса (чекаємо мить). Обидві відповіді приходять у головний потік. */
+    static void pingLan(String lan, Runnable alive, Runnable gone) {
+        ping(LAN, lan, alive, gone);
+    }
+
+    /** Те саме для звичайної адреси — з нормальним терпінням: мобільний інтернет буває повільний. */
+    static void pingPublic(Runnable alive, Runnable gone) {
+        ping(HTTP, BASE, alive, gone);
+    }
+
+    private static void ping(OkHttpClient client, String base, Runnable alive, Runnable gone) {
+        client.newCall(new Request.Builder().url(base + "/kino/lanping").header("User-Agent", "KinoTV/1").build())
                 .enqueue(new Callback() {
                     @Override public void onFailure(Call call, IOException e) {
-                        lanBadUntil = System.currentTimeMillis() + 5 * 60_000;
-                        MAIN.post(done);
+                        MAIN.post(gone);
                     }
 
                     @Override public void onResponse(Call call, Response r) {
                         boolean ok = false;
                         try (ResponseBody b = r.body()) { ok = r.isSuccessful() && "ok".equals(b.string()); }
                         catch (Exception ignored) { }
-                        if (ok) { try { j.put("lan_ok", lan); } catch (Exception ignored) { } }
-                        else lanBadUntil = System.currentTimeMillis() + 5 * 60_000;
-                        MAIN.post(done);
+                        MAIN.post(ok ? alive : gone);
                     }
                 });
     }
@@ -113,5 +126,15 @@ final class Net {
     static String viaLan(JSONObject j, String url) {
         String lan = j.optString("lan_ok", "");
         return !lan.isEmpty() && url.startsWith(BASE) ? lan + url.substring(BASE.length()) : url;
+    }
+
+    /** Зворотне до viaLan: посилання з локальної адреси lan — на звичайну. */
+    static String viaPublic(String lan, String url) {
+        return url.startsWith(lan) ? BASE + url.substring(lan.length()) : url;
+    }
+
+    /** Локальна адреса перестала відповідати (вийшли з дому) — кілька хвилин не пробуємо її. */
+    static void lanFailed() {
+        lanBadUntil = System.currentTimeMillis() + 5 * 60_000;
     }
 }
