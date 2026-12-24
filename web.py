@@ -430,7 +430,7 @@ NUM = ' class="num"'
 # Пункт меню: (посилання, назва) або (назва групи, [пункти]) — група розкривається списком.
 NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/kino", "🎬 Кіно"),
        ("🎮 Ігри", [("/games", "Усі ігри"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2"),
-              ("/games/accounts", "🔗 Мої акаунти")]),
+              ("/games/252490", "Rust"), ("/games/accounts", "🔗 Мої акаунти")]),
        ("/music", "Музика"), ("/records", "Рекорди"),
        ("Ще", [("/graph", "Хто з ким"), ("/history", "Історія"), ("/moderation", "Модерація"), ("/birthdays", "🎂 Дні народження")])]
 
@@ -449,8 +449,10 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
                 label = stats_ui.nav_label(a, b) if mono_head else b
                 parts.append(f'<a href="{a}"{CUR if a == active else ""}>{label}</a>')
                 continue
-            cur = next((t for h, t in b if h == active), "")
-            items = "".join(f'<a href="{h}"{CUR if h == active else ""}>'
+            path = _path.get().partition("?")[0].rstrip("/")
+            current = path if active == "/games" and any(h == path for h, _ in b) else active
+            cur = next((t for h, t in b if h == current), "")
+            items = "".join(f'<a href="{h}"{CUR if h == current else ""}>'
                             f'{stats_ui.nav_label("", t) if mono_head else t}</a>' for h, t in b)
             label = f"{a} · {cur}" if not mono_head and cur and a == "Ще" else a
             if mono_head:
