@@ -2119,8 +2119,18 @@ async def imdb_rating_api(request: Request, imdb: str):
                         headers={"Cache-Control": "no-store"})
 
 
+PERSON_SORTS = [("new", "Нові"), ("rating", "За рейтингом")]
+
+
+def _by_rating(c: dict) -> tuple:
+    """Оцінка TMDB з поправкою на кількість голосів. Менше 20 голосів (тоді оцінки немає й на сторінці фільму) —
+    у кінець, новіші вище."""
+    v = c.get("votes") or 0
+    return ((v * (c.get("rating") or 0) + 50 * 6.0) / (v + 50) if v >= 20 else 0.0, c.get("date") or "")
+
+
 @app.get("/kino/person/{pid:int}", response_class=HTMLResponse)
-async def kino_person_page(request: Request, pid: int, t: str = "all", page: int = 1):
+async def kino_person_page(request: Request, pid: int, t: str = "all", page: int = 1, s: str = "new"):
     user, deny = await K.kgate(request)
     if deny:
         return deny
@@ -2161,13 +2171,14 @@ async def kino_person_page(request: Request, pid: int, t: str = "all", page: int
         if item.get("tmdb_id"):
             seeded.add((item["kind"], item["tmdb_id"]))
 
-    def credit_card(c: dict) -> str:
+    def credit_card(c: dict, score: bool = False) -> str:
         key = (c["kind"], c["id"])
         local = ours.get(key)
         state = ({"ready": "У кінозалі", "error": "Не вдалося скачати", "choosing": "Обрати роздачу",
                   "meta": "Шукаємо роздачі"}.get(local["state"], "Готується") if local else
                  "Роздаємо" if key in seeded else "Додати")
-        sub = " · ".join(str(x) for x in (c.get("year"), "серіал" if c["kind"] == "series" else "", state) if x)
+        mark = f"★ {_num(round(c['rating'], 1))}" if score and (c.get("votes") or 0) >= 20 else ""
+        sub = " · ".join(str(x) for x in (c.get("year"), mark, "серіал" if c["kind"] == "series" else "", state) if x)
         role = f'<span class="kn-cs">{esc(c["role"])}</span>' if c.get("role") else ""
         it = {"id": c["id"], "title": c.get("title") or "Без назви", "year": c.get("year"), "poster": c.get("poster")}
         result = card(f'/kino/t/{c["kind"]}/{int(c["id"])}', it, "", sub)
@@ -2178,20 +2189,24 @@ async def kino_person_page(request: Request, pid: int, t: str = "all", page: int
                 + "".join(credit_card(c) for c in popular) + '</div></section>') if popular else ""
     t = t if t in ("all", "movie", "series") else "all"
     filtered = [c for c in credits if t == "all" or c["kind"] == t]
-    filtered.sort(key=lambda c: c.get("date") or "", reverse=True)
+    s = s if s in ("new", "rating") else "new"
+    filtered.sort(key=_by_rating if s == "rating" else (lambda c: c.get("date") or ""), reverse=True)
     pages = max(1, (len(filtered) + 47) // 48)
     page = min(max(page, 1), pages)
     shown = filtered[(page - 1) * 48:page * 48]
-    pills = _pills(f"/kino/person/{pid}", t, KINDS, "t")
+    by_s = "&amp;s=rating" if s == "rating" else ""
+    anchor = "" if on_tv() else "#filmography"           # після перемикання лишаємось на списку; ТВ тримає фокус сам
+    pills = (_pills(f"/kino/person/{pid}", t, KINDS, "t", by_s + anchor)
+             + _pills(f"/kino/person/{pid}", s, PERSON_SORTS, "s", f"&amp;t={t}{anchor}"))
     pagination = '<nav class="kn-person-pages" aria-label="Сторінки фільмографії">'
     if page > 1:
-        pagination += f'<a class="kn-btn kn-ghost" href="/kino/person/{pid}?t={t}&amp;page={page-1}">‹ Попередня</a>'
+        pagination += f'<a class="kn-btn kn-ghost" href="/kino/person/{pid}?t={t}&amp;page={page-1}{by_s}{anchor}">‹ Попередня</a>'
     pagination += f'<span>Сторінка {page} з {pages}</span>'
     if page < pages:
-        pagination += f'<a class="kn-btn kn-ghost" href="/kino/person/{pid}?t={t}&amp;page={page+1}">Наступна ›</a>'
+        pagination += f'<a class="kn-btn kn-ghost" href="/kino/person/{pid}?t={t}&amp;page={page+1}{by_s}{anchor}">Наступна ›</a>'
     pagination += '</nav>'
-    filmography = (f'<section class="kn-sec"><div class="kn-sh"><h2>Фільмографія</h2>{pills}</div>'
-                   + (f'<div class="kn-grid">{"".join(credit_card(c) for c in shown)}</div>{pagination}' if shown
+    filmography = (f'<section class="kn-sec" id="filmography"><div class="kn-sh"><h2>Фільмографія</h2>{pills}</div>'
+                   + (f'<div class="kn-grid">{"".join(credit_card(c, s == "rating") for c in shown)}</div>{pagination}' if shown
                       else '<p class="kn-hint">Робіт у цьому розділі поки немає.</p>') + '</section>')
     return K.kpage(name, hero + featured + filmography, user)
 
