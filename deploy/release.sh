@@ -27,7 +27,8 @@ flock -n 9 || defer "інша викладка вже триває"
 quiet_site() {
     local log
     log=$(journalctl -u voicemon-web --since '-3 min' --no-pager --quiet) || return 2
-    [[ ! "$log" =~ api/pos|m3u8|/ws/|/sw/|m4s ]]
+    # /sv/ — програма грає роздачу файлом напряму: без нього такий глядач був невидимий
+    [[ ! "$log" =~ api/pos|m3u8|/ws/|/sw/|/sv/|m4s ]]
 }
 
 # Скрипт — root, а venv, код і .env належать користувачу voicemon: усе звідти виконуємо лише від voicemon.

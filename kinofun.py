@@ -440,7 +440,7 @@ async def wish_body(request: Request, user: dict) -> str:
     names = json.dumps([w["title"] for w in rows] or ([won["title"]] if won else []), ensure_ascii=False)
     if rows:
         parts.append(f'<section class="card k-roll" id="kroll"><div class="k-reel" id="kreel" data-names="{esc(names)}">'
-                     f'<span>🎰</span></div>'
+                     f'<span>🎰<small>Крути — тут випаде фільм</small></span></div>'     # підпис зникає з першим же прокрутом (kino.js)
                      f'<form method="post" action="/kino/wish/roll" id="krollf"><input type="hidden" name="csrf" value="{esc(tok)}">'
                      f'<button type="submit" class="btn">🎰 Крутити рулетку</button></form>'
                      f'<p class="muted small">Що випаде — одразу поставиться качатись. Більше 👍 — більший шанс.</p></section>')

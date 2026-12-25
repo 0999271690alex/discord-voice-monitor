@@ -160,15 +160,16 @@ class ContinueHideTests(unittest.TestCase):
             self.post(me, "hide", f)
         self.assertEqual(self.row(me)[1], {str(f) for f in films[3:9]})
 
-    def test_tv_catalog(self):
+    def test_tv_home_keeps_row_catalog_does_not(self):
         a = item("Фільм А")
         watch(ME, a, 0, 600, self.old)
         tv = self.client(ME, TV_UA)
-        html, ids = self.row(tv, "/kino/catalog")
+        self.assertEqual(self.row(tv, "/kino/catalog")[1], set())          # у каталозі — одразу постери
+        html, ids = self.row(tv)
         self.assertEqual(ids, {str(a)})
-        r = self.post(tv, "hide", a, html, next="/kino/catalog")
-        self.assertEqual(r.headers["location"], "/kino/catalog")
-        html, ids = self.row(tv, "/kino/catalog")
+        r = self.post(tv, "hide", a, html)
+        self.assertEqual(r.headers["location"], "/kino")
+        html, ids = self.row(tv)
         self.assertEqual(ids, set())
         self.assertIn("Повернути", html)
 

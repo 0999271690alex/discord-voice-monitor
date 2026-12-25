@@ -83,6 +83,9 @@ public class PlayerActivity extends Activity {
     private boolean open;                  // з'єднання відкрилось і «hello» вже пішов — можна пінгувати
     private boolean followEpisodes, isSeries;
     private Button followButton;
+    private boolean solo;                  // «Сам(-а)»: своя окрема кімната (?solo=1) — інші тебе не бачать і не чіпають
+    private boolean keepPlay;              // зайшли наново кнопкою: пауза лишається паузою, а не стартує сама
+    private Button roomButton;
     private Room st;                       // останній відомий стан кімнати
     private long rttMs, ignoreUntil, lastSave;
     private final Set<String> who = new HashSet<>();
@@ -126,6 +129,7 @@ public class PlayerActivity extends Activity {
         seed = getIntent().getStringExtra(EXTRA_SEED);
         int want = getIntent().getIntExtra(EXTRA_N, -1);
         followEpisodes = getPreferences(MODE_PRIVATE).getBoolean("follow_episodes", true);
+        solo = getPreferences(MODE_PRIVATE).getBoolean("solo", false);
 
         view = new PlayerView(this);
         view.setKeepContentOnPlayerReset(true);
@@ -155,6 +159,10 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
         mp.setMargins(m, dp(24), dp(24), m);
         root.addView(mute, mp);
+        roomButton = overlayButton();
+        roomButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        updateRoomButton();
+        roomButton.setOnClickListener(v -> toggleSolo());
         followButton = overlayButton();
         followButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         followButton.setContentDescription("Переходити разом");
@@ -163,11 +171,19 @@ public class PlayerActivity extends Activity {
             followEpisodes = !followEpisodes;
             getPreferences(MODE_PRIVATE).edit().putBoolean("follow_episodes", followEpisodes).apply();
             updateFollowButton();
-            send(obj("t", "follow_episodes", "enabled", followEpisodes));
+            // ще з'єднуємось — не шлемо: вибір піде в «hello», а раніше за нього сервер прийняв би це за привітання
+            if (open) send(obj("t", "follow_episodes", "enabled", followEpisodes));
         });
-        FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
-        fp.setMargins(dp(24), dp(24), m, m);
-        root.addView(followButton, fp);
+        // Зліва вгорі стовпчиком: «Разом», під нею «Переходити разом» (у рядок вони наїхали б на «⚡» посередині)
+        LinearLayout corner = new LinearLayout(this);
+        corner.setOrientation(LinearLayout.VERTICAL);
+        corner.addView(roomButton, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-2, -2);
+        fp.topMargin = dp(12);
+        corner.addView(followButton, fp);
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        cp.setMargins(dp(24), dp(24), m, m);
+        root.addView(corner, cp);
         speedButton = overlayButton();
         speedButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         speedButton.setContentDescription("Швидкість перегляду");
@@ -177,9 +193,18 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         sp.setMargins(0, dp(24), 0, 0);
         root.addView(speedButton, sp);
+        // ↑ із ⏪ ⏯ ⏩ — на «⚡», а ↓ з «⚡» — на паузу, як і було: інакше «Переходити разом» (вона ближча) перехоплює фокус
+        speedButton.setId(View.generateViewId());
+        speedButton.setNextFocusDownId(androidx.media3.ui.R.id.exo_play_pause);
+        for (int id : new int[]{androidx.media3.ui.R.id.exo_play_pause, androidx.media3.ui.R.id.exo_rew_with_amount,
+                androidx.media3.ui.R.id.exo_ffwd_with_amount}) {
+            View c = view.findViewById(id);
+            if (c != null) c.setNextFocusUpId(speedButton.getId());
+        }
         view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) vis -> {
             mute.setVisibility(vis == View.VISIBLE && !ffFirst ? View.VISIBLE : View.GONE);
-            followButton.setVisibility(vis == View.VISIBLE && seed == null && isSeries ? View.VISIBLE : View.GONE);
+            roomButton.setVisibility(vis == View.VISIBLE ? View.VISIBLE : View.GONE);
+            showFollow(vis == View.VISIBLE);
             speedButton.setVisibility(vis == View.VISIBLE && seed == null ? View.VISIBLE : View.GONE);
             if (vis == View.VISIBLE) shownAt = SystemClock.elapsedRealtime();
             else focusSkip();                                    // панель сховалась — фокус на кнопку поверх відео
@@ -203,6 +228,35 @@ public class PlayerActivity extends Activity {
 
     private void updateFollowButton() {
         followButton.setText("Переходити разом: " + (followEpisodes ? "увімкнено" : "вимкнено"));
+    }
+
+    /** Показувати «Переходити разом» лише з панеллю, для серіалу й коли дивимось разом. */
+    private void showFollow(boolean panel) {
+        followButton.setVisibility(panel && seed == null && isSeries && !solo ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateRoomButton() {
+        roomButton.setText(solo ? "👤 Сам(-а)" : "👥 Разом");     // ті самі підписи, що на сайті
+    }
+
+    /**
+     * «Разом» ↔ «Сам(-а)», вибір запам'ятовується. Нове з'єднання з чистого аркуша: своє місце й пауза лишаються,
+     * а повернення в «Разом» — звичайний вхід у кімнату, нікого не смикає.
+     */
+    private void toggleSolo() {
+        flushSeek();                                             // щойно перемотане — ще в стару кімнату
+        solo = !solo;
+        getPreferences(MODE_PRIVATE).edit().putBoolean("solo", solo).apply();
+        updateRoomButton();
+        showFollow(view.isControllerFullyVisible());
+        toast(solo ? "👤 Тепер пауза й перемотка лише твої" : "👥 Пауза й перемотка знову спільні");
+        // ще вантажиться (перший запуск, інша серія, свіже посилання) — start() зайде вже з новим вибором
+        if (switching || reloading || player.getMediaItemCount() == 0) return;
+        if (!firstState) keepPlay = true;
+        resume = pos();                                          // у «hello» піде саме це місце, навіть 0:00
+        joinRoom();
+        localRate = 1;                                           // швидкість кімнати лишається в кімнаті
+        speed(1f);
     }
 
     private void makePlayer() {
@@ -372,7 +426,8 @@ public class PlayerActivity extends Activity {
                 toast("Не вдалося перейти разом. Обери наступну серію вручну.");
                 return;
             }
-            toast("Не вдалося перейти разом. Наступна серія за 5 секунд…");   // запасний варіант, як без «разом»
+            // запасний варіант, як без «разом» (або саме щойно перемкнулись на «Сам(-а)»)
+            toast(solo ? "Наступна серія за 5 секунд…" : "Не вдалося перейти разом. Наступна серія за 5 секунд…");
             h.postDelayed(() -> {
                 if (!closed && !switching && iid == wasIid && n == wasN && nextN != null
                         && player.getPlaybackState() == Player.STATE_ENDED)
@@ -505,7 +560,7 @@ public class PlayerActivity extends Activity {
             String title = j.getString("title");
             String ep = j.optString("episode", "");
             isSeries = nextN != null || !ep.isEmpty();
-            followButton.setVisibility(view.isControllerFullyVisible() && seed == null && isSeries ? View.VISIBLE : View.GONE);
+            showFollow(view.isControllerFullyVisible());
 
             List<MediaItem.SubtitleConfiguration> subs = new ArrayList<>();
             JSONArray sa = j.optJSONArray("subs");
@@ -532,15 +587,11 @@ public class PlayerActivity extends Activity {
             keepAt = null;
             setPlaying(false);
             player.prepare();
-            toast(ep.isEmpty() ? title : title + " · " + ep);
+            // «Сам(-а)» пам'ятається, а кнопка ховається з панеллю — тож кажемо про це одразу, першим словом
+            toast((solo ? "👤 Сам(-а) · " : "") + (ep.isEmpty() ? title : title + " · " + ep));
 
-            st = null;
-            firstState = true;
-            roomShared = false;
-            who.clear();
-            names.clear();
-            closeWs();                                           // двічі start() (повтор load) — без зайвого з'єднання
-            connect();
+            keepPlay = false;                                    // нове відео: сам(-а) в кімнаті — стартує саме
+            joinRoom();
         } catch (Exception e) {
             android.util.Log.w("KinoTV", "bad play json", e);
             Toast.makeText(getApplicationContext(),
@@ -696,7 +747,7 @@ public class PlayerActivity extends Activity {
         }
         if (speedDialog != null) speedDialog.dismiss();
         speedDialog = new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle(st != null ? "Швидкість для всіх у кімнаті" : "Швидкість")
+                .setTitle(st != null && !solo ? "Швидкість для всіх у кімнаті" : "Швидкість")
                 .setSingleChoiceItems(labels, cur, (dlg, which) -> {
                     dlg.dismiss();
                     if (Math.abs(RATES[which] - base()) > 1e-6) chosen(RATES[which]);
@@ -845,11 +896,23 @@ public class PlayerActivity extends Activity {
 
     // ── WebSocket кімнати ───────────────────────────────────────────────────
 
+    /** Зайти в кімнату з чистого аркуша: стан і незіслані дії попереднього з'єднання — в минулому. */
+    private void joinRoom() {
+        st = null;
+        firstState = true;
+        roomShared = false;
+        who.clear();
+        names.clear();
+        closeWs();                                               // двічі start() (повтор load) — без зайвого з'єднання
+        connect();
+    }
+
     private void connect() {
         if (closed) return;
         int gen = ++wsGen;
         String url = Net.BASE.replaceFirst("^http", "ws")
-                + (seed != null ? "/kino/ws/s/" + seed + "/" + n : "/kino/ws/" + iid + "/" + n);
+                + (seed != null ? "/kino/ws/s/" + seed + "/" + n : "/kino/ws/" + iid + "/" + n)
+                + (solo ? "?solo=1" : "");
         ws = Net.HTTP.newWebSocket(Net.req("").url(url).build(), new WebSocketListener() {
             @Override
             public void onOpen(WebSocket s, Response r) {
@@ -857,7 +920,8 @@ public class PlayerActivity extends Activity {
                     if (gen != wsGen) return;
                     retry = 0;
                     open = true;
-                    send(obj("t", "hello", "pos", pos() > 1 ? pos() : resume,
+                    // playing — як на сайті: порожня кімната (своя чи після обриву) не стає на паузу
+                    send(obj("t", "hello", "pos", pos() > 1 ? pos() : resume, "playing", player.getPlayWhenReady(),
                             "auto_next_v1", true, "rate_v1", true, "follow_episodes", followEpisodes));
                     h.removeCallbacks(pinger);
                     if (bg) return;                              // у фоні не пінгуємо — повернемось, тоді й почнемо
@@ -937,6 +1001,7 @@ public class PlayerActivity extends Activity {
         open = false;
         st = null;
         myCid = 0;
+        h.removeCallbacks(pinger);                               // інакше старий таймер слав би ping раніше за «hello»
         forgetActs();
     }
 
@@ -1057,7 +1122,8 @@ public class PlayerActivity extends Activity {
 
         if (firstState) {
             firstState = false;
-            if (!roomShared && !playing) {                       // у кімнаті сам (і з інших своїх пристроїв теж) — стартуємо
+            // у кімнаті сам (і з інших своїх пристроїв теж) — стартуємо; після кнопки «Разом» — лише якщо й так грало
+            if (!roomShared && !playing && (!keepPlay || player.getPlayWhenReady())) {
                 st = new Room(true, st.pos, 0, st.rate);
                 act("play", st.pos);
             } else if (now.size() > 1) {
@@ -1178,7 +1244,8 @@ public class PlayerActivity extends Activity {
             // ↓ з нижнього ряду панелі — на кнопку поверх відео (нижче в панелі нікуди)
             View f = getCurrentFocus();
             View nx = f != null ? f.focusSearch(View.FOCUS_DOWN) : null;
-            if (nx == null || nx == f || nx == skip || !inside(nx, view)) {
+            // з «Разом» униз — звичайним кроком на «Переходити разом» під нею
+            if (nx == null || nx == f || nx == skip || (nx != followButton && !inside(nx, view))) {
                 view.hideController();
                 focusSkip();
                 swallowUp = k;                                   // інакше відпускання знову показало б панель

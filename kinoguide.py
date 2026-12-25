@@ -214,7 +214,7 @@ async def kino_quality_guide(request: Request):
     title = "Що означає якість" if tv else "Довідка"
     body = (f'<div class="head"><div><h1>{title}</h1>'
             '<p class="kg-lede">Якість файлів, роздачі й на чому дивитись — простими словами.</p></div></div>'
-            '<div class="kg-doc"><nav class="kg-chips" aria-label="Розділи довідки">' + "".join(chips) + '</nav>'
+            '<div class="kg-doc"><nav class="kg-chips kn-fadex" aria-label="Розділи довідки">' + "".join(chips) + '</nav>'
             '<nav class="kg-nav" aria-label="Зміст довідки"><ol>' + "".join(nav) + '</ol></nav>'
             f'<div class="kg-text">{short}{"".join(doc)}</div></div>')
     return K.kpage(title, body, user)

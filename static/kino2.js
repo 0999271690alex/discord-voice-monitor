@@ -273,7 +273,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   }
 
   // ── рядки, що гортаються (добірки, актори, «Схоже»): згасання справа, поки є що гортати ──
-  var rowsX = document.querySelectorAll('.kn-rowx');
+  var rowsX = document.querySelectorAll('.kn-rowx, .kn-fadex');   // .kn-fadex — лише згасання (без «прилипання» карток)
   if (rowsX.length) {
     var fadeRow = function (el) {
       el.classList.toggle('kn-more-r', el.scrollWidth - el.clientWidth - el.scrollLeft > 1);

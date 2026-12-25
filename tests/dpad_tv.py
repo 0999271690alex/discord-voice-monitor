@@ -747,7 +747,7 @@ def check_rail(R: Run) -> list[str]:
                 P.append("у меню «Ще» на ТВ є «Повернути старий вигляд»")
             if not any(t.startswith("Вийти") for t in labels):
                 P.append("у меню «Ще» нема «Вийти»")
-            if any(("Роздачі" in t and ("технічні деталі" in t)) for t in labels):
+            if any(("Статистика роздач" in t and ("технічні деталі" in t)) for t in labels):
                 P.append("у меню «Ще» лишились описи-підзаголовки")
             seen = [first["txt"]]
             for _ in range(len(items) + 2):
@@ -1624,10 +1624,11 @@ def check_web_structure(base: str, cookie) -> list[str]:
     # ── ТВ: без змін ──
     c, _, h = get("/kino", TV_UA)
     need("Усе в кінозалі" in h and "kn-catall" not in h and "Нове в кінозалі" not in h and 'href="/kino/manage"' in h, "ТВ: Афіша змінилась (має бути повна сітка, «+»)")
+    need("<h2>Продовжити</h2>" in h, "ТВ: на Афіші зникло «Продовжити»")
     f = fly(h)
     need("Рулетка" in f and "Що подивитись" in f and "Якість і стиснення" in f, "ТВ: змінилось меню «Ще»")
     c, _, h = get("/kino/catalog", TV_UA)
-    need(c == 200 and "<h2>Продовжити</h2>" in h or "<h2>Дивлюсь зараз</h2>" in h, "ТВ: у Каталозі зникло «Продовжити»")
+    need(c == 200 and "<h2>Продовжити</h2>" not in h and 'class="kn-grid"' in h, "ТВ: у Каталозі лишилось «Продовжити» (має бути лише на Афіші)")
     for path in ("/kino/wish", "/kino/recs", "/kino/manage", "/kino/fav"):
         c, loc, _ = get(path, TV_UA)
         need(c == 200, f"ТВ: {path} має відкриватись без переадресації, а віддав {c} {loc}")
@@ -2147,6 +2148,7 @@ def main() -> int:
             ("/kino/seed/… (роздача)", f"/kino/seed/{SEED_H[0]}", {"rail": "Роздаємо", "start": "▶"}, OWNER),
             ("/kino/seed/… (качається)", f"/kino/seed/{SEED_H[3]}", {"rail": "Роздаємо"}, OWNER),
             ("/kino/find?q=дюна", "/kino/find?q=%D0%B4%D1%8E%D0%BD%D0%B0", {"rail": "Пошук"}, OWNER),
+            ("/kino/find (порожньо)", "/kino/find", {"rail": "Пошук", "start": "kn-fld"}, OWNER),   # «Нове в кінозалі» під полем
             ("/kino/manage", "/kino/manage", {"rail": "Додати"}, OWNER),
             ("/kino/fav (Моє)", "/kino/fav", {"rail": "Ще"}, OWNER),
             ("/kino/fav?t=others", "/kino/fav?t=others", {"rail": "Ще"}, OWNER),

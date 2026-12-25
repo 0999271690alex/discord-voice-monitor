@@ -14,6 +14,7 @@ import hmac
 import itertools
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -943,6 +944,12 @@ async def seed_watch_note(h: str, i: int, uid: int, room) -> None:
     core.db.set_meta(key, json.dumps(d))
 
 
+def seed_seen(h: str, i: int) -> None:
+    """Роздачу дивляться: програма тягне файл одним довгим запитом, тож без цього рядка release.sh (він шукає
+    «/ws/» за 3 хв) перезапустив би сайт посеред фільму. Логер uvicorn — бо INFO від voicemon у журнал сайту не йде."""
+    logging.getLogger("uvicorn.error").info("kino /ws/s/%s/%s: дивляться", h[:8], i)
+
+
 def seed_watch(h: str) -> dict:
     try:
         return {int(k): v for k, v in json.loads(core.db.meta(f"seedwatch:{h}") or "{}").items()}
@@ -1075,7 +1082,7 @@ def seed_why_body() -> str:
             f'{f"до {kino_engine.SEED_MAX_DAYS} днів" if kino_engine.SEED_MAX_DAYS else "скільки завгодно, поки так віддає"}, бо це найкраще для рейтингу;</li>'
             f'<li><b>місце кінозалу не забирає:</b> завжди лишає щонайменше {kino_engine.SEED_KEEP_FREE_GB} ГБ вільними.</li></ul>'
             '<p>Вам нічого робити не треба. Те, що роздавач зараз роздає, видно на сторінці «Роздаємо» — звідти '
-            'можна забрати щось у кінозал. Скільки скачали й роздали — на сторінці <a href="/kino/rating">📊 Роздачі</a>.</p>')
+            'можна забрати щось у кінозал. Скільки скачали й роздали — на сторінці <a href="/kino/rating">📊 Статистика роздач</a>.</p>')
 
 
 @app.post("/kino/seed/{h}")
@@ -2047,6 +2054,7 @@ async def kino_api_versions(request: Request, iid: int, n: int):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
+    (20, "2.9", ["Можна дивитись наодинці: кнопка «👥 Разом» у плеєрі зліва вгорі перемикає на «👤 Сам(-а)» і назад. У режимі «Сам(-а)» твої пауза й перемотка нікого не чіпають, а чужі — тебе. Вибір запамʼятовується."]),
     (19, "2.8", ["Кнопка ⏮ більше не кидає фільм на початок, а перемотує на 20 секунд назад — на пульті, у віконці, на екрані блокування й на навушниках.",
                  "Дивитись разом: пауза чи перемотка одразу після попередньої більше не губиться.",
                  "Дивитись разом: два пристрої з одним акаунтом тепер рахуються як двоє — один не знімає паузу й не збиває місце іншому.",
@@ -2188,7 +2196,7 @@ async def kino_app_page(request: Request):
 <li>Дозволь Downloader встановлювати програми (телевізор сам спитає) → «Встановити».</li>
 <li>Відкрий «Кінозал» → вибери себе → підтверди вхід у ЛС від mon на телефоні.</li>
 </ol>
-<p class="muted small">Пульт: ◀ ▶ — перемотка на 10 с, центр — пауза, ще раз центр або ▼ — меню з озвучкою й субтитрами. «Назад» — до каталогу.</p></section>"""
+<p class="muted small">Пульт: ◀ ▶ — перемотка на 20 с, центр — пауза й далі, ▼ — панель з озвучкою й субтитрами. «Назад» — до каталогу.</p></section>"""
     body += (f'<section class="card"><details><summary>📜 Що нового у версіях</summary>'
              f'{changes_html(APP_VERSIONS)}</details></section>')
     if not have:
@@ -2389,7 +2397,7 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
         return
     await ws.accept()
     # Версії фільму з однаковою тривалістю (4K/1080p) — одна кімната: ключ = найменший id групи.
-    await room_session(ws, uid, (primary_id(iid, n), n), live=True)
+    await room_session(ws, uid, (primary_id(iid, n), n), live=True, solo=ws.query_params.get("solo") == "1")
 
 
 @app.websocket("/kino/ws/s/{h}/{i:int}")
@@ -2404,7 +2412,7 @@ async def kino_seed_ws(ws: WebSocket, h: str, i: int):
         await ws.close(code=4403)
         return
     await ws.accept()
-    await room_session(ws, uid, ("s" + h, i), live=False)
+    await room_session(ws, uid, ("s" + h, i), live=False, solo=ws.query_params.get("solo") == "1")
 
 
 core.db.c.executescript("""
@@ -2494,15 +2502,19 @@ def diag_log(uid: int, iid, n, ua: str, d) -> bool:
     return True
 
 
-async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
-    """Один глядач у кімнаті: стан грає/пауза/позиція — спільний. live — кінозал (бот, реакції), не роздача."""
+async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool, solo: bool = False) -> None:
+    """Один глядач у кімнаті: стан грає/пауза/позиція — спільний. live — кінозал (бот, реакції), не роздача.
+    solo — «Сам(-а)» у програмі: власна кімната поза реєстром rooms, як сайт без кімнати — ні спільних дій,
+    ні «Зараз дивляться», ні «Журналу», ні карток бота."""
     iid, n = key
-    room = rooms.setdefault(key, Room())
+    room = Room() if solo else rooms.setdefault(key, Room())
+    shared = live and not solo
     room.pending += 1
     waiting_hello = True
     cid = next(_cids)                                    # id цього з'єднання: клієнт упізнає по ньому СВОЄ відлуння
     stamps: list[float] = []
     last_diag = 0.0
+    seen_log = 0.0
     restarting = False
     try:
         hello = await asyncio.wait_for(ws.receive_json(), timeout=15)
@@ -2510,14 +2522,14 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
         waiting_hello = False
         first = not room.peers
         if first and hello.get("t") == "hello":
-            old = rooms_restore(key)                     # сайт щойно перезапустився — продовжуємо як було
+            old = None if solo else rooms_restore(key)   # сайт щойно перезапустився — продовжуємо як було
             if old:
                 room.playing, room.pos, room.at, room.by = old["playing"], clamp(old["pos"]), time.monotonic(), old["by"]
                 room.rate = old.get("rate") or 1.0
                 room.hist = old["hist"]
                 _auto_next_starts.pop(key, None)
             else:
-                reserved = _auto_next_starts.pop(key, None)
+                reserved = None if solo else _auto_next_starts.pop(key, None)
                 valid = reserved and reserved[0] > time.monotonic()
                 start = reserved[1] if valid else clamp(hello.get("pos"))
                 playing = reserved[2] if valid else hello.get("playing") is True
@@ -2539,7 +2551,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
         if room.speed:
             await room.speed.greet(ws, uid)
         rooms_save(force=True)
-        if live:
+        if shared:
             kinofun.live_update(iid, n, room, force=True)
             roomlog(iid, n, uid, "join", room.now_pos())
         while True:
@@ -2547,10 +2559,15 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
             t = d.get("t")
             if t == "ping":
                 await ws.send_json({"t": "pong", "c": d.get("c")})
-                if live:
+                if shared:
                     kinofun.live_update(iid, n, room)             # «ще дивимось» для бота
-                else:
+                elif not live:
                     await seed_watch_note(iid[1:], n, uid, room)  # роздача: хто дивився і звідки продовжити
+                if solo:
+                    watching_ping()                               # кімната поза rooms: інакше гальмо торентів її не бачить
+                if not live and time.monotonic() - seen_log > 60:
+                    seen_log = time.monotonic()
+                    seed_seen(iid[1:], n)
                 rooms_save()
                 continue
             now = time.monotonic()
@@ -2599,7 +2616,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                     continue
                 target_key = (primary_id(to_iid, to_n), to_n)
                 existing = rooms.get(target_key)
-                if (not existing or not existing.peers) and not rooms_restore(target_key):
+                if not solo and (not existing or not existing.peers) and not rooms_restore(target_key):
                     reserved = _auto_next_starts.get(target_key)
                     if not reserved or reserved[0] <= now:
                         files = meta_of(target).get("files") or []
@@ -2619,12 +2636,12 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
             elif t in ("play", "pause", "seek"):
                 pos = room.act(t, clamp(d.get("pos")), uid, seed=not live, cid=cid)
                 room.hist = (room.hist + [{"t": t, "name": W.dirs.name(uid), "pos": round(pos), "at": int(time.time())}])[-40:]
-                if live:
+                if shared:
                     roomlog(iid, n, uid, t, pos)
                 await room.broadcast(t)
                 rooms_save(force=True)
                 if t != "seek":
-                    if live:
+                    if shared:
                         kinofun.live_update(iid, n, room, force=True)
             elif t == "rate" and live:
                 r = room.snap_rate(d.get("rate"))
@@ -2664,7 +2681,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                     continue
                 target_key = (primary_id(nx[0], nx[1]), nx[1])
                 existing = rooms.get(target_key)
-                if (not existing or not existing.peers) and not rooms_restore(target_key):
+                if not solo and (not existing or not existing.peers) and not rooms_restore(target_key):
                     cutoff = time.monotonic()
                     for k, reserved in list(_auto_next_starts.items()):
                         if reserved[0] <= cutoff:
@@ -2675,7 +2692,8 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 room.auto_next_at = now          # лише повтор <10 с відкидаємо; хтось на старій серії не блокує кімнату назавжди
                 room.last_episode_change = (nx[0], nx[1], now)
                 msg = {"t": "auto_next", "iid": nx[0], "n": nx[1]}
-                roomlog(iid, n, uid, "next", room.now_pos())
+                if shared:
+                    roomlog(iid, n, uid, "next", room.now_pos())
                 for peer in list(room.peers):
                     if peer not in room.follow_episode_peers:
                         continue
@@ -2687,7 +2705,8 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
                 # Старий клієнт переходить сам, але не має персонального вибору
                 # інших глядачів. Не надсилаємо їм застарілу команду.
                 if live:
-                    roomlog(iid, n, uid, "next", room.now_pos())
+                    if shared:
+                        roomlog(iid, n, uid, "next", room.now_pos())
                 else:
                     # Плеєр роздач використовує окремий протокол; зберігаємо його поведінку.
                     msg = {"t": "end", "a": "next", "by": str(uid), "name": W.dirs.name(uid)}
@@ -2724,7 +2743,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
             room.speed_cids.pop(ws, None)
         if room.speed:
             await room.speed.left(ws, uid, cid)
-        if live and not restarting:
+        if shared and not restarting:
             try:
                 roomlog(iid, n, uid, "leave", room.now_pos())
             except Exception:  # noqa: BLE001 — журнал не важливіший за вихід із кімнати
@@ -2737,7 +2756,7 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool) -> None:
             rooms.pop(key, None)
             if not restarting:
                 rooms_save(force=True, drop=key)       # усі розійшлись самі — забуваємо
-        if live:
+        if shared:
             kinofun.live_update(iid, n, room, force=True)
 
 
@@ -3066,7 +3085,7 @@ async def kino_manage(request: Request, q: str = ""):
     gid = W.guild_id()
     parts = ['<div class="kn-manage">', kinonew._head("Додати й керувати", "Пошук і стан завантажень"),
              '<div class="kn-manage-links"><a class="kn-btn" href="/kino/wish">Бажане</a>'
-             '<a class="kn-btn" href="/kino/rating">Роздачі</a></div>', take_flash(request)]
+             '<a class="kn-btn" href="/kino/rating">Статистика роздач</a></div>', take_flash(request)]
     q = q.strip()[:500]
     res_html = ""
     pasted = kino_engine.find_link(q) if q else None
@@ -3129,7 +3148,7 @@ async def kino_manage(request: Request, q: str = ""):
 <code>magnet:?…</code> або посилання на <code>.torrent</code>.</p>
 <p>Фільм качається одразу. Серіал — спершу вибираєш сезони й серії (за раз до {limit_gb(user['id']):g} ГБ).
 3D не беремо. 4K можна, але з попередженням: він довго качається і в браузері чи на слабкому телевізорі може гальмувати. Як качається й роздається — на сторінці
-<a href="/kino/rating">📊 Роздачі</a>.</p>
+<a href="/kino/rating">📊 Статистика роздач</a>.</p>
 {('<p>⭐ у списку — найкраще для перегляду: 1080p, з українською, багато сідів. 🔗 «На Толоці» — опис роздачі, '
    'скріншоти й коментарі (відкриється, якщо ти залогінений(-а) на toloka.to).</p>' if q else "")}
 </div></details>{res_html}</section>""")
@@ -3140,7 +3159,7 @@ async def kino_manage(request: Request, q: str = ""):
         used = d["downloads"] + d["library"]
         pct = min(100, int(100 * used / (kino.LIMIT_GB * 2**30)))
         disk = (f'<p class="muted small">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ · '
-                f'<a href="/kino/space">💾 Звільнити місце</a> · <a href="/kino/rating">📊 Роздачі</a></p><span class="bar"><i class="w{pct}"></i></span>')
+                f'<a href="/kino/space">💾 Звільнити місце</a> · <a href="/kino/rating">📊 Статистика роздач</a></p><span class="bar"><i class="w{pct}"></i></span>')
     except (kino.KinoError, httpx.HTTPError, KeyError):
         disk = ""
     rows = []

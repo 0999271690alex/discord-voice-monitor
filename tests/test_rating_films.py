@@ -159,7 +159,7 @@ class OnePage(unittest.TestCase):
 
     def test_one_page_with_collapsed_details_and_visible_pause(self):
         title, body = self.page(True)
-        self.assertEqual(title, "Роздачі")
+        self.assertEqual(title, "Статистика роздач")
         top, tech = body.split('<details class="kn-tech"')
         self.assertNotIn("kn-rstate", top)
         self.assertNotIn("/kino/torrents", body)
