@@ -26,7 +26,13 @@ class Client:
 
 class FakeDb:
     def __init__(self, rows):
-        self.rows = rows
+        self.rows, self.marks = rows, {}
+
+    def meta(self, key):
+        return self.marks.get(key)
+
+    def set_meta(self, key, value):
+        self.marks[key] = value
 
     def q(self, sql, args=()):
         return self.rows
@@ -155,9 +161,10 @@ class SeriesDupTests(unittest.TestCase):
     def tearDown(self):
         kino_engine.qbit = self._qbit
 
-    def add(self, have):
+    def add(self, have, left=None):
+        meta = None if left is None else json.dumps({"files": [{"n": i, "src": "k7/" + n} for i, n in enumerate(left)]})
         row = {"id": 7, "kind": "series", "state": "ready", "seeding": 1, "title": "Серіал", "year": 2020, "release": "r",
-               "hash": "h", "files": json.dumps([{"name": n} for n in have]), "meta": None}
+               "hash": "h", "files": json.dumps([{"name": n} for n in have]), "meta": meta}
         return run(kino_engine.add(FakeDb([row]), 1, 1, {"torrent": PACK, "magnet": None, "release": "Show S01 1080p Ukr"}))
 
     def test_nothing_new_is_duplicate_and_torrent_untouched(self):
@@ -168,6 +175,34 @@ class SeriesDupTests(unittest.TestCase):
     def test_missing_episode_still_downloads(self):
         with self.assertRaisesRegex(RuntimeError, "докачувати"):
             self.add(["Show/Show.S01E01.mkv"])
+
+    def test_deleted_episode_can_be_downloaded_again(self):
+        both = ["Show/Show.S01E01.mkv", "Show/Show.S01E02.mkv"]
+        with self.assertRaisesRegex(RuntimeError, "докачувати"):
+            self.add(both, left=["Show/Show.S01E02.mkv"])      # перша видалена з кінозалу
+
+    def test_old_torrent_removed_only_after_mark(self):
+        h = kino_engine.torrent_info(PACK)["hash"]
+        row = {"id": 7, "kind": "series", "state": "ready", "seeding": 1, "title": "Серіал", "year": 2020, "release": "r",
+               "hash": h, "files": json.dumps([{"name": "Show/Show.S01E01.mkv"}]), "meta": None}
+        db, seen = FakeDb([row]), []
+
+        class Q:
+            async def all(self):
+                return []
+
+            async def delete(self, got, files=False):
+                seen.append((kino_engine.being_readded(db, got), files))
+                raise RuntimeError("досить")
+        kino_engine.qbit = lambda: Q()
+        with self.assertRaisesRegex(RuntimeError, "досить"):
+            run(kino_engine.add(db, 1, 1, {"torrent": PACK, "magnet": None, "release": "Show S01 1080p Ukr"}))
+        self.assertEqual(seen, [(True, False)])            # мітка вже стоїть; файли не стираються
+
+    def test_unfinished_record_counts_everything_chosen(self):
+        rows = [{"state": "processing", "files": json.dumps([{"name": "Show/A.mkv"}, {"name": "Show/B.mkv"}]),
+                 "meta": json.dumps({"files": [{"n": 0, "src": "k1/Show/A.mkv"}]})}]
+        self.assertEqual(kino_engine.present_names(FakeDb(rows), "h", 0), {"Show/A.mkv", "Show/B.mkv"})
 
 
 if __name__ == "__main__":

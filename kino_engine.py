@@ -297,13 +297,16 @@ def torrent_shared(db, h: str | None, iid: int) -> bool:
 
 
 def present_names(db, h: str, iid: int) -> set[str]:
-    """Файли (шлях у торенті), які з цієї роздачі вже скачані іншими записами."""
+    """Файли (шлях у торенті), які з цієї роздачі вже є в інших записах. У готового запису — лише те, що справді
+    лишилось у кінозалі: після видалення сезону його назви в `files` залишаються (вони тримають роздавання)."""
     have: set[str] = set()
-    for r in db.q("SELECT files, meta FROM kino_items WHERE hash=? AND id!=? AND state NOT IN ('removed','error')",
+    for r in db.q("SELECT state, files, meta FROM kino_items WHERE hash=? AND id!=? AND state NOT IN ('removed','error')",
                   (h, iid)):
         try:
-            have |= {f["name"] for f in json.loads(r["files"] or "[]")}
-            have |= {f["src"].split("/", 1)[1] for f in json.loads(r["meta"] or "{}").get("files", []) if "/" in f.get("src", "")}
+            names = {f["src"].split("/", 1)[1] for f in json.loads(r["meta"] or "{}").get("files", []) if "/" in f.get("src", "")}
+            if r["state"] != "ready" or not names:          # ще качається чи обробляється — рахуємо все вибране
+                names |= {f["name"] for f in json.loads(r["files"] or "[]")}
+            have |= names
         except (ValueError, KeyError, TypeError):
             continue
     return have
@@ -588,6 +591,9 @@ async def _add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> i
         # серіал: докачуємо інші серії новим записом. qBittorrent не прийме ту саму роздачу двічі, тому старий
         # торент знімаємо, АЛЕ БЕЗ ФАЙЛІВ: новий кладемо в ту саму теку — він перевірить уже скачані серії
         # і роздаватиме їх далі разом з новими (раніше оригінали стирались і роздача зникала).
+        # Мітка: поки торента в qBittorrent нема, цикл бота не має зняти зі старого запису «роздається» — інакше
+        # скасування вибору чи видалення потім стерло б файли всіх сезонів.
+        db.set_meta(f"readd:{info['hash']}", str(int(time.time())))
         try:
             by_hash = {t.get("hash"): t for t in await qbit().all()}
         except (kino.KinoError, httpx.HTTPError):
@@ -1028,6 +1034,11 @@ def _marker_fresh(db, key: str) -> bool:
         return time.time() - int(db.meta(key) or 0) < ADOPT_FRESH
     except ValueError:
         return False
+
+
+def being_readded(db, h: str | None) -> bool:
+    """Цю роздачу саме передодають для докачування: те, що її зараз нема в qBittorrent, нічого не означає."""
+    return bool(h and _marker_fresh(db, f"readd:{h}"))
 
 
 def seed_claimed(db, h: str) -> bool:

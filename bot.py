@@ -7022,7 +7022,7 @@ async def kino_loop():
                     # коли треба місце
                     # Збій або перезапуск не є дозволом видаляти оригінальну роздачу.
                     # Прибираємо тільки облік вже відсутнього торента.
-                    done = not t
+                    done = not t and not kino_engine.being_readded(db, it["hash"])
                     if (t and it["state"] == "error" and it["stage"] != "failed_processing"
                             and (t.get("progress") or 0) <= 0 and now_ts() - (it["ts"] or 0) > 3600
                             and not kino_engine.torrent_shared(db, it["hash"], it["id"])):
