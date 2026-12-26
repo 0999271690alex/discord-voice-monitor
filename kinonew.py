@@ -2455,6 +2455,34 @@ async def kino_api_trels(request: Request, q: str = "", y: int | None = None, s:
     return JSONResponse({"html": html}, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/kino/{iid:int}/releases", response_class=HTMLResponse)
+async def kino_other_releases(request: Request, iid: int):
+    """Інші роздачі фільму, що вже є в кінозалі — той самий список із Толоки, що на сторінці з TMDB. Скачана лягає поруч
+    (ще одна версія), наявну не замінює. Серіалам — звичайний пошук: повторний вибір тієї ж роздачі зупиняє їй роздавання."""
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    it = K.item(iid)
+    if not it or it["state"] == "removed":
+        return K.kpage("Не знайшлося", W.empty("Такого фільму вже немає.", "🎞️"), user, status=404)
+    title = it["title"] or it["release"] or ""
+    if it["kind"] == "series":
+        return RedirectResponse("/kino/manage?" + urlencode({"q": title}), status_code=303)
+    year = it["year"] or ""
+    have = (f'<p class="kn-cs">Зараз у кінозалі: {esc(it["release"])} · {kino.gb(it["size"] or 0)}</p>'
+            if it["release"] else "")
+    in_app, tv_app = app_ua(request)     # програма на телефоні має свою «← Назад» (kino.js); на ТВ її не видно, а фокус пульта стає тут
+    back = "" if in_app and not tv_app else f'<a class="kn-btn kn-ghost" href="/kino/{iid}">‹ Назад</a>'
+    body = (K.take_flash(request)
+            + _head("Інші роздачі", esc(title), back)
+            + have
+            + '<p class="kn-hint">Вибери роздачу — бот скачає її окремо. Та, що вже є, лишиться.</p>'
+            f'<div id="knrels" class="kn-rels" data-q="{esc(f"{title} {year}".strip())}" data-y="{year}">'
+            '<p class="kn-hint" role="status">Шукаю на Толоці…</p></div>'
+            f'<p><a class="kn-btn kn-ghost" href="/kino/manage?q={quote_plus(title)}">Шукати вручну</a></p>')
+    return K.kpage("Інші роздачі", body, user)
+
+
 # ─── Сторінка фільму / серіалу ──────────────────────────────────────────────
 
 _RE_EMOJI_HEAD = re.compile(r'<(h2|dt)>(?:[^\w\s<&"]{1,3}\s+)')
@@ -2667,6 +2695,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
             + later
             + auto
             + (f'<a class="kn-mi" href="/kino/seed/{esc(it["hash"])}">🌱 Сторінка роздачі</a>' if hold else "")
+            + (f'<a class="kn-mi" href="/kino/{iid}/releases">🔎 Інші роздачі</a>' if not series else "")
             + '<a class="kn-mi" href="/kino/quality">❔ Що означає якість</a>'
             + REPORT_BTN
             + K.del_form(it, tok, "/kino", "kn-mi kn-danger", "🗑️ Видалити з кінозалу"))
@@ -2709,6 +2738,8 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
              + rate + kinotmdb.trailer(tm) + (cast_section(tm.get("cast") or [], series, tm.get("id") or it["tmdb_id"]) if tm else "")
              + similar_section((tm or {}).get("similar") or [], ours, series))
     qual_h = qual or '<p class="kn-hint">Даних про якість ще нема.</p>'
+    if not tv and not series:                          # ТВ: вкладка — лише текст; туди «Інші роздачі» ведуть із «⋯»
+        qual_h += f'<p><a class="kn-btn kn-ghost" href="/kino/{iid}/releases">Інші роздачі</a></p>'
     log_html, _ = roomlog_html(K.primary_id(iid, n), n)
     if tv:                                             # ТВ (правило 12): довгі тексти й списки без дій — один блок із прокруткою
         about = _scrl(_tvtext((f'<p class="kn-lead">{esc(it["overview"])}</p>' if it["overview"] else "")
