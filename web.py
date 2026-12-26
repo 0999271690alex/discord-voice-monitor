@@ -43,6 +43,7 @@ import pubg
 import steam
 import gamehub
 import gamepick
+import rustdata
 import pubgview
 import wot
 
@@ -1103,6 +1104,31 @@ async def game_vote(request: Request):
     return RedirectResponse("/games/pick?" + urlencode({"pick":1,"u":sorted(users)},doseq=True),303)
 
 
+@app.post("/games/252490/server")
+async def rust_server(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    try:
+        form = await kinoweb.post_form(request)
+    except TypeError:  # не-ASCII значення CSRF
+        form = None
+    if not form:
+        return HTMLResponse('<a href="/games/252490#rust-servers">Повернися на сторінку Rust</a>'
+                            ' та спробуй ще раз.', status_code=403)
+    game = form.get("game_id", [""])[0]
+    label = form.get("label", [""])[0].strip()
+    period = form.get("p", ["7"])[0]
+    if period not in {str(p) for p in PERIOD_LABEL}:
+        period = "7"
+    ok = (game.isascii() and game.isdigit() and len(game) <= 19 and 0 < int(game) < 2**63
+          and rustdata.assign(core.db.c, guild_id(), int(user["id"]), int(game), label))
+    request.session["rust_msg"] = (("Назву сервера збережено." if label else "Назву сервера прибрано.")
+                                   if ok else "Вибери свою завершену сесію без даних про сервер від Steam. "
+                                   "Назва може містити до 80 символів без «<» і «>».")
+    return RedirectResponse(f"/games/252490?p={period}#rust-servers", 303)
+
+
 @app.get("/games/{appid:int}", response_class=HTMLResponse)
 async def game_profile(request: Request, appid: int):
     user, deny = await gate(request)
@@ -1110,7 +1136,7 @@ async def game_profile(request: Request, appid: int):
         return deny
     if not 0 < appid < 2**63:
         return Response("Гру не знайдено", status_code=404)
-    body = gamehub.profile(guild_id(), int(user["id"]), period_arg(request), appid)
+    body = gamehub.profile(guild_id(), int(user["id"]), period_arg(request), appid, request=request)
     return page("Гра", body or "Гру не знайдено", user, "/games", status=200 if body else 404)
 
 

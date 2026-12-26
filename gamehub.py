@@ -168,7 +168,7 @@ def hub(gid, uid, p):
     return f'<div class="stats-overview gh-hub">{first}{second}</div>'
 
 
-def profile(gid, uid, p, appid):
+def profile(gid, uid, p, appid, request=None):
     from web import core, head, game_img, periods, who, kpi
     if not 0 < appid <= 2**63 - 1:
         return None
@@ -197,9 +197,14 @@ def profile(gid, uid, p, appid):
     stats = (kpi("Гравців", str(len(totals))) + kpi("Сума часу гравців", core.fmt_dur(sum(totals.values())))
              + kpi("Двоє або більше одночасно", core.fmt_dur(sum(e["shared"] for e in evenings)))
              + kpi("З них в одному голосовому", core.fmt_dur(sum(e["voice"] for e in evenings))))
+    servers = ""
+    if appid == 252490:
+        import rustview
+        servers = rustview.render(gid, uid, p, since, now, request)
     return (f'<a class="gh-game" href="/games?p={p}">← Усі ігри</a>'
             + head(esc(name), game_img(appid, name), periods(p, f"/games/{appid}"))
             + '<div class="stats-overview gh-hub"><div class="grid kpis">' + stats + '</div>'
+            + servers
             + overview_pair(_live(games, voice, p, True), _card("Час у грі", players or "За цей період немає запусків."))
             + overview_pair(_history(evenings, {}, p, True),
                             _card("Відкриті досягнення Steam", unlocked or "Немає записаних досягнень за цей період."))

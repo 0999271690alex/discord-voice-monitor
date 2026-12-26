@@ -10,6 +10,7 @@ import re
 from contextlib import contextmanager
 
 import httpx
+import rustdata
 
 KEY = os.getenv("STEAM_API_KEY", "").strip()
 API = "https://api.steampowered.com"
@@ -27,6 +28,19 @@ CREATE TABLE IF NOT EXISTS games(
     id INTEGER PRIMARY KEY, guild_id INTEGER, user_id INTEGER, appid INTEGER, name TEXT, start INTEGER, end INTEGER);
 CREATE INDEX IF NOT EXISTS games_time ON games(guild_id, start);
 CREATE INDEX IF NOT EXISTS games_user ON games(guild_id, user_id, start);
+CREATE TABLE IF NOT EXISTS rust_servers(
+    game_id INTEGER NOT NULL, start INTEGER NOT NULL, server TEXT NOT NULL, seen INTEGER NOT NULL,
+    end INTEGER, PRIMARY KEY(game_id,start));
+CREATE UNIQUE INDEX IF NOT EXISTS rust_open ON rust_servers(game_id) WHERE end IS NULL;
+CREATE TABLE IF NOT EXISTS rust_labels(game_id INTEGER PRIMARY KEY, server TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rust_names(server TEXT PRIMARY KEY, name TEXT, checked INTEGER,
+    map_name TEXT, online INTEGER, capacity INTEGER);
+CREATE TRIGGER IF NOT EXISTS rust_finish AFTER UPDATE OF end ON games
+WHEN NEW.appid=252490 AND NEW.end IS NOT NULL
+BEGIN
+    UPDATE rust_servers SET end=MAX(start,MIN(NEW.end,seen+180))
+    WHERE game_id=NEW.id AND end IS NULL;
+END;
 CREATE TABLE IF NOT EXISTS steam_library(
     guild_id INTEGER, user_id INTEGER, steam_id TEXT, appid INTEGER, name TEXT, forever INTEGER, two_weeks INTEGER,
     PRIMARY KEY(guild_id, user_id, steam_id, appid));
@@ -106,7 +120,7 @@ def sync_games(c, links, info, now, boot_last, resume):
         for gid, uid, sid, _, linked in links:
             key = gid, uid, sid
             p = info.get(sid)
-            last = c.execute("SELECT g.appid,l.seen FROM steam_live l JOIN games g ON g.id=l.game_id "
+            last = c.execute("SELECT g.appid,l.seen,g.id FROM steam_live l JOIN games g ON g.id=l.game_id "
                              "WHERE l.guild_id=? AND l.user_id=? AND l.steam_id=?", key).fetchone()
             if last and (now - last[1] > resume or (not p and now - last[1] >= 270)):
                 _close(c, key, last[1])
@@ -127,6 +141,8 @@ def sync_games(c, links, info, now, boot_last, resume):
                 c.execute("INSERT INTO steam_live VALUES(?,?,?,?,?)", (*key, rid, now))
             elif app:
                 c.execute("UPDATE steam_live SET seen=? WHERE " + _ACCOUNT, (now, *key))
+            if app == rustdata.APPID:
+                rustdata.observe(c, last[2] if last else rid, now, p.get("gameserverip"))
 
 
 ID64 = re.compile(r"(?<!\d)(7656\d{13})(?!\d)")
@@ -167,7 +183,7 @@ async def resolve(text: str, client: httpx.AsyncClient | None = None) -> str | N
 
 
 async def summaries(ids: list[str], client: httpx.AsyncClient) -> dict[str, dict]:
-    """SteamID → {persona, avatar, public, appid, game} (до 100 за запит)."""
+    """SteamID → {persona, avatar, public, appid, game, gameserverip} (до 100 за запит)."""
     out: dict[str, dict] = {}
     for i in range(0, len(ids), 100):
         data = await _get(client, "/ISteamUser/GetPlayerSummaries/v2/", steamids=",".join(ids[i:i + 100]))
@@ -179,6 +195,7 @@ async def summaries(ids: list[str], client: httpx.AsyncClient) -> dict[str, dict
                 "public": p.get("communityvisibilitystate") == 3,
                 "appid": int(appid) if appid and str(appid).isdigit() else None,
                 "game": p.get("gameextrainfo") or None,
+                "gameserverip": p.get("gameserverip") if str(appid) == str(rustdata.APPID) else None,
             }
     return out
 

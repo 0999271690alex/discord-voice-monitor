@@ -42,6 +42,7 @@ import pubg
 import pubgdata
 import statham
 import steam
+import rustnames
 import wot
 
 log = logging.getLogger("voicemon")
@@ -3640,6 +3641,8 @@ async def steam_poll():
                 log.warning("steam library failed: %s", type(exc).__name__)
                 continue
             steam.save_library(db.c, key, r["ts"], now, games)
+        if info:
+            await rustnames.refresh(db.c, client, now)
 
 
 @steam_poll.before_loop

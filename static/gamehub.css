@@ -21,3 +21,35 @@
   .gh-card { padding:16px }
 }
 .stats-mono .tbl-wrap{position:relative}
+#rust-servers { scroll-margin-top:150px; font-variant-numeric:tabular-nums }
+#rust-servers p,.rs-group small,.rs-body li { font-size:14px; color:var(--text-2); line-height:1.55 }
+#rust-servers details { border-top:1px solid var(--line) }
+#rust-servers summary { min-height:48px; cursor:pointer; list-style:none; align-items:center; gap:12px; font-weight:650 }
+#rust-servers summary::-webkit-details-marker { display:none }
+#rust-servers summary::after { content:"+"; font-size:20px; text-align:center }
+#rust-servers details[open] summary::after { content:"−" }
+#rust-servers summary:hover { background:var(--surface-2) }
+#rust-servers summary:focus-visible,#rust-servers input:focus-visible { outline:2px solid var(--text); outline-offset:2px }
+.rs-group summary { display:grid; grid-template-columns:minmax(0,1fr) repeat(3,128px) 24px; padding:16px 0 }
+.rs-group summary>span { min-width:0 }
+.rs-group small { display:block; font-weight:500 }
+.rs-body { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; padding:0 0 16px }
+.gh-hub .rs-body h3 { margin:0 0 8px }
+.rs-body ul { list-style:none; margin:0; padding:0 }
+.rs-body li { padding:7px 0 }
+.rs-body li b { color:var(--text) }
+.rs-edit summary { display:flex; justify-content:space-between }
+.rs-edit form,.rs-edit label { display:flex; align-items:center; gap:12px; min-width:0 }
+.rs-edit form { margin-top:12px }
+.rs-edit label { flex:1; font-size:14px }
+.rs-edit input[name=label] { flex:1; min-width:0; min-height:48px; padding:0 12px; border-radius:10px; font-size:16px; color:var(--text); background:var(--surface-2); border:1px solid var(--line) }
+@media(max-width:840px) {
+  .rs-group summary { grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px 6px }
+  .rs-group summary>span:first-child { grid-column:1/-1; grid-row:1; padding-right:26px }
+  .rs-group summary>span:not(:first-child) { align-self:start }
+  .rs-group summary::after { grid-row:1; grid-column:3; justify-self:end }
+  .rs-body { grid-template-columns:minmax(0,1fr); gap:16px }
+  .rs-edit form,.rs-edit label { flex-direction:column; align-items:stretch; gap:8px }
+  .rs-edit input[name=label] { flex:auto; width:100% }
+  .rs-edit .btn { justify-content:center }
+}
