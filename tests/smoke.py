@@ -139,19 +139,21 @@ def main() -> None:
             mn = re.search(r'id="kp"[^>]*data-n="(\d+)"', fp) or re.search(r'data-n="(\d+)"', fp)
             if mn:
                 nn = int(mn.group(1))
+                rid = K.primary_id(iid, nn)   # дві роздачі одного фільму мають спільний журнал — під меншим номером
+                K.core.db.x("DELETE FROM kino_roomlog WHERE iid=? AND n=?", (rid, nn))   # справжні записи не заважають (база — копія)
                 K.core.db.x("INSERT INTO kino_roomlog(iid, n, ts, uid, t, pos) VALUES(?,?,?,?,?,?)",
-                          (iid, nn, int(time.time()) - 5 * 3600, uid, "seek", 4321))   # стара сесія, 5 год тому
-                K.roomlog(iid, nn, uid, "pause", 754)
+                          (rid, nn, int(time.time()) - 5 * 3600, uid, "seek", 4321))   # стара сесія, 5 год тому
+                K.roomlog(rid, nn, uid, "pause", 754)
                 if "1:12:01" in get(f"/kino/{iid}?n={nn}"):
                     fails.append(f"/kino/{iid}: у журналі видно стару сесію (має бути лише поточна)")
                 if "12:34" not in get(f"/kino/{iid}?n={mn.group(1)}"):
                     fails.append(f"/kino/{iid}: запис журналу кімнати не видно у вкладці")
                 # довгий перегляд без жодної дії: зайшов і запустив 2 год тому, вийшов зараз — це одна сесія
-                K.core.db.x("DELETE FROM kino_roomlog WHERE iid=? AND n=?", (iid, nn))   # база — копія
+                K.core.db.x("DELETE FROM kino_roomlog WHERE iid=? AND n=?", (rid, nn))   # база — копія
                 t0 = int(time.time())
                 for ts, t, pos in ((t0 - 7200, "join", 0), (t0 - 7195, "play", 3723), (t0, "leave", 10925)):
                     K.core.db.x("INSERT INTO kino_roomlog(iid, n, ts, uid, t, pos) VALUES(?,?,?,?,?,?)",
-                                (iid, nn, ts, uid, t, pos))
+                                (rid, nn, ts, uid, t, pos))
                 lg = re.search(r'<ol class="kn-log">(.*?)</ol>', get(f"/kino/{iid}?n={nn}"), re.S)
                 lg = lg.group(1) if lg else ""
                 if "1:02:03" not in lg or "3:02:05" not in lg or "зайшов" not in lg:
