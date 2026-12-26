@@ -537,7 +537,13 @@ async def tint(url: str | None) -> str:
     return (d or {}).get("c") or "#24221f"
 
 
-def _facts_parts(tm: dict) -> tuple[list[str], list[str]]:
+def length_text(minutes: int, sp: str = " ") -> str:
+    """«2 год 16 хв» чи «45 хв»; sp — чим відділяти (нерозривний пробіл не дає тривалості перенестися посередині)."""
+    h, m = divmod(int(minutes), 60)
+    return f"{h}{sp}год{sp}{m}{sp}хв" if h else f"{m}{sp}хв"
+
+
+def _facts_parts(tm: dict, sp: str = " ") -> tuple[list[str], list[str]]:
     """Рядок під назвою: ★ рейтинг · вік · жанри · тривалість (перший список) і посилання на IMDb та TMDB (другий)."""
     bits = []
     if tm.get("rating") and tm.get("votes", 0) >= 20:
@@ -551,8 +557,7 @@ def _facts_parts(tm: dict) -> tuple[list[str], list[str]]:
     if tm.get("genres"):
         bits.append(esc(", ".join(tm["genres"][:3]).lower()))
     if tm.get("runtime"):
-        h, m = divmod(int(tm["runtime"]), 60)
-        bits.append((f"{h} год {m} хв" if h else f"{m} хв") + (" серія" if tm["kind"] == "series" else ""))
+        bits.append(length_text(tm["runtime"], sp) + (f"{sp}серія" if tm["kind"] == "series" else ""))
     links = []
     if tm.get("imdb"):
         links.append(f'<a href="https://www.imdb.com/title/{esc(tm["imdb"])}/" target="_blank" rel="noopener noreferrer" aria-label="IMDb (нова вкладка)">IMDb ↗</a>')
@@ -572,15 +577,22 @@ def facts(tm: dict | None) -> str:
             f'<p class="k-ext small">{" · ".join(links)}</p>')
 
 
-def facts_film(tm: dict | None, quiet: list[str]) -> str:
+def facts_film(tm: dict | None, quiet: list[str], *, year: int | None = None, seconds: float = 0,
+               nobreak: bool = False) -> str:
     """Банер сторінки фільму (сайт): два рядки — «★ 7,8 · 16+ · жанри · 2 год 16 хв» і тихо «1080p · IMDb ↗ · TMDB ↗».
-    Гасло звідси переїхало у вкладку «Про фільм». quiet — уже готові (екрановані) шматки перед посиланнями."""
+    Гасло звідси переїхало у вкладку «Про фільм». quiet — уже готові (екрановані) шматки перед посиланнями.
+    Сторінка фільму, що в кінозалі, ще дає: year — рік, першим у рядку під назвою; seconds — тривалість файлу, її
+    показуємо, коли TMDB тривалості не знає; nobreak — тривалість не переноситься посередині. Без них вихід як був."""
+    sp = "\u00a0" if nobreak else " "
+    first = [str(year)] if year else []
+    length = [length_text(round(seconds / 60), sp)] if seconds >= 60 and not (tm or {}).get("runtime") else []
     if not tm:
-        return f'<p class="kn-meta2">{" · ".join(quiet)}</p>' if quiet else ""
-    bits, links = _facts_parts(tm)
+        bits = first + list(quiet) + length
+        return f'<p class="kn-meta2">{" · ".join(bits)}</p>' if bits else ""
+    bits, links = _facts_parts(tm, sp)
     links = [l_.replace("<a ", '<a class="kn-ext" ', 1) for l_ in links]
-    return (f'<p class="kn-f1">{" · ".join(bits)}{imdb_placeholder(tm)}</p>'
-            f'<p class="kn-meta2">{" · ".join(list(quiet) + links)}</p>')
+    return (f'<p class="kn-f1">{" · ".join(first + bits)}{imdb_placeholder(tm)}</p>'
+            f'<p class="kn-meta2">{" · ".join(list(quiet) + length + links)}</p>')
 
 
 def imdb_placeholder(tm: dict | None) -> str:

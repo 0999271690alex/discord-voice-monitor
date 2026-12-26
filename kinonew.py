@@ -2703,10 +2703,10 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
     if tv:                                             # ТВ: банер як був (без змін)
         facts = (kinotmdb.facts(tm) if tm else "") + f'<p class="kn-facts">{" · ".join(sub)}</p>'
         h1 = esc(name)
-    else:                                              # сайт: «★ 7,8 · 16+ · жанри · 2 год 16 хв», тихо «1080p · IMDb ↗ · TMDB ↗»; гасло — у «Про фільм»
-        facts = kinotmdb.facts_film(tm, sub[:2 if series else 1])
-        title_only = name[:-len(f" ({it['year']})")] if it["year"] and name.endswith(f" ({it['year']})") else name
-        h1 = esc(title_only) + (f'<span class="kn-yr">{int(it["year"])}</span>' if it["year"] else "")
+    else:                                              # сайт: «2014 · ★ 7,8 · 16+ · жанри · 2 год 16 хв», тихо «1080p · IMDb ↗ · TMDB ↗»; гасло — у «Про фільм»
+        facts = kinotmdb.facts_film(tm, sub[:2 if series else 1], year=int(it["year"]) if it["year"] else None,
+                                    seconds=f.get("duration") or 0, nobreak=True)
+        h1 = esc(name[:-len(f" ({it['year']})")] if it["year"] and name.endswith(f" ({it['year']})") else name)
     hero = (f'<div class="kn-fhero{"" if img else " kn-noimg"}" id="khero" data-tint="{esc(color)}">{img}<div class="kn-hshade"></div>'
             f'<a class="kn-back" href="/kino"{" tabindex=-1" if tv else ""}>‹ Афіша</a>'
             f'<div class="kn-htx">{pill}<h1>{h1}</h1><div class="kn-ffacts">{facts}</div>'
@@ -2726,15 +2726,14 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
         panes.append(("eps", next_card + (_tvtext(ep_html) if tv else ep_html) + eps + (series_tracking(it, tok) if series else "")))
     added = f'{esc(W.dirs.name(it["added_by"]))}' + (
         ", " + kinotmdb.date_ua(time.strftime("%Y-%m-%d", time.localtime(it["ts"]))) if it["ts"] else "")
-    tail = 1 if series else 0                          # у серіала sub = [серія, якість, тривалість]
     ours = {(r["kind"], r["tmdb_id"]): r["id"] for r in core.db.q(
         "SELECT id, tmdb_id, COALESCE(kind,'movie') AS kind FROM kino_items WHERE guild_id=? AND state='ready' AND tmdb_id IS NOT NULL", (it["guild_id"],))}
     iso = {c_[0]: c_[1] for c_ in (tm or {}).get("countries") or []}
     orig = (tm or {}).get("original") or ""
-    about = (about_block(it["overview"] or "", (tm or {}).get("tagline"), [
+    about = (about_block(it["overview"] or "", (tm or {}).get("tagline"), [     # вік і якість уже в банері — тут не повторюємо
                 ("Оригінальна назва", esc(orig) if orig and orig != it["title"] else ""),
                 ("Країна", esc(", ".join(COUNTRY.get(c_, n_) for c_, n_ in iso.items()))),
-                ("Вік", esc((tm or {}).get("cert") or "")), ("Якість", esc(" · ".join(sub[tail:]))), ("Додано", added)])
+                ("Додано", added)])
              + rate + kinotmdb.trailer(tm) + (cast_section(tm.get("cast") or [], series, tm.get("id") or it["tmdb_id"]) if tm else "")
              + similar_section((tm or {}).get("similar") or [], ours, series))
     qual_h = qual or '<p class="kn-hint">Даних про якість ще нема.</p>'
@@ -2759,7 +2758,10 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
         for k, v in tabs) + '</nav>')
     pane_html = calm("".join(f'<section class="kn-pane" role="tabpanel" id="knpane-{k}" data-pane="{k}" aria-labelledby="kntab-{k}">'
                              f'{v}</section>' for k, v in panes), bd)
-    return f'{K.take_flash(request)}{note}{stage}{franchise}{tab_html}<div class="kn-panes kn-u">{pane_html}</div>{report_dialog(name + (" · " + html.unescape(sub[0]) if series and sub else ""))}'
+    page = f'{stage}{franchise}{tab_html}<div class="kn-panes kn-u">{pane_html}</div>'
+    if not tv:                                         # мітка для стилів сторінки фільму (три розміри тексту, без плашок) — лише сайт
+        page = f'<div class="kn-film">{page}</div>'
+    return f'{K.take_flash(request)}{note}{page}{report_dialog(name + (" · " + html.unescape(sub[0]) if series and sub else ""))}'
 
 
 # ─── Що подивитись (поради) ─────────────────────────────────────────────────

@@ -638,6 +638,30 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   });
 })();
 
+/* Сторінка фільму (не ТВ): опис у «Про фільм» ховаємо, лише коли банер показує його повністю — не обрізаний і не
+   схований під плеєром. Коли двох описів нема, «Наша оцінка» й факти стають поруч (kino2.css, від 1100 px). */
+(function () {
+  'use strict';
+  var pane = document.querySelector('.kn-film #knpane-about');
+  var about = pane && pane.querySelector('.kn-about');
+  if (!about) return;
+  var ov = document.querySelector('#knstage .kn-ov'), lead = about.querySelector('.kn-lead');
+  var rate = document.getElementById('krate');
+  var box = lead && lead.parentNode.children.length === 1 ? lead.parentNode : lead;   // без гасла ховаємо всю колонку
+  var sync = function () {
+    var full = !!ov && ov.clientHeight > 0 && ov.scrollHeight <= ov.clientHeight + 1;
+    if (box) box.classList.toggle('kn-dup', full);
+    var alone = !lead || full;
+    about.classList.toggle('kn-solo', alone);
+    pane.classList.toggle('kn-two', alone && !!rate);
+  };
+  sync();
+  if (ov && window.ResizeObserver) new ResizeObserver(sync).observe(ov);   // ширина, ▶ (банер зник), «‹ До опису»
+  window.addEventListener('resize', sync);
+  window.addEventListener('load', sync);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(sync);   // інший шрифт — інша кількість рядків
+})();
+
 /* Кінець серії: кнопка «Дивитись наступну серію ➜» з'являється на титрах (коли — вирішує kino.js) і лишається
    до самого кінця серії. У кімнаті натискання перемикає всіх разом. */
 (function () {

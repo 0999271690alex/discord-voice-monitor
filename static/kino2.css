@@ -1776,3 +1776,95 @@ html.tv .kn-rend { border: 0; padding-top: 8px; }
   .kn-noimg .kn-htx { margin-top: 0; padding-top: 68px; }
   html.app .kn-noimg .kn-htx { padding-top: 20px; }   /* у програмі кнопки «Афіша» нема */
 }
+
+/* ── сторінка фільму на телефоні й комп'ютері: три розміри тексту (назва — окремо), без плашок, опис не двічі.
+   Клас .kn-film ставить film_page, на ТВ його нема. ── */
+html:not(.tv) .kn-film { --t-s: 14px; --t-m: 16px; --t-l: 20px; }
+body.kn-light .kn-film { --rs-low: #b3261e; }   /* червона оцінка: на світлому тлі темніша, щоб читалась */
+html:not(.tv) .kn-film .kn-panes { padding-top: 32px; font-size: var(--t-m); }
+/* 16 — те, що читають або натискають */
+html:not(.tv) .kn-film .kn-ov,
+html:not(.tv) .kn-film .kn-acts .kn-pri,
+html:not(.tv) .kn-film .kn-acts a.kn-btn,
+html:not(.tv) .kn-film .kn-menu .kn-mi,
+html:not(.tv) .kn-film .kn-menu button,
+html:not(.tv) .kn-film .kn-version,
+html:not(.tv) .kn-film .kn-part-add,
+html:not(.tv) .kn-film .k-nc-s,
+html:not(.tv) .kn-film .k-ttl,
+html:not(.tv) .kn-film .kn-panes .kn-about .kn-lead,
+html:not(.tv) .kn-film .kn-panes .kn-about .kn-quote,
+html:not(.tv) .kn-film .kn-panes .kn-btn,
+html:not(.tv) .kn-film .kn-panes .k-rbtns button,
+html:not(.tv) .kn-film .kn-panes .k-rlist li,
+html:not(.tv) .kn-film .kn-panes .k-rlist li *,
+html:not(.tv) .kn-film .kn-panes .k-who li,
+html:not(.tv) .kn-film .kn-panes .k-who li *,
+html:not(.tv) .kn-film .kn-panes .k-qual dd,
+html:not(.tv) .kn-film .kn-panes .k-spoil p,
+html:not(.tv) .kn-film .kn-panes .k-tr span { font-size: var(--t-m); }
+/* 14 — усе другорядне */
+html:not(.tv) .kn-film .kn-back,
+html:not(.tv) .kn-film .kn-pill,
+html:not(.tv) .kn-film .kn-ffacts p,
+html:not(.tv) .kn-film .kn-ffacts p *,
+html:not(.tv) .kn-film .kn-versions p,
+html:not(.tv) .kn-film .kn-version small,
+html:not(.tv) .kn-film .k-nc-t,
+html:not(.tv) .kn-film .kn-card .kn-cn,
+html:not(.tv) .kn-film .kn-card .kn-cs,
+html:not(.tv) .kn-film .kn-card .kn-cs *,
+html:not(.tv) .kn-film .k-rbig span,
+html:not(.tv) .kn-film .kn-fcard,
+html:not(.tv) .kn-film .kn-cast b,
+html:not(.tv) .kn-film .kn-more2,
+html:not(.tv) .kn-film .kn-stub,
+html:not(.tv) .kn-film .kn-panes small,
+html:not(.tv) .kn-film .kn-panes .small,
+html:not(.tv) .kn-film .kn-panes .kn-hint,
+html:not(.tv) .kn-film .kn-panes .kn-hint *,
+html:not(.tv) .kn-film .kn-panes .k-who li > .muted,
+html:not(.tv) .kn-film .kn-panes .k-qual dt,
+html:not(.tv) .kn-film .kn-panes .k-qhelp,
+html:not(.tv) .kn-film .kn-panes .k-qstar,
+html:not(.tv) .kn-film .kn-panes .k-eps2 span,
+html:not(.tv) .kn-film .kn-panes .k-sdel .k-x,
+html:not(.tv) .kn-film #knpane-log li,
+html:not(.tv) .kn-film #knpane-log li * { font-size: var(--t-s); }
+/* 20 — заголовки розділів, середня оцінка, «⋯», ініціали акторів */
+html:not(.tv) .kn-film .kn-s2 h2,
+html:not(.tv) .kn-film .kn-panes .kn-sec > h2,
+html:not(.tv) .kn-film .kn-panes .card > h2,
+html:not(.tv) .kn-film .kn-panes .k-season > summary b,
+html:not(.tv) .kn-film .k-rbig b,
+html:not(.tv) .kn-film .kn-noface,
+html:not(.tv) .kn-film .kn-acts .kn-round { font-size: var(--t-l); line-height: 1.2; }
+
+/* плашки, що нічого не додають, — простий текст */
+html:not(.tv) .kn-film .k-cert { border: 0; padding: 0; background: none; font-weight: 400; color: inherit; }
+html:not(.tv) .kn-film .k-rtmdb { margin-left: 0; padding: 0; background: none; }
+html:not(.tv) .kn-film .k-rtmdb::before { content: "· "; }
+html:not(.tv) .kn-film .kn-panes .k-qstar { padding: 0; background: none; }
+/* оцінки друзів — цифра без плашки; колір далі каже: 9–10 — акцент, 1–3 — червоний */
+html:not(.tv) .kn-film .k-rs { min-width: 0; padding: 0; background: none; color: var(--text); text-align: right; }
+html:not(.tv) .kn-film .k-rs.s9, html:not(.tv) .kn-film .k-rs.s10 { color: var(--accent); }
+html:not(.tv) .kn-film .k-rs.s1, html:not(.tv) .kn-film .k-rs.s2, html:not(.tv) .kn-film .k-rs.s3 { color: var(--rs-low, var(--bad, #ff8a7a)); }
+
+/* «Про фільм»: коли банер уже показує весь опис (kn-dup ставить kino2.js), оцінка стає ліворуч, факти — праворуч */
+html:not(.tv) .kn-film .kn-dup { display: none; }
+html:not(.tv) .kn-film .kn-dup + .kn-quote { margin-top: 0; }
+html:not(.tv) .kn-film .kn-about.kn-solo { grid-template-columns: minmax(0, 640px); }
+html:not(.tv) .kn-film .k-rate.card { max-width: 640px; }
+html:not(.tv) .kn-film .k-rbig { gap: 5px; margin-bottom: 12px; }
+@media (min-width: 1100px) {
+  html:not(.tv) .kn-film .kn-pane.kn-two:not([hidden]) { display: grid; grid-template-columns: minmax(0, 640px) 320px minmax(0, 1fr);
+    column-gap: 48px; align-items: start; }
+  html:not(.tv) .kn-film .kn-two > * { grid-column: 1 / -1; min-width: 0; }
+  html:not(.tv) .kn-film .kn-two > .kn-s2 { margin-top: 0; margin-bottom: 44px; }
+  html:not(.tv) .kn-film .kn-two > .k-rate { grid-column: 1; grid-row: 1; }
+  html:not(.tv) .kn-film .kn-two > .kn-about { grid-column: 2; grid-row: 1; }
+}
+
+html:not(.tv) .kn-film .k-tr .kn-trimg { transition: filter .2s, transform .24s; }
+@media (max-width: 760px) { html:not(.tv) .kn-film .kn-panes { padding-top: 24px; } }
+@media (prefers-reduced-motion: reduce) { html:not(.tv) .kn-film .k-tr .kn-trimg { transition: none; } }
