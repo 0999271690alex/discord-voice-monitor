@@ -929,7 +929,7 @@ def live_html(uid: int, tv: bool = True, app: bool = False) -> str:
 
 async def catalog(request: Request, user: dict) -> HTMLResponse:
     uid, gid = user["id"], W.guild_id()
-    groups = _ready_groups(gid)
+    groups = _catalog_groups(gid)                      # як у Каталозі: кілька роздач одного фільму — одна картка
     seen = _seen_counts()
     parts = [K.take_flash(request), _take_undo(request), _head("Афіша", "", SEARCH_BOX)]
     if not K.fast_path(request):
@@ -944,7 +944,7 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
         img = (f'<img class="kn-bd" src="{esc(bd)}" alt="" decoding="async">' if bd
                else K.poster_html(it, "kn-bdp"))
         meta = " · ".join(b for b in (str(it["year"] or ""), "серіал" if it["kind"] == "series" else "фільм") if b)
-        small = "".join(item_card(x, g, seen) for x, g in top[1:])
+        small = "".join(item_card(x, g, seen, catalog_versions=True) for x, g in top[1:])
         mosaic = (f'<section class="kn-mosaic"><a class="kn-big" href="/kino/{it["id"]}">{img}<span class="kn-bigtx">'
                   f'<span class="kn-kick">Новинка</span><b>{esc(it["title"])}</b><span>{esc(meta)}</span>'
                   f'<span class="kn-btn kn-pri">▶ Дивитись разом</span></span></a><div class="kn-four">{small}</div></section>')
@@ -957,7 +957,7 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
             parts.append(f'<section class="kn-sec"><h2>Нове в кінозалі</h2>{mosaic}{row}</section>')
     parts.append(_busy_html(gid))
     if is_tv and len(groups) > 5:                      # повна сітка «Усе в кінозалі» — лише на ТВ
-        cards = "".join(item_card(x, g, seen) for x, g in groups[5:])
+        cards = "".join(item_card(x, g, seen, catalog_versions=True) for x, g in groups[5:])
         parts.append(f'<section class="kn-sec"><h2>Усе в кінозалі</h2><div class="kn-grid">{cards}</div></section>')
     elif not groups:
         parts.append(W.empty("Поки порожньо. Знайди щось через «Пошук» зліва.", "🍿"))
@@ -1863,20 +1863,28 @@ async def find_html(q: str, uid: int, page: bool = False) -> str:
         return '<p class="kn-hint">Введи хоча б дві літери.</p>'
     nq = _norm(q)
     gid = W.guild_id()
-    ours, our_tm = [], set()
-    for it, grp in _ready_groups(gid):
+    ours, our_tm, found = [], set(), []
+    for it, grp in _catalog_groups(gid):
         our_tm.update((x["kind"] or "movie", x["tmdb_id"]) for x in grp if x["tmdb_id"])
-        if nq in _norm(f'{it["title"]} {it["year"] or ""}'):
+        if any(nq in _norm(f'{x["title"]} {x["year"] or ""}') for x in grp):   # назва будь-якої роздачі з картки
             ours.append(it)
+            found.append(grp)
     for it in core.db.q("SELECT kind, tmdb_id FROM kino_items WHERE guild_id=? AND state!='removed' AND tmdb_id", (gid,)):
         our_tm.add((it["kind"] or "movie", it["tmdb_id"]))
+    shown = [x for grp in found[:6] for x in grp]                              # те, що вже є рядком «у кінозалі»
+    shown_hash = {x["hash"] for x in shown}
+    shown_film = {x["tmdb_id"] for x in shown if x["kind"] != "series" and x["tmdb_id"]}
     seed_rows = []
     for grp in K.seed_groups(await seeds()):
-        x = K.seed_main(grp)
+        rest = [v for v in grp if v["hash"] not in shown_hash]
+        x = K.seed_main(rest or grp)
         it, name = K.seed_item(x)
         if it["tmdb_id"]:
             our_tm.add((it["kind"], it["tmdb_id"]))
-        if nq in _norm(name):
+        # забране з «Роздаємо» ще кілька днів лишається й там — другим рядком не показуємо.
+        # Фільм — жодної його роздачі; серіал — лише вже забрані торенти (інший сезон лишається).
+        twice = not rest or (it["kind"] == "movie" and (len(rest) < len(grp) or it["tmdb_id"] in shown_film))
+        if nq in _norm(name) and not twice:
             seed_rows.append((x, it))
     tm = []
     try:
@@ -1952,7 +1960,7 @@ BAD_LINK = ("Це не схоже на посилання на роздачу. �
 
 def _new_strip() -> str:
     """Порожній «Пошук» (сайт і ТВ): найновіше, що вже можна дивитись, рядком карток."""
-    new = _ready_groups(W.guild_id())[:12]
+    new = _catalog_groups(W.guild_id())[:12]
     if not new:
         return ""
     return ('<section class="kn-sec kn-fnew"><h2>Нове в кінозалі</h2><div class="kn-row kn-frow">'
