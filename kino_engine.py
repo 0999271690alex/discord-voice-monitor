@@ -579,6 +579,12 @@ async def _add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> i
             raise Duplicate(d0["id"], dt, active=True)
         if not pack:
             raise Duplicate(d0["id"], dt)
+        # Усе відео з цієї роздачі вже скачане — докачувати нема чого. Без цієї перевірки старий торент зняли б, новий
+        # лишився б на паузі («усі серії вже є»), і роздавання мовчки припинилось би.
+        if src.get("torrent"):
+            videos = {n for n in torrent_files(src["torrent"]) if kino.is_video(n)}
+            if videos and videos <= present_names(db, info["hash"], 0):
+                raise Duplicate(d0["id"], dt)
         # серіал: докачуємо інші серії новим записом. qBittorrent не прийме ту саму роздачу двічі, тому старий
         # торент знімаємо, АЛЕ БЕЗ ФАЙЛІВ: новий кладемо в ту саму теку — він перевірить уже скачані серії
         # і роздаватиме їх далі разом з новими (раніше оригінали стирались і роздача зникала).

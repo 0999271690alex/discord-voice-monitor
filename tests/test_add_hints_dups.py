@@ -1,5 +1,6 @@
 """Додавання торентів: підказка «скачай .torrent сам», теги-попередження, дублі за infohash."""
 import asyncio
+import json
 import unittest
 
 import kino
@@ -123,6 +124,50 @@ class DuplicateTests(unittest.TestCase):
 
     def test_is_kino_error(self):
         self.assertTrue(issubclass(kino_engine.Duplicate, kino.KinoError))
+
+
+def bencode(x) -> bytes:
+    if isinstance(x, int):
+        return b"i%de" % x
+    if isinstance(x, bytes):
+        return b"%d:%s" % (len(x), x)
+    if isinstance(x, list):
+        return b"l" + b"".join(map(bencode, x)) + b"e"
+    return b"d" + b"".join(bencode(k) + bencode(v) for k, v in sorted(x.items())) + b"e"
+
+
+PACK = bencode({b"info": {b"name": b"Show", b"piece length": 16384, b"pieces": b"x" * 20, b"files": [
+    {b"length": 10, b"path": [b"Show.S01E01.mkv"]}, {b"length": 10, b"path": [b"Show.S01E02.mkv"]},
+    {b"length": 1, b"path": [b"sample.mkv"]}, {b"length": 1, b"path": [b"Show.nfo"]}]}})
+
+
+class SeriesDupTests(unittest.TestCase):
+    """Серіал з тим самим торентом: докачуємо лише коли в ньому є ще не скачане (інакше не чіпаємо роздавання)."""
+
+    def setUp(self):
+        self._qbit = kino_engine.qbit
+
+        class Q:
+            async def all(self):
+                raise RuntimeError("пішли докачувати")
+        kino_engine.qbit = lambda: Q()
+
+    def tearDown(self):
+        kino_engine.qbit = self._qbit
+
+    def add(self, have):
+        row = {"id": 7, "kind": "series", "state": "ready", "seeding": 1, "title": "Серіал", "year": 2020, "release": "r",
+               "hash": "h", "files": json.dumps([{"name": n} for n in have]), "meta": None}
+        return run(kino_engine.add(FakeDb([row]), 1, 1, {"torrent": PACK, "magnet": None, "release": "Show S01 1080p Ukr"}))
+
+    def test_nothing_new_is_duplicate_and_torrent_untouched(self):
+        with self.assertRaises(kino_engine.Duplicate) as cm:
+            self.add(["Show/Show.S01E01.mkv", "Show/Show.S01E02.mkv"])
+        self.assertEqual(cm.exception.iid, 7)
+
+    def test_missing_episode_still_downloads(self):
+        with self.assertRaisesRegex(RuntimeError, "докачувати"):
+            self.add(["Show/Show.S01E01.mkv"])
 
 
 if __name__ == "__main__":
