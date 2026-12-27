@@ -122,6 +122,17 @@ def _eps(n: int) -> str:
     return f"{n} серій"
 
 
+def _directors(x: dict, kind: str) -> list[dict]:
+    """Режисери фільму (credits.crew, «Director») чи творці серіалу (TMDB «created_by»): до трьох, без повторів."""
+    people = (x.get("created_by") if kind == "series"
+              else [p for p in (x.get("credits") or {}).get("crew") or [] if isinstance(p, dict) and p.get("job") == "Director"])
+    out: dict[int, dict] = {}
+    for p in people or []:
+        if isinstance(p, dict) and isinstance(p.get("id"), int) and p["id"] > 0 and p.get("name"):
+            out.setdefault(p["id"], {"id": p["id"], "name": p["name"]})
+    return list(out.values())[:3]
+
+
 async def _fetch_info(c: httpx.AsyncClient, kind: str, tid: int) -> dict | None:
     path = f"/{'tv' if kind == 'series' else 'movie'}/{tid}"
     extra = ("aggregate_credits" if kind == "series" else "credits") + ",videos,recommendations,similar,external_ids," + ("content_ratings" if kind == "series" else "release_dates")
@@ -152,13 +163,14 @@ async def _fetch_info(c: httpx.AsyncClient, kind: str, tid: int) -> dict | None:
                  "name": nxt.get("name") or ""} if nxt else None,
         "trailer": yt[0]["key"] if yt else None,
         "cast": _cast(x, kind),
+        "directors": _directors(x, kind),
         "similar": _similar(x, kind),
     }
 
 
 def old_info(kind: str, tid: int) -> dict | None:
-    """Старіший кеш (:4/:3) — коли свіжого :5 ще нема, а TMDB недоступний: краще старе, ніж нічого."""
-    for ver in (4, 3):
+    """Старіший кеш (:5/:4/:3) — коли свіжого :6 ще нема, а TMDB недоступний: краще старе, ніж нічого."""
+    for ver in (5, 4, 3):
         r = core.db.q("SELECT data FROM kino_tmdb WHERE key=?", (f"{kind}:{tid}:{ver}",))
         if r:
             try:
@@ -172,11 +184,59 @@ async def info(it) -> dict | None:
     if not kino.TMDB_TOKEN or not it["tmdb_id"]:
         return None
     kind = it["kind"] or "movie"
-    # «:4» додає id акторів, «:5» — оригінальну назву й країни; попередній кеш цих полів не містить.
-    result = await _cached(f"{kind}:{it['tmdb_id']}:5", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
+    # «:4» додає id акторів, «:5» — оригінальну назву й країни, «:6» — режисерів; попередній кеш цих полів не містить.
+    result = await _cached(f"{kind}:{it['tmdb_id']}:6", TTL_INFO, lambda c: _fetch_info(c, kind, it["tmdb_id"]))
     if result is None:
         result = old_info(kind, it["tmdb_id"])
     return await with_imdb_rating(result)
+
+
+def _person_work(r) -> dict | None:
+    """Рядок combined_credits → запис фільмографії (роль ставить той, хто викликає). None — не фільм і не серіал,
+    телешоу або без назви."""
+    if not isinstance(r, dict):
+        return None
+    media, rid = r.get("media_type"), r.get("id")
+    if media not in ("movie", "tv") or not isinstance(rid, int) or isinstance(rid, bool) or rid <= 0:
+        return None
+    # TMDB додає в той самий список телешоу та гостьові появи.
+    genres = r.get("genre_ids")
+    if media == "tv" and isinstance(genres, list) and any(g in (10763, 10764, 10767) for g in genres):
+        return None                                    # новини, реаліті, токшоу
+    title = r.get("title") or r.get("name") or r.get("original_title") or r.get("original_name")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    date = r.get("release_date") or r.get("first_air_date") or ""
+    poster = r.get("poster_path")
+    return {"id": rid, "kind": "series" if media == "tv" else "movie", "title": title.strip(),
+            "year": _year(date), "date": date,
+            "poster": IMG + "w342" + poster if isinstance(poster, str) and poster.startswith("/") else None,
+            "rating": r.get("vote_average") or 0, "votes": r.get("vote_count") or 0,
+            "role": "", "popularity": r.get("popularity") or 0}
+
+
+def _newest_first(works) -> list[dict]:
+    return sorted(works, key=lambda r: (r["date"] or "0000", r["id"]), reverse=True)
+
+
+def _directed(crew: list) -> list[dict]:
+    """Режисерські роботи (combined_credits.crew): одна назва — один запис. Роль: «Творець», якщо серіал створив;
+    інакше в серіалу — скільки серій зняв; у фільму — без ролі."""
+    works, creator, eps = {}, set(), {}
+    for r in crew:
+        w = _person_work(r)
+        if not w or r.get("job") not in ("Director", "Series Director", "Creator"):
+            continue
+        key = (w["kind"], w["id"])
+        works.setdefault(key, w)
+        if r["job"] == "Creator":
+            creator.add(key)
+        n = r.get("episode_count")
+        if w["kind"] == "series" and isinstance(n, int):
+            eps[key] = max(n, eps.get(key, 0))
+    for key, w in works.items():
+        w["role"] = "Творець" if key in creator else f"Режисура: {_eps(eps[key])}" if eps.get(key) else ""
+    return _newest_first(works.values())
 
 
 async def _fetch_person(c: httpx.AsyncClient, tid: int) -> dict | None:
@@ -193,45 +253,34 @@ async def _fetch_person(c: httpx.AsyncClient, tid: int) -> dict | None:
             en = None
         biography = (en or {}).get("biography") or ""
         bio_lang = "en" if biography else ""
+    combined = x.get("combined_credits") or {}
     credits, seen = [], set()
-    for r in (x.get("combined_credits") or {}).get("cast") or []:
-        if not isinstance(r, dict):
+    for r in combined.get("cast") or []:
+        w = _person_work(r)
+        if not w:
             continue
-        media, rid = r.get("media_type"), r.get("id")
-        if media not in ("movie", "tv") or not isinstance(rid, int) or isinstance(rid, bool) or rid <= 0:
-            continue
-        # TMDB додає в той самий список телешоу та гостьові появи.
         genres = r.get("genre_ids")
-        if media == "tv" and isinstance(genres, list) and any(g in (10763, 10764, 10767) for g in genres):
-            continue  # новини, реаліті, токшоу
         role = str(r.get("character") or "").strip()
-        if (media == "tv" or isinstance(genres, list) and 99 in genres) and "(voice)" not in role.lower() and re.match(
+        if (w["kind"] == "series" or isinstance(genres, list) and 99 in genres) and "(voice)" not in role.lower() and re.match(
                 r"^(?:self|herself|himself|themselves|сама себе|сам себе)\b", role, re.I):
             continue
-        key = (media, rid)
-        title = r.get("title") or r.get("name") or r.get("original_title") or r.get("original_name")
-        if key in seen or not isinstance(title, str) or not title.strip():
+        key = (w["kind"], w["id"])
+        if key in seen:
             continue
         seen.add(key)
-        date = r.get("release_date") or r.get("first_air_date") or ""
-        poster = r.get("poster_path")
-        credits.append({"id": rid, "kind": "series" if media == "tv" else "movie", "title": title.strip(),
-                        "year": _year(date), "date": date,
-                        "poster": IMG + "w342" + poster if isinstance(poster, str) and poster.startswith("/") else None,
-                        "rating": r.get("vote_average") or 0, "votes": r.get("vote_count") or 0,
-                        "role": r.get("character") or "", "popularity": r.get("popularity") or 0})
-    credits.sort(key=lambda r: (r["date"] or "0000", r["id"]), reverse=True)
+        credits.append({**w, "role": r.get("character") or ""})
     photo = x.get("profile_path")
     return {"id": tid, "name": x["name"], "photo": IMG + "w342" + photo if isinstance(photo, str) and photo.startswith("/") else None,
             "biography": biography, "biography_language": bio_lang, "birthday": x.get("birthday"),
-            "deathday": x.get("deathday"), "place_of_birth": x.get("place_of_birth") or "", "credits": credits}
+            "deathday": x.get("deathday"), "place_of_birth": x.get("place_of_birth") or "", "credits": _newest_first(credits),
+            "directed": _directed(combined.get("crew") or []), "department": x.get("known_for_department") or ""}
 
 
 async def person(tid: int) -> dict | None:
     """Профіль і фільмографія людини з TMDB з кешем та резервною мовою."""
     if not kino.TMDB_TOKEN or not isinstance(tid, int) or isinstance(tid, bool) or tid <= 0:
         return None
-    return await _cached(f"person:{tid}:2", TTL_SEASON, lambda c: _fetch_person(c, tid))
+    return await _cached(f"person:{tid}:3", TTL_SEASON, lambda c: _fetch_person(c, tid))
 
 
 async def collection(tid: int, with_self: bool = False) -> tuple[list[dict], bool]:

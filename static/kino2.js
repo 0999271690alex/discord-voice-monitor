@@ -991,6 +991,8 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     if (cur.classList.contains('kn-scrl') && (dir === 'U' || dir === 'D') && scrlStep(cur, dir)) return;
     var zone = zoneOf(cur), next = pick(cur, dir, items(zone));
     if (dir === 'L' || dir === 'R') {
+      var chips = !next && cur.closest('.kn-version-list');     // кнопки версій не влізли в рядок — ←/→ ідуть по всіх
+      if (chips) { chips = items(chips); next = chips[chips.indexOf(cur) + (dir === 'R' ? 1 : -1)] || null; }
       if (next) { colX = mid(next.getBoundingClientRect()).x; go(next); }
       return;                                             // край рядка: стоїмо, нікуди не «вистрибуємо»
     }

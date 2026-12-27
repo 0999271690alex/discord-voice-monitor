@@ -588,6 +588,12 @@ def seed_item(x: dict) -> tuple[dict, str]:
     """Автороздача → «запис» у тому ж вигляді, що й фільми кінозалу (для постера й смуги з TMDB)."""
     tm = (x.get("meta") or {}).get("tmdb") or {}
     tl = (x.get("meta") or {}).get("toloka") or {}
+    if not (tm or tl):               # не автороздача, а додане в кінозал людьми — назву й постер беремо звідти
+        own = core.db.q("SELECT title, year, poster, tmdb_id, kind FROM kino_items WHERE hash=?"
+                        " ORDER BY state='removed', id DESC LIMIT 1", (x["hash"],))
+        if own:
+            o = own[0]
+            tm = {"title": o["title"], "year": o["year"], "poster": o["poster"], "id": o["tmdb_id"], "kind": o["kind"]}
     p = kino.parse_release(x["name"])
     title = tm.get("title") or tl.get("title") or kino_engine.guess_title(x["name"])[0] or x["name"]
     year = tm.get("year") or p.get("year")

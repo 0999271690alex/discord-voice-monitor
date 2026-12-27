@@ -866,35 +866,80 @@ def seed_rate(db, t: dict) -> float:
     return (up - old[1]) / 2**30 * (24 / hours) if hours >= 6 else 0.0
 
 
-def snap_uploads(db, mine: list, st: dict) -> None:
+def rated(db, ts: list) -> list:
+    """Що рахуємо в «Статистиці роздач»: роздачі самого сервера й усе, що додали в кінозал, — воно теж роздається."""
+    ours = {r["hash"] for r in db.q("SELECT DISTINCT hash FROM kino_items WHERE hash IS NOT NULL")}
+    return [t for t in ts if t.get("hash") in ours or SEED_TAG in (t.get("tags") or "").split(", ")]
+
+
+def seed_row(t: dict, row: dict) -> dict:
+    """Рядок журналу роздач із живого торента. auto — роздачу брав сам сервер; own — її додали в кінозал люди;
+    page — є тег автороздачі, тож є й сторінка /kino/seed. up — віддано за весь час: коли роздачу додають знову,
+    лічильник qBittorrent починається з нуля, тож попереднє тримаємо в carry. Додане людьми почали рахувати
+    не одразу: up0 — скільки вже було віддано на той момент t0 (за які дні — невідомо, у «тиждень» це не йде)."""
+    added = int(t.get("added_on") or row.get("added") or 0)
+    carry = row.get("carry") or 0
+    # «Додали знову» впізнаємо за новим added_on, а не за меншим лічильником: після збою qBittorrent може
+    # трохи відкотити лічильник, і тоді все віддане порахувалось би двічі
+    if added > (row.get("added") or added) + 60:
+        carry = row.get("up") or 0
+    up = carry + (t.get("uploaded") or 0)
+    tagged = SEED_TAG in (t.get("tags") or "").split(", ")
+    if row and not row.get("own"):
+        row["auto"] = 1                                   # досі в журнал потрапляли лише роздачі самого сервера
+    if tagged:
+        row["auto"] = 1
+    else:
+        if not row.get("own"):
+            row["up0"], row["t0"] = up, int(time.time())
+        row["own"] = 1
+    # tid лишаємо старий, коли теги вже зняті (роздачу забрали в кінозал): за ним знаходиться опис із TMDB
+    row.update({"name": t.get("name") or row.get("name") or "?", "tid": seed_tid(t) or row.get("tid"),
+                "size": t.get("size") or 0, "added": added, "carry": carry, "up": up, "page": int(tagged),
+                "gone": 0})
+    return row
+
+
+def _seedlog_row(db, key: str) -> dict:
+    try:
+        return json.loads(db.meta(key) or "{}")
+    except ValueError:
+        return {}
+
+
+def snap_uploads(db, ts: list, st: dict) -> None:
     """Для «Рейтингу роздач»: раз на прохід (3 год) — знімок за сьогодні (усього роздано/скачано qBittorrent і кожна
-    автороздача) і журнал роздач, який лишається й після того, як роздачу прибрали."""
+    роздача з `rated`) і журнал роздач, який лишається й після того, як роздачу прибрали. `ts` — усі торенти."""
+    ups = {}
+    for t in rated(db, ts):
+        key = f"seedlog:{t['hash']}"
+        row = seed_row(t, _seedlog_row(db, key))
+        db.set_meta(key, json.dumps(row))
+        ups[t["hash"]] = row["up"]
     day = time.strftime("%Y-%m-%d")
-    snap = {"ul": st.get("alltime_ul") or 0, "dl": st.get("alltime_dl") or 0,
-            "t": {t["hash"]: t.get("uploaded") or 0 for t in mine}}
+    snap = {"ul": st.get("alltime_ul") or 0, "dl": st.get("alltime_dl") or 0, "t": ups}
     db.set_meta(f"upday:{day}", json.dumps(snap))
     old = time.strftime("%Y-%m-%d", time.localtime(time.time() - 400 * DAY))
     db.x("DELETE FROM meta WHERE key LIKE 'upday:%' AND key < ?", (f"upday:{old}",))
-    for t in mine:
-        key = f"seedlog:{t['hash']}"
+    if not ts:                                            # порожня відповідь — нічого не позначаємо прибраним
+        return
+    alive = {t.get("hash") for t in ts}
+    for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'seedlog:%'"):
+        if r["key"][8:] in alive:
+            continue
         try:
-            row = json.loads(db.meta(key) or "{}")
+            row = json.loads(r["value"])
         except ValueError:
-            row = {}
-        row.update({"name": t.get("name") or row.get("name") or "?", "tid": seed_tid(t), "size": t.get("size") or 0,
-                    "added": int(t.get("added_on") or row.get("added") or 0), "up": t.get("uploaded") or 0, "gone": 0})
-        db.set_meta(key, json.dumps(row))
+            continue
+        if row.get("own") and not row.get("gone"):        # прибрали з кінозалу (автороздачі позначає seedlog_gone)
+            row["gone"] = int(time.time())
+            db.set_meta(r["key"], json.dumps(row))
 
 
 def seedlog_gone(db, t: dict) -> None:
     key = f"seedlog:{t['hash']}"
-    try:
-        row = json.loads(db.meta(key) or "{}")
-    except ValueError:
-        row = {}
-    row.update({"name": t.get("name") or row.get("name") or "?", "tid": seed_tid(t), "size": t.get("size") or 0,
-                "added": int(t.get("added_on") or row.get("added") or 0), "up": t.get("uploaded") or 0,
-                "gone": int(time.time())})
+    row = seed_row(t, _seedlog_row(db, key))
+    row["gone"] = int(time.time())
     db.set_meta(key, json.dumps(row))
 
 
@@ -956,7 +1001,7 @@ async def autoseed(db, gid: int) -> list[str]:
         st = (await q.call("GET", "/sync/maindata")).json().get("server_state", {})
     except (kino.KinoError, httpx.HTTPError, ValueError):
         st = {}
-    snap_uploads(db, mine, st)
+    snap_uploads(db, ts, st)
     keep = []
     for t in mine:
         rate = seed_rate(db, t)

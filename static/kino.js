@@ -1,7 +1,7 @@
 /* Кінозал: пошук у каталозі, очікування входу через ЛС, плеєр і спільний перегляд. */
-var KINO_SEEK_STEP = 20;   // крок перемотки в плеєрі, секунд: стрілки, мультимедійні кнопки телефона
+var KINO_SEEK_BACK = 5, KINO_SEEK_FWD = 15;   // крок перемотки в плеєрі, секунд: стрілки, мультимедійні кнопки телефона
 function kinoSeekSteps(seekBy) {
-  function move(dir) { seekBy(dir * KINO_SEEK_STEP); }
+  function move(dir) { seekBy(dir < 0 ? -KINO_SEEK_BACK : KINO_SEEK_FWD); }
   if ('mediaSession' in navigator) {
     try { navigator.mediaSession.setActionHandler('seekbackward', function () { move(-1); }); } catch (e) {}
     try { navigator.mediaSession.setActionHandler('seekforward', function () { move(1); }); } catch (e) {}
@@ -651,7 +651,7 @@ function kinoSeekSteps(seekBy) {
     var end = isFinite(v.duration) && v.duration > 0 ? v.duration : dur0;
     if (v.readyState && end > 0) v.currentTime = Math.max(0, Math.min(v.currentTime + delta, end));
   });
-  // клавіші в плеєрі: пробіл (і k) — пауза/далі, ← → — перемотка на 20 с; працює з будь-якого місця сторінки, навіть якщо фокус лишився на кнопці чи посиланні
+  // клавіші в плеєрі: пробіл (і k) — пауза/далі, ← — назад на 5 с, → — вперед на 15 с; працює з будь-якого місця сторінки, навіть якщо фокус лишився на кнопці чи посиланні
   document.addEventListener('keydown', function (e) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     var tag = (e.target || {}).tagName || '';

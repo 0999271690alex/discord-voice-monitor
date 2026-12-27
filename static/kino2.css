@@ -249,6 +249,9 @@ html:not(.tv) .kn-q:focus-visible::before { outline: 3px solid var(--accent); ou
 .kn-person-bio[open] summary::before { content: '▾'; }
 .kn-person-bio p { white-space: pre-line; overflow-wrap: anywhere; }
 .kn-person-row > .kn-card { width: 168px; flex: none; }
+.kn-bar.kn-person-roles { margin: 24px 0 0; }                    /* «Акторські ролі | Режисерські роботи» */
+html.tv .kn-bar.kn-person-roles { margin-top: 18px; }
+.kn-person-roles + .kn-sec { margin-top: 22px; }
 .kn-person-pages { display: flex; align-items: center; flex-wrap: wrap; margin-top: 24px; }
 .kn-person-pages > * { margin: 0 12px 8px 0; }
 @media (max-width: 600px) {
@@ -309,6 +312,9 @@ html:not(.tv) .kn-stage { z-index: 26; }   /* меню «⋯» живе в ба�
 .kn-ffacts a { color: rgba(255, 255, 255, .85); }
 .kn-ffacts .k-tagline { font-style: italic; }
 .kn-ffacts .k-rate, .kn-ffacts .k-cert { color: #fff; }
+.kn-ffacts .kn-dir { overflow-wrap: anywhere; }                  /* «Режисер: …» — ім'я з TMDB веде на його роботи */
+.kn-ffacts .kn-dir a { color: #fff; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.kn-ffacts .kn-dir a:focus-visible { outline: 3px solid #c6ef5f; outline-offset: 2px; border-radius: 4px; }
 .kn-versions { margin: 10px 0 12px; color: #fff; }
 .kn-versions-title { display: block; font-size: 14px; font-weight: 700; margin-bottom: 6px; }
 .kn-version-list { display: flex; flex-wrap: wrap; margin: 0 -4px; }
@@ -985,9 +991,10 @@ html.tv .kn-snone h2 { margin: 0 0 8px; font-size: 22px; }
 html.tv .kn-snone p { margin: 0 0 18px; font-size: 17px; color: var(--text-2, #c4beb2); }
 
 /* сторінка фільму / роздачі */
-html.tv .kn-fhero { min-height: 0; height: 392px; max-height: none; }   /* ▶ і вкладки видно на першому екрані 960×540 */
+/* ▶ і вкладки видно на першому екрані 960×540; довший вміст розтягує банер, а не виштовхує назву за екран */
+html.tv .kn-fhero { min-height: 392px; height: auto; max-height: none; }
 html.tv .kn-stage { margin: 0 -48px; }
-html.tv .kn-fhero h1 { font-size: 40px; }
+html.tv .kn-fhero h1 { font-size: 34px; line-height: 1.12; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 html.tv .kn-ov { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 16px; max-height: 48px; }
 html.tv .kn-back { display: none; }
 html.tv .kn-acts { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; margin-top: 16px; position: relative; }
@@ -997,6 +1004,31 @@ html.tv .kn-menu { bottom: auto; top: 62px; left: 0; width: 360px; z-index: 30; 
 html.tv .kn-dots > .kn-menu { top: auto; bottom: 62px; max-height: 270px; overflow-y: auto; }
 /* фільм/серіал: меню справа від ⋯, щоб не закривати заголовок (сторінка роздачі — вгору, там вони не перетинаються) */
 html.tv .kn-stage:not(.kn-seedst) .kn-dots > .kn-menu { left: calc(100% + 12px); right: auto; top: auto; bottom: 0; }   /* герой на ТВ має overflow:hidden — не вище за вільне місце над кнопкою */
+/* банер на ТВ: щільно, щоб назва, режисер і три версії (чи чотири сезони) вміщались у 392 px; відступи — полями, бо без gap */
+html.tv .kn-fhero .kn-htx { padding-top: 14px; padding-bottom: 18px; gap: 0; }
+html.tv .kn-fhero .kn-htx > * { margin-top: 8px; margin-bottom: 0; }
+html.tv .kn-fhero .kn-htx > :first-child { margin-top: 0; }
+html.tv .kn-fhero .kn-pill { line-height: 1.3; }
+html.tv .kn-fhero .kn-ffacts p { margin: 0 0 3px; }
+html.tv .kn-fhero .k-tagline { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.tv .kn-fhero .k-ext { display: none; }                       /* IMDb і TMDB з пульта не відкривають, а рядок вони займають */
+html.tv .kn-fhero .kn-ffacts .kn-facts, html.tv .kn-fhero .kn-ffacts .kn-dir { display: inline; font-size: 15px; }
+html.tv .kn-fhero .kn-facts:not(:empty) + .kn-dir:before { content: " · "; }
+html.tv .kn-ffacts .kn-dir a { display: inline-block; padding: 0 4px; margin: 0 -4px; border-radius: 8px; }
+html.tv .kn-ffacts .kn-dir a:focus { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); text-decoration: none; }
+html.tv .kn-fhero .kn-ov { line-height: 1.45; max-height: none; }
+/* вибір версії чи сезону — один рядок: підпис, далі малі кнопки. Рядок трохи ширший за текст (кнопки мають своє тло) */
+html.tv .kn-versions { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; }
+html.tv .kn-fhero .kn-versions { margin-right: -160px; }
+html.tv .kn-versions-title { -webkit-flex: none; flex: none; margin: 0 12px 0 0; }
+html.tv .kn-version-list { -webkit-flex: 1; flex: 1; min-width: 0; margin: -3px; }
+html.tv .kn-version, html.tv .kn-version.kn-btn { min-height: 36px; margin: 3px; padding: 4px 12px; border-radius: 10px; }
+/* «Завантажується» — під назвою, щоб три кнопки влізли в рядок (колонкою: у рядку ширина лишалась би спільною) */
+html.tv a.kn-version { -webkit-flex-direction: column; flex-direction: column; -webkit-flex-wrap: nowrap; flex-wrap: nowrap; -webkit-justify-content: center; justify-content: center; }
+html.tv a.kn-version small { margin-left: 0; }
+html.tv .kn-version:focus { position: relative; z-index: 1; }     /* кільце фокуса поверх сусідньої кнопки */
+html.tv .kn-version:focus small { color: inherit; }               /* світле тло фокуса: білий підпис зникав */
+html.tv .kn-versions p, html.tv .kn-version small.kn-vready { display: none; }
 html.tv .kn-menu .kn-mi { display: block; min-height: 48px; line-height: 48px; padding: 0 18px; font-size: 17px; border: 0; background: none; color: inherit;
   text-align: left; width: 100%; box-sizing: border-box; font-family: inherit; cursor: pointer; }
 html.tv .kn-menu .kn-mi:focus, html.tv .kn-menu .k-btn:focus { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); box-shadow: inset 0 0 0 3px var(--accent, #c6ef5f); }
@@ -1474,6 +1506,16 @@ html:not(.tv) .kn-cast b { display: block; min-height: 2.4em; }   /* імена 
 .kn-ffacts .kn-meta2 a { color: inherit; }
 .kn-ffacts .kn-meta2 a:hover { text-decoration: underline; }
 .kn-ffacts .kn-meta2 a.kn-ext { margin: -10px 0; }
+/* ТВ: високі IMDb/TMDB нависали на рядок режисера, і пульт його перескакував */
+html.tv .kn-ffacts .kn-meta2 a.kn-ext { display: inline; min-height: 0; margin: 0; }
+/* дуже довга назва не виштовхує кнопки за перший екран */
+@media (min-width: 761px) {
+  html:not(.tv) .kn-fhero h1, html:not(.tv) .kn-hero h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; line-height: 1.08; }
+}
+@media (max-width: 1000px) {                                     /* тач-ціль режисера; зверху відступ, щоб не накрити IMDb/TMDB */
+  html:not(.tv) .kn-ffacts .kn-dir { margin-top: 10px; }
+  html:not(.tv) .kn-ffacts .kn-dir a { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: -8px; }
+}
 /* «Про фільм»: зліва опис і гасло, справа картка фактів */
 .kn-about { display: grid; grid-template-columns: minmax(0, 640px) minmax(240px, 320px); gap: 24px 48px; align-items: start; }
 .kn-about.one { grid-template-columns: minmax(0, 560px); gap: 16px; }
