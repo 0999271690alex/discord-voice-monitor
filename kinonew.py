@@ -986,7 +986,7 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
         small = "".join(item_card(x, g, seen, catalog_versions=True) for x, g in top[1:])
         mosaic = (f'<section class="kn-mosaic"><a class="kn-big" href="/kino/{it["id"]}">{img}<span class="kn-bigtx">'
                   f'<span class="kn-kick">Новинка</span><b>{esc(it["title"])}</b><span>{esc(meta)}</span>'
-                  f'<span class="kn-btn kn-pri">{bico("play")}Дивитись разом</span></span></a><div class="kn-four">{small}</div></section>')
+                  f'<span class="kn-btn kn-pri">{bico("play")}Дивитись</span></span></a><div class="kn-four">{small}</div></section>')
         if is_tv:
             parts.append(mosaic)
         else:                                          # сайт: «Нове в кінозалі» + один рядок на весь каталог (замість повної сітки)
