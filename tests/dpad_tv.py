@@ -788,7 +788,7 @@ def check_history_actions(R: Run, ids: dict) -> list[str]:
     if inner:
         P.append(f"у рядках історії є вкладені цілі фокуса: {inner}")
     labels = R.c.ev("Array.prototype.map.call(document.querySelectorAll('.kn-hrow .kn-hra'), function(e){return e.textContent})")
-    if not any(t.startswith("▶ з ") for t in labels):
+    if not any(t.startswith("з ") for t in labels):
         P.append(f"нема рядка «▶ з …»: {labels[:6]}")
     if not any(t.startswith("Далі: S") for t in labels):
         P.append(f"нема рядка «Далі: SxxExx»: {labels[:6]}")
@@ -1575,8 +1575,8 @@ def check_web_structure(base: str, cookie) -> list[str]:
     c, _, h_won = get("/kino/fav?t=wish&won=1&iid=2", DESK_UA)
     need(c == 200 and 'id="kwon"' in h_won and 'kn-wgrid' in h_won, "сайт: «Спільне» з ?won= — блок «Випало» і плитки")
     c, _, h = get("/kino/wish", TV_UA)
-    need(c == 200 and '<ul class="k-rels">' in h and "kn-wgrid" not in h and "kn-wt" not in h and "⬇️ Качати" in h and 'class="k-get"' in h,
-         "ТВ: /kino/wish має лишитись списком (k-rels, «⬇️ Качати»), без плиток")
+    need(c == 200 and '<ul class="k-rels">' in h and "kn-wgrid" not in h and "kn-wt" not in h and "Качати</button>" in h and 'class="k-get"' in h,
+         "ТВ: /kino/wish має лишитись списком (k-rels, «Качати»), без плиток")
     c, _, h = get("/kino/fav?t=wish", TV_UA)
     need("kn-wgrid" not in h, "ТВ: /kino/fav?t=wish не має показувати плитки")
     c, _, h = get("/kino/fav?t=recs", DESK_UA)
@@ -1682,7 +1682,7 @@ def check_wish_web(R: Run) -> list[str]:
         time.sleep(0.4)
         st = c.ev("(function(){var b=document.querySelector('.kn-wt form.k-get button');return [b.disabled, b.textContent, "
                   "document.querySelectorAll('form.k-get button:not(:disabled)').length, !!document.querySelector('.kn-wt.k-picked')]})()")
-        if not (st[0] and st[1].startswith("⏳") and st[2] == 0 and st[3]):
+        if not (st[0] and st[1].startswith("Беру") and st[2] == 0 and st[3]):
             P.append(f"«Качати»: JS-перехоплення форми не спрацювало: {st}")
         # голос
         top = "Бажаний фільм 0"
@@ -1710,7 +1710,7 @@ def check_wish_web(R: Run) -> list[str]:
         R.press("Enter")
         opened = c.ev(f"{tile(top)}.querySelector('details').open")
         links = c.ev(f"[].map.call({tile(top)}.querySelectorAll('.kn-menu .kn-mi'), function(a){{return a.textContent.trim()}})")
-        if not opened or "🔎 Інші роздачі" not in links:
+        if not opened or "Інші роздачі" not in links:
             P.append(f"⋯: Enter не відкрив меню / нема «Інші роздачі»: open={opened} {links}")
         R.press("Escape")
         if c.ev(f"{tile(top)}.querySelector('details').open"):
@@ -2143,9 +2143,9 @@ def main() -> int:
             ("/kino/catalog", "/kino/catalog", {"rail": "Каталог", "start": "kn-c"}, OWNER),
             ("/kino/catalog?t=series", "/kino/catalog?t=series&s=az", {"rail": "Каталог"}, OWNER),
             ("/kino/seeds", "/kino/seeds", {"rail": "Роздаємо"}, OWNER),
-            (f"/kino/{sh} (серіал)", f"/kino/{sh}", {"rail": "Каталог", "start": "▶"}, OWNER),
-            (f"/kino/{mv} (фільм)", f"/kino/{mv}", {"rail": "Каталог", "start": "▶"}, OWNER),
-            ("/kino/seed/… (роздача)", f"/kino/seed/{SEED_H[0]}", {"rail": "Роздаємо", "start": "▶"}, OWNER),
+            (f"/kino/{sh} (серіал)", f"/kino/{sh}", {"rail": "Каталог", "start": "kn-pri"}, OWNER),
+            (f"/kino/{mv} (фільм)", f"/kino/{mv}", {"rail": "Каталог", "start": "kn-pri"}, OWNER),
+            ("/kino/seed/… (роздача)", f"/kino/seed/{SEED_H[0]}", {"rail": "Роздаємо", "start": "kn-pri"}, OWNER),
             ("/kino/seed/… (качається)", f"/kino/seed/{SEED_H[3]}", {"rail": "Роздаємо"}, OWNER),
             ("/kino/find?q=дюна", "/kino/find?q=%D0%B4%D1%8E%D0%BD%D0%B0", {"rail": "Пошук"}, OWNER),
             ("/kino/find (порожньо)", "/kino/find", {"rail": "Пошук", "start": "kn-fld"}, OWNER),   # «Нове в кінозалі» під полем

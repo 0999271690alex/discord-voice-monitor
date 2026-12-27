@@ -177,7 +177,7 @@ function kinoSeekSteps(seekBy) {
       if (!b) return;
       setTimeout(function () {                      // після відправки — щоб форма встигла піти
         b.disabled = true;
-        b.textContent = f.classList.contains('k-find') ? '⏳ Шукаю…' : f.closest('.kn-wt') ? '⏳ Беру…' : '⏳ Беру торент…';
+        b.textContent = f.classList.contains('k-find') ? 'Шукаю…' : f.closest('.kn-wt') ? 'Беру…' : 'Беру торент…';
         if (!f.classList.contains('k-find')) {
           document.querySelectorAll('form.k-get button').forEach(function (x) { x.disabled = true; });
           var li = f.closest('li, .kn-wt');
@@ -215,7 +215,7 @@ function kinoSeekSteps(seekBy) {
       if (rf.dataset.go) return;
       e.preventDefault();
       rf.querySelector('button').disabled = true;
-      rf.querySelector('button').textContent = '🎰 Крутиться…';
+      rf.querySelector('button').textContent = 'Крутиться…';
       rf.dataset.go = '1';
       spin(null, function () { rf.submit(); });
     });
@@ -248,7 +248,7 @@ function kinoSeekSteps(seekBy) {
     var tvb = document.createElement('button');
     tvb.type = 'button';
     tvb.className = 'k-tvplay';
-    tvb.textContent = '▶ Дивитись';
+    tvb.innerHTML = '<svg class="kn-ic" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>Дивитись';
     tvb.addEventListener('click', function () { window.KinoTV.play(+kp.dataset.iid, +kp.dataset.n); });
     kp.appendChild(tvb);
     tvb.focus();
@@ -270,8 +270,9 @@ function kinoSeekSteps(seekBy) {
   var over = document.getElementById('kover'), overText = document.getElementById('kovertext');
   var goBtn = document.getElementById('kgo'), toastEl = document.getElementById('ktoast');
   var aSel = document.getElementById('kaudio'), sSel = document.getElementById('ksubs');
-  var roomBtn = document.getElementById('kroom'), peersEl = document.getElementById('kpeers');
-  var followsEpisodes = true, followBtn = null;
+  var roomBtn = document.getElementById('kroom'), peersEl = document.getElementById('kpeers');   // roomBtn — група «Разом / Сам(-а)»
+  var modeBtns = document.querySelectorAll('button[data-room]');
+  var followsEpisodes = true, followBtn = document.getElementById('kfollow');
   try { followsEpisodes = localStorage.getItem('kino-follow-episodes') !== '0'; } catch (x) {}
   var hls = null;
   var nativeHls = !!v.canPlayType('application/vnd.apple.mpegurl');
@@ -708,24 +709,16 @@ function kinoSeekSteps(seekBy) {
   // Сервер — джерело правди: {playing, pos}. Свої дії шлемо туди, чужі — застосовуємо.
   var room = localStorage.getItem('kino-solo') !== '1';
   var ws = null, st = null, rtt = 0, blocked = false, retry = 0, pingTimer = 0, who = [];
-  if (kp.dataset.series === '1' && roomBtn && roomBtn.parentNode) {
-    followBtn = document.createElement('button');
-    followBtn.type = 'button';
-    followBtn.className = 'k-room';
-    followBtn.title = 'Автоматично переходити за іншими учасниками на вибрану ними серію';
-    followBtn.addEventListener('click', function () {
-      followsEpisodes = !followsEpisodes;
-      try { localStorage.setItem('kino-follow-episodes', followsEpisodes ? '1' : '0'); } catch (x) {}
-      refreshFollow();
-      if (room) send({ t: 'follow_episodes', enabled: followsEpisodes });
-    });
-    roomBtn.parentNode.insertBefore(followBtn, roomBtn.nextSibling);
-  }
+  if (followBtn) followBtn.addEventListener('click', function () {
+    followsEpisodes = !followsEpisodes;
+    try { localStorage.setItem('kino-follow-episodes', followsEpisodes ? '1' : '0'); } catch (x) {}
+    refreshFollow();
+    if (room) send({ t: 'follow_episodes', enabled: followsEpisodes });
+  });
   function refreshFollow() {
     if (!followBtn) return;
     followBtn.hidden = !room;
     followBtn.setAttribute('aria-pressed', followsEpisodes ? 'true' : 'false');
-    followBtn.textContent = followsEpisodes ? '✓ Переходити разом' : 'Переходити разом';
   }
   // Стрибок, який зробив сам плеєр (щоб наздогнати інших), — не дія людини: його не розсилаємо.
   // Поки нове місце довантажується, спільна позиція тікає вперед — тому стрибаємо з запасом
@@ -1012,7 +1005,7 @@ function kinoSeekSteps(seekBy) {
     if (!histEl) return;
     histEl.hidden = !room || !list.length;
     var pauses = list.filter(function (h) { return h.t === 'pause'; }).length;
-    histEl.querySelector('summary').textContent = '🕓 Хто що тиснув: ' + list.length + (pauses ? ' · пауз ' + pauses : '');
+    histEl.querySelector('summary').textContent = 'Хто що тиснув: ' + list.length + (pauses ? ' · пауз ' + pauses : '');
     var ol = histEl.querySelector('ol');
     ol.textContent = '';
     list.slice().reverse().forEach(function (h) {
@@ -1128,14 +1121,24 @@ function kinoSeekSteps(seekBy) {
   function setRoom(on) {
     room = on;
     localStorage.setItem('kino-solo', on ? '0' : '1');
-    roomBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    roomBtn.textContent = on ? '👥 Разом' : '👤 Сам(-а)';
+    Array.prototype.forEach.call(modeBtns, function (b) {
+      b.setAttribute('aria-pressed', (b.getAttribute('data-room') === '1') === on ? 'true' : 'false');
+    });
     refreshFollow();
     if (spd) spd.show(on);
     if (on) connect();
     else { st = null; clearTimeout(retryTimer); drop(); v.defaultPlaybackRate = 1; setPR(1); rateShow(); over.hidden = true; showPeers([]); showHist([]); }
   }
-  roomBtn.addEventListener('click', function () { setRoom(!room); });
+  var mine = resume;
+  v.addEventListener('timeupdate', function () { if (!v.paused && v.getClientRects().length) mine = v.currentTime; });
+  Array.prototype.forEach.call(modeBtns, function (b) {
+    b.addEventListener('click', function () {
+      var on = b.getAttribute('data-room') === '1';
+      if (on === room) return;
+      setRoom(on);
+      if (!on && b.closest('.kn-htx')) { v.pause(); if (v.readyState) v.currentTime = mine; }
+    });
+  });
   setRoom(room);
 
   // ── Якість: версії одного фільму (файли однакової тривалості). Кнопка є лише коли їх ≥ 2 ──────────────────
@@ -1538,8 +1541,8 @@ function kinoSeekSteps(seekBy) {
   });
   // Події самого <video> лише міняють значок. Кімнаті кажемо тільки про дії людини (кнопка ▶, клік по відео,
   // пробіл/k): кінець файлу, обрив потоку, навушники чи системна медіакнопка теж дають 'pause' — і ставили на паузу всіх.
-  v.addEventListener('play', function () { bPlay.textContent = '⏸'; });
-  v.addEventListener('pause', function () { bPlay.textContent = '▶'; });
+  v.addEventListener('play', function () { bPlay.setAttribute('data-v', 'pause'); });
+  v.addEventListener('pause', function () { bPlay.setAttribute('data-v', 'play'); });
 
   function userAct(t) {
     if (!st || (t === 'play') === st.playing) return;
@@ -1576,7 +1579,7 @@ function kinoSeekSteps(seekBy) {
   var mute = document.getElementById('kswmute'), vol = document.getElementById('kswvol');
   function volShow() {
     var off = v.muted || v.volume === 0;
-    mute.textContent = off ? '🔇' : v.volume < 0.5 ? '🔉' : '🔊';
+    mute.setAttribute('data-v', off ? 'off' : v.volume < 0.5 ? 'lo' : 'hi');
     mute.setAttribute('aria-pressed', off ? 'true' : 'false');
     mute.setAttribute('aria-label', off ? 'Увімкнути звук' : 'Вимкнути звук');
     vol.value = String(Math.round((v.muted ? 0 : v.volume) * 100));
@@ -1590,7 +1593,7 @@ function kinoSeekSteps(seekBy) {
   if (mute && vol) {
     var saved = parseFloat(localStorage.getItem('kino-vol') || '1');
     v.volume = 0.5;
-    if (v.volume !== 0.5) vol.hidden = true;           // iPhone: гучність лише кнопками телефона — лишаємо 🔇
+    if (v.volume !== 0.5) vol.hidden = true;           // iPhone: гучність лише кнопками телефона — лишаємо кнопку звуку
     v.volume = isFinite(saved) ? saved : 1;
     volShow();
     vol.addEventListener('input', function () { volSet(vol.value / 100); });
@@ -1932,7 +1935,7 @@ function kinoSeekSteps(seekBy) {
   var p = document.createElement('p');
   p.textContent = 'У тебе стара версія програми. У ній не працює спільна швидкість перегляду, і поки ти в кімнаті, іншим теж не вдасться її змінити. Оновлення займе кілька хвилин, вхід і прогрес збережуться.';
   var upd = document.createElement('a');
-  upd.className = 'btn'; upd.href = '/kino/app'; upd.textContent = '⬇️ Оновити програму';
+  upd.className = 'btn'; upd.href = '/kino/app'; upd.textContent = 'Оновити програму';
   var go = document.createElement('button');
   go.type = 'button'; go.className = 'k-btn'; go.textContent = 'Продовжити без оновлення';
   go.addEventListener('click', function () {

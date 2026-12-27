@@ -314,13 +314,15 @@ async def wish_page(request: Request):
 
 def wish_list(rows, uid: int, tok: str) -> str:
     """ТВ: список бажаного рядками (розмітка не змінюється)."""
+    import kinonew
+    ic = kinonew.bico
     items = []
     for w in rows:
         v = votes_of(w)
         mine = uid in v
         meta = " · ".join(x for x in [w["tags"], kino.gb(w["size"] or 0), f"{w['seeders'] or 0} сідів",
                                       f"додав(-ла) {W.dirs.name(w['uid'])}"] if x)
-        tl = (f'<a class="k-tl" href="{esc(w["details"])}" target="_blank" rel="noopener noreferrer">🔗 На Толоці</a>'
+        tl = (f'<a class="k-tl" href="{esc(w["details"])}" target="_blank" rel="noopener noreferrer">{ic("link")}На Толоці</a>'
               if (w["details"] or "").startswith("https://toloka.to/") else "")
         can_del = uid == w["uid"] or is_admin(uid)
         items.append(
@@ -328,16 +330,16 @@ def wish_list(rows, uid: int, tok: str) -> str:
             f'<span class="muted small">{esc(w["release"])}</span><span class="muted small">{esc(meta)}</span></div>'
             f'<div class="k-acts">'
             f'<form method="post" action="/kino/wish/{w["id"]}/vote"><input type="hidden" name="csrf" value="{esc(tok)}">'
-            f'<button type="submit" class="k-vote{" on" if mine else ""}" aria-pressed="{"true" if mine else "false"}">'
-            f'👍 {len(v)}</button></form>{tl}'
+            f'<button type="submit" class="k-vote{" on" if mine else ""}" aria-pressed="{"true" if mine else "false"}" '
+            f'aria-label="Голос за «{esc(w["title"])}», голосів: {len(v)}">{ic("thumb")}{len(v)}</button></form>{tl}'
             f'<form method="post" action="/kino/wish/{w["id"]}/get" class="k-get"><input type="hidden" name="csrf" value="{esc(tok)}">'
-            f'<button type="submit">⬇️ Качати</button></form>'
+            f'<button type="submit">{ic("dl")}Качати</button></form>'
             + (f'<form method="post" action="/kino/wish/{w["id"]}/del" class="k-del"><input type="hidden" name="csrf" value="{esc(tok)}">'
-               f'<button type="submit" class="k-x" aria-label="Прибрати {esc(w["title"])}">🗑️</button></form>' if can_del else "")
+               f'<button type="submit" class="k-x" aria-label="Прибрати {esc(w["title"])}">{ic("trash", "")}</button></form>' if can_del else "")
             + "</div></li>")
     return ('<section class="card"><h2>Хочемо подивитись</h2>'
             + (f'<ul class="k-rels">{"".join(items)}</ul>' if items else
-               W.empty("Поки порожньо. Знайди фільм у пошуку на Толоці й натисни «⭐ У бажане».", "⭐"))
+               W.empty("Поки порожньо. Знайди фільм у пошуку на Толоці й натисни «У бажане».", "⭐"))
             + "</section>")
 
 
@@ -375,10 +377,12 @@ def wish_tiles(rows, uid: int, tok: str) -> str:
     head = '<section class="card"><h2>Хочемо подивитись</h2>'
     if not rows:
         return (head + '<div class="empty kn-wempty"><span class="big" aria-hidden="true">⭐</span>'
-                '<span>Поки порожньо. Знайди фільм у «Пошуку» і натисни «⭐ У бажане» біля потрібної роздачі.</span>'
+                '<span>Поки порожньо. Знайди фільм у «Пошуку» і натисни «У бажане» біля потрібної роздачі.</span>'
                 '<a class="kn-btn kn-pri" href="/kino/find">Знайти фільм</a>'
                 '<a class="kn-all" href="/kino/fav?t=recs">або глянь «Що подивитись» <span aria-hidden="true">›</span></a></div></section>')
     hid = f'<input type="hidden" name="csrf" value="{esc(tok)}">'
+    import kinonew
+    ic = kinonew.bico
     cells = []
     for w in rows:
         v = votes_of(w)
@@ -391,11 +395,11 @@ def wish_tiles(rows, uid: int, tok: str) -> str:
                                   esc(kino.gb(w["size"])) if w["size"] else "") if x)
         menu = (f'<div class="kn-mh"><b>{esc(w["release"])}</b>{w["seeders"] or 0} сідів</div>'
                 + (f'<a class="kn-mi" role="menuitem" href="{esc(w["details"])}" target="_blank" rel="noopener noreferrer">'
-                   f'🔗 Роздача на Толоці</a>' if (w["details"] or "").startswith("https://toloka.to/") else "")
-                + f'<a class="kn-mi" role="menuitem" href="{esc(find)}">🔎 Інші роздачі</a>'
+                   f'{ic("link")}Роздача на Толоці</a>' if (w["details"] or "").startswith("https://toloka.to/") else "")
+                + f'<a class="kn-mi" role="menuitem" href="{esc(find)}">{ic("search")}Інші роздачі</a>'
                 + (f'<form method="post" action="/kino/wish/{w["id"]}/del" class="k-del" '
                    f'data-confirm="{esc(f"Прибрати «{title}» зі «Спільного»? Голоси за нього теж зникнуть. Додати знову можна через пошук.")}">{hid}'
-                   f'<button type="submit" class="kn-mi kn-danger" role="menuitem">🗑️ Прибрати зі «Спільного»</button></form>'
+                   f'<button type="submit" class="kn-mi kn-danger" role="menuitem">{ic("trash")}Прибрати зі «Спільного»</button></form>'
                    if uid == w["uid"] or is_admin(uid) else ""))
         lab = f"Голос за «{title}»"          # стан передає лише aria-pressed
         cells.append(
@@ -410,7 +414,7 @@ def wish_tiles(rows, uid: int, tok: str) -> str:
             f'<button type="submit" class="kn-btn kn-pri" aria-label="{esc(f"Качати «{title}»")}">Качати</button></form>'
             f'<form method="post" action="/kino/wish/{w["id"]}/vote">{hid}'
             f'<button type="submit" class="kn-btn kn-ghost kn-round{" kn-on" if mine else ""}" '
-            f'aria-pressed="{"true" if mine else "false"}" aria-label="{esc(lab)}">👍</button></form></div></div>')
+            f'aria-pressed="{"true" if mine else "false"}" aria-label="{esc(lab)}">{ic("thumb", "")}</button></form></div></div>')
     return (head + '<p class="kn-hint kn-wsort">Вгорі — ті, де більше 👍. Твій голос піднімає фільм і додає йому шансів у рулетці.</p>'
             f'<div class="kn-grid kn-wgrid">{"".join(cells)}</div></section>')
 
@@ -424,8 +428,8 @@ async def wish_body(request: Request, user: dict) -> str:
     parts = [K.take_flash(request),
              W.head("⭐ Список бажаного" if kinonew.on_tv() else "Спільне: що хочемо подивитись разом", "Що хочемо подивитись — уже з вибраною роздачею. Голосуй 👍, качай одразу "
                     "або крути рулетку: що випаде, те й поставиться на скачку.",
-                    (f'<a class="k-btn" href="/kino/manage">🔎 Знайти й додати</a>' if kinonew.on_tv() else
-                     '<a class="k-btn" href="/kino/find">🔎 Пошук</a>'))]
+                    (f'<a class="k-btn" href="/kino/manage">{kinonew.bico("search")}Знайти й додати</a>' if kinonew.on_tv() else
+                     f'<a class="k-btn" href="/kino/find">{kinonew.bico("search")}Пошук</a>'))]
     won = None
     try:
         won = wish(int(request.query_params.get("won", "0")))
@@ -436,13 +440,13 @@ async def wish_body(request: Request, user: dict) -> str:
         parts.append(f'<section class="card k-won" id="kwon" data-title="{esc(won["title"])}"><h2>🎰 Випало:</h2>'
                      f'<p class="k-wontitle">{esc(won["title"])}{yr(won)}</p>'
                      f'<p class="muted small">{esc(won["release"])}</p>'
-                     f'<p><a class="btn" href="/kino/manage/{won_iid}">⬇️ Вже качається — подивитись</a></p></section>')
+                     f'<p><a class="btn" href="/kino/manage/{won_iid}">{kinonew.bico("dl")}Вже качається — подивитись</a></p></section>')
     names = json.dumps([w["title"] for w in rows] or ([won["title"]] if won else []), ensure_ascii=False)
     if rows:
         parts.append(f'<section class="card k-roll" id="kroll"><div class="k-reel" id="kreel" data-names="{esc(names)}">'
                      f'<span>🎰<small>Крути — тут випаде фільм</small></span></div>'     # підпис зникає з першим же прокрутом (kino.js)
                      f'<form method="post" action="/kino/wish/roll" id="krollf"><input type="hidden" name="csrf" value="{esc(tok)}">'
-                     f'<button type="submit" class="btn">🎰 Крутити рулетку</button></form>'
+                     f'<button type="submit" class="btn">{kinonew.bico("dice")}Крутити рулетку</button></form>'
                      f'<p class="muted small">Що випаде — одразу поставиться качатись. Більше 👍 — більший шанс.</p></section>')
     elif won:
         parts.append(f'<div class="k-reel" id="kreel" data-names="{esc(names)}" hidden></div>')
@@ -476,12 +480,13 @@ def _hidden(tok: str) -> str:
 
 
 def later_form(tok: str, key: str, on: bool, back: str, **row) -> str:
-    """Кнопка «🕓 Пізніше» / «✓ У моєму списку» (форма, без JS)."""
+    """Кнопка «Пізніше» / «У моєму списку» (форма, без JS)."""
+    import kinonew                                      # тут, а не вгорі: kinonew сам імпортує цей модуль
     fields = "".join(f'<input type="hidden" name="{k}" value="{esc(str(v))}">' for k, v in row.items() if v is not None)
     return (f'<form method="post" action="/kino/later" class="k-laterf">{_hidden(tok)}'
             f'<input type="hidden" name="key" value="{esc(key)}"><input type="hidden" name="back" value="{esc(back)}">{fields}'
             f'<button type="submit" class="k-btn k-later{" on" if on else ""}" aria-pressed="{"true" if on else "false"}">'
-            f'{"✓ У моєму списку" if on else "🕓 Подивитись пізніше"}</button></form>')
+            f'{kinonew.bico("check" if on else "hist")}<span>{"У моєму списку" if on else "Подивитись пізніше"}</span></button></form>')
 
 
 def later_button(uid: int, it, tok: str) -> str:

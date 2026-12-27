@@ -733,7 +733,7 @@ async def kino_seed_page(request: Request, h: str):
                   '<p class="muted small">Дивитись можна буде, щойно докачається.</p></section>')
     elif ver is not None and ver >= APP_SEED:          # програма: рідний програвач грає оригінал + «Разом»
         btns = "".join(f'<button type="button" class="k-tvplay k-seedplay" data-h="{esc(h)}" data-i="{v["i"]}">'
-                       f'▶ {esc(seed_ep(v["name"]) or "Дивитись — разом")}</button>' for v in vids[:60])
+                       f'{kinonew.bico("play")}{esc(seed_ep(v["name"]) or "Дивитись — разом")}</button>' for v in vids[:60])
         one = " k-seed1" if len(vids) == 1 else ""      # один файл — у новому вигляді вистачає кнопки в банері
         player = (f'<section class="card k-sw{one}"><div class="k-seedplays">{btns}</div>'
                   '<p class="muted small">Грає оригінал одразу. Хто відкриє цю ж роздачу (ТВ, телефон, комп) — '
@@ -745,20 +745,22 @@ async def kino_seed_page(request: Request, h: str):
         eps = [{"i": v["i"], "l": seed_ep(v["name"]) or os.path.basename(v["name"])[:60]} for v in vids[:200]]
         player = (f'<section class="card k-sw" id="ksw" data-h="{esc(h)}" data-eps="{esc(json.dumps(eps, ensure_ascii=False))}">'
                   '<div class="k-swbox"><video id="kswv" playsinline preload="none"></video>'
-                  '<button type="button" class="k-swgo" id="kswgo">▶ Дивитись тут — разом</button>'
+                  f'<button type="button" class="k-swgo" id="kswgo">{kinonew.bico("play")}Дивитись тут — разом</button>'
                   '<div class="k-swmsg" id="kswmsg" hidden></div><div class="k-toast" id="kswtoast" hidden></div>'
                   # кнопки — поверх низу відео (як у звичайних плеєрах): під час перегляду ховаються через 3 с
                   '<div class="k-ctl k-swctl" id="kswctl" hidden>'
-                  '<button type="button" class="k-btn" id="kswplay" aria-label="Пауза або далі">▶</button>'
+                  '<button type="button" class="k-btn" id="kswplay" data-v="play" aria-label="Пауза або далі">'
+                  f'{kinonew.bico("play", "i-play")}{kinonew.bico("pause", "i-pause")}</button>'
                   '<span class="k-swt" id="kswtime">0:00</span>'
                   '<input type="range" id="kswbar" min="0" max="1000" value="0" aria-label="Перемотка" class="k-swbar">'
                   '<span class="k-swt" id="kswdur">0:00</span>'
-                  + ('<label class="k-sel">📺 <select id="kswep" aria-label="Серія"></select></label>' if len(eps) > 1 else "")
-                  + '<label class="k-sel">🎙 <select id="kswaud" aria-label="Озвучка"></select></label>'
-                  '<span class="k-swvol"><button type="button" class="k-btn" id="kswmute" aria-label="Вимкнути звук" '
-                  'aria-pressed="false">🔊</button><input type="range" id="kswvol" min="0" max="100" value="100" '
+                  + (f'<label class="k-sel">{kinonew.bico("series")}<select id="kswep" aria-label="Серія"></select></label>' if len(eps) > 1 else "")
+                  + f'<label class="k-sel">{kinonew.bico("mic")}<select id="kswaud" aria-label="Озвучка"></select></label>'
+                  '<span class="k-swvol"><button type="button" class="k-btn" id="kswmute" data-v="hi" aria-label="Вимкнути звук" '
+                  f'aria-pressed="false">{kinonew.bico("sound", "i-hi")}{kinonew.bico("sound_lo", "i-lo")}'
+                  f'{kinonew.bico("sound_off", "i-off")}</button><input type="range" id="kswvol" min="0" max="100" value="100" '
                   'aria-label="Гучність" class="k-swvolr"></span>'
-                  '<button type="button" class="k-btn" id="kswfull" aria-label="На весь екран">⛶</button></div></div>'
+                  f'<button type="button" class="k-btn" id="kswfull" aria-label="На весь екран">{kinonew.bico("full", "")}</button></div></div>'
                   '<p class="small" id="kswpeers"></p><p class="muted small" id="kswq"></p>'
                   '<p class="muted small k-beta">⚠️ <b>Бета.</b> Перегляд роздачі в браузері новий і може працювати '
                   'некоректно: довша перемотка, звук може трохи відставати, деякі файли не підуть зовсім. Якщо щось не так — '
@@ -1221,24 +1223,29 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     next_n = f"{nx[1]}" if nx and nx[0] == iid else ""
     next_href = f"/kino/{nx[0]}?n={nx[1]}" if nx else ""
 
+    ic = kinonew.bico
+    follow = (f'<button type="button" class="k-room k-follow" id="kfollow" hidden aria-pressed="true" '
+              f'title="Автоматично переходити за іншими учасниками на вибрану ними серію">{ic("swap")}'
+              '<span>Переходити разом</span><i class="k-tgl" aria-hidden="true"></i></button>') if it["kind"] == "series" else ""
+
     player = f"""<div class="k-player" id="kp" data-src="{esc(base)}master.m3u8" data-iid="{iid}" data-n="{n}"
  data-resume="{int(resume)}" data-dur="{int(f.get('duration') or 0)}" data-hevc="{1 if f.get('vcodec') == 'hevc' else 0}"
  data-next="{next_n}" data-next-href="{esc(next_href)}" data-series="{1 if it['kind'] == 'series' else 0}" data-me="{uid}"{intro_attr}>
 <video id="kv" controls playsinline preload="metadata">{tracks}</video>
-<div class="k-over" id="kover" hidden><div><p id="kovertext"></p><button type="button" id="kgo">▶ Приєднатись</button></div></div>
+<div class="k-over" id="kover" hidden><div><p id="kovertext"></p><button type="button" id="kgo">{ic("play")}Приєднатись</button></div></div>
 <div class="k-toast" id="ktoast" hidden></div>
-<button type="button" class="k-skipintro" id="kskip" hidden>⏭ Пропустити заставку</button>
+<button type="button" class="k-skipintro" id="kskip" hidden>{ic("skip")}Пропустити заставку</button>
 {f'<a class="k-skipintro k-nextep" id="knext" href="{esc(next_href)}" hidden>Наступна серія ➜</a>' if next_href else ""}
 <div class="k-flies" id="kflies" aria-hidden="true"></div>
 </div>
 <div class="k-ctl">
- <button type="button" class="k-room" id="kroom" aria-pressed="true" title="Пауза, перемотка й старт — у всіх однаково">👥 Разом</button>
+ {kinonew.mode_switch("kroom")}{follow}
  <span class="k-peers" id="kpeers"></span>
  <span class="k-sp"></span>
- <label class="k-sel" title="Швидкість перегляду. У кімнаті спільна: змінюєш для всіх.">⚡ <select id="kspeed" aria-label="Швидкість перегляду"><option value="0.5">×0,5</option><option value="0.75">×0,75</option><option value="1">×1</option><option value="1.25">×1,25</option><option value="1.5">×1,5</option><option value="1.75">×1,75</option><option value="2">×2</option></select></label>
- <label class="k-sel">🔊 <select id="kaudio" aria-label="Озвучка">{audio_opts}</select></label>
- <label class="k-sel">💬 <select id="ksubs" aria-label="Субтитри">{sub_opts}</select></label>
- <button type="button" class="k-btn" id="kpip" hidden title="Віконце поверх інших програм">⧉ Поверх</button>
+ <label class="k-sel" title="Швидкість перегляду. У кімнаті спільна: змінюєш для всіх.">{ic("speed")}<select id="kspeed" aria-label="Швидкість перегляду"><option value="0.5">×0,5</option><option value="0.75">×0,75</option><option value="1" selected>×1</option><option value="1.25">×1,25</option><option value="1.5">×1,5</option><option value="1.75">×1,75</option><option value="2">×2</option></select></label>
+ <label class="k-sel">{ic("sound")}<select id="kaudio" aria-label="Озвучка">{audio_opts}</select></label>
+ <label class="k-sel">{ic("subs")}<select id="ksubs" aria-label="Субтитри">{sub_opts}</select></label>
+ <button type="button" class="k-btn" id="kpip" hidden title="Віконце поверх інших програм">{ic("pip")}Поверх</button>
  <a class="k-btn" href="/kino/vlc/{iid}/{n}.m3u" download="{esc(safe_name(name))}.m3u" title="Відкрити у VLC на комп'ютері">VLC</a>
 </div>
 <details class="k-hist" id="khist" hidden><summary></summary><ol></ol>
@@ -1321,7 +1328,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         nlabel = ep_label(ne["f"], ne["n"]) if ne else ""
         nname = (tm_eps.get(((ne["key"][0] or 1), ne["key"][1])) or {}).get("name") if ne else None
         card = (f'<a class="card k-nextcard" href="{esc(next_href)}" data-iid="{nx[0]}" data-n="{nx[1]}"@ID@>'
-                f'<span class="k-nc-t">⏭ Наступна серія</span>'
+                f'<span class="k-nc-t">{kinonew.bico("skip")}Наступна серія</span>'
                 f'<span class="k-nc-s">{esc(nlabel)}{" · " + esc(nname) if nname else ""}</span></a>')
         card0 = card.replace("@ID@", ' id="knextcard"')
         ndur = fmt_time(ne["f"]["duration"]) if ne and ne["f"].get("duration") else ""
@@ -1378,7 +1385,7 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) ->
         delete = "" if kino_limited(VIEWER.get()) else (f'<form method="post" action="/kino/{iid}/season/{s}/delete" class="k-del k-sdel" '
                   f'data-confirm="Видалити сезон {s} ({core.plural(cnt, "серія", "серії", "серій")}) з кінозалу? Файли зітруться.">'
                   f'<input type="hidden" name="csrf" value="{esc(tok)}">'
-                  f'<button type="submit" class="k-x">🗑️ Видалити сезон {s}</button></form>')
+                  f'<button type="submit" class="k-x">{kinonew.bico("trash")}Видалити сезон {s}</button></form>')
         opened = " open" if s == cur_s or len(by_s) == 1 else ""
         groups.append(f'<details class="k-season"{opened}><summary><b>Сезон {s}</b>'
                       f'<span class="muted small">{core.plural(cnt, "серія", "серії", "серій")}{stat}</span></summary>'
@@ -2167,18 +2174,18 @@ async def kino_app_page(request: Request):
                      f'<p>У тебе {esc(mine)} — відстала на {n} {word}. Що з\'явиться після оновлення:</p>'
                      f'{changes_html(behind)}')
             if v >= 4:                                  # з 1.3 кнопка віддає /tv.apk браузеру
-                body += ('<p><button class="btn" id="kupd" type="button" autofocus>⬇️ Скачати ' + esc(latest) + size + '</button></p>'
+                body += ('<p><button class="btn" id="kupd" type="button" autofocus>' + kinonew.bico("dl") + 'Скачати ' + esc(latest) + size + '</button></p>'
                          '<p class="muted small" id="kupds" role="status">Відкриється браузер і скачає файл — відкрий його й натисни '
                          f'«Оновити». На телевізорі без браузера — у Downloader адреса {esc(url)}. Прогрес і вхід збережуться.</p>')
             else:
                 body += (f'<p>Цю версію треба поставити вручну (далі оновлення буде однією кнопкою):</p>'
-                         f'<p><a class="btn" href="{esc(url)}" target="_blank" rel="noopener">⬇️ Скачати {esc(latest)}{size}</a></p>'
+                         f'<p><a class="btn" href="{esc(url)}" target="_blank" rel="noopener">{kinonew.bico("dl")}Скачати {esc(latest)}{size}</a></p>'
                          f'<p class="muted small">Якщо кнопка не качає — відкрий це посилання в браузері телефона або в Downloader (на ТВ).</p>'
                          f'<ol class="k-steps"><li>Відкрий <b>Downloader</b> (на телефоні — браузер).</li>'
                          f'<li>Введи адресу: <code class="k-url">{esc(url)}</code></li>'
                          f'<li>«Встановити» → «Оновити». Прогрес і вхід збережуться.</li></ol>')
             body += '</section>'
-        body += (f'<section class="card"><details><summary>📜 Історія всіх версій</summary>'
+        body += (f'<section class="card"><details><summary>{kinonew.bico("hist")}Історія всіх версій</summary>'
                  f'{changes_html(APP_VERSIONS)}</details></section>'
                  '<p><a class="btn" href="/kino">← До кінозалу</a></p>')
         return kpage("Оновлення програми", body, user)
@@ -2186,7 +2193,7 @@ async def kino_app_page(request: Request):
     body = W.head("📺 Програма кінозалу", "Для Android TV і телефона на Android. Лише кінозал: каталог, перегляд разом, "
                   f"продовження з того ж місця. Відео грає рідний програвач — краще за браузер на телевізорі. Остання версія — {latest}.")
     body += f"""<section class="card"><h2>Телефон</h2>
-<p><a class="btn" href="/tv.apk">⬇️ Завантажити APK{size}</a></p>
+<p><a class="btn" href="/tv.apk">{kinonew.bico("dl")}Завантажити APK{size}</a></p>
 <p class="muted small">Відкрий файл, дозволь «встановлення з цього джерела», встанови. Tailscale на телефоні має бути увімкнений.</p></section>
 <section class="card"><h2>Телевізор (Xiaomi / Android TV)</h2>
 <ol class="k-steps">
@@ -2197,7 +2204,7 @@ async def kino_app_page(request: Request):
 <li>Відкрий «Кінозал» → вибери себе → підтверди вхід у ЛС від mon на телефоні.</li>
 </ol>
 <p class="muted small">Пульт: ◀ ▶ — перемотка на 20 с, центр — пауза й далі, ▼ — панель з озвучкою й субтитрами. «Назад» — до каталогу.</p></section>"""
-    body += (f'<section class="card"><details><summary>📜 Що нового у версіях</summary>'
+    body += (f'<section class="card"><details><summary>{kinonew.bico("hist")}Що нового у версіях</summary>'
              f'{changes_html(APP_VERSIONS)}</details></section>')
     if not have:
         body += '<div class="k-note">⚠️ Файл програми ще не викладено на сервер.</div>'
@@ -3092,7 +3099,7 @@ async def kino_manage(request: Request, q: str = ""):
     if pasted:                                   # посилання замість назви — одна кнопка «Качати»
         res_html = (f'<div class="k-rel"><div><b>Посилання на роздачу</b><span class="muted small">{esc(pasted[:120])}</span></div>'
                     f'<form method="post" action="/kino/manage/add" class="k-get"><input type="hidden" name="csrf" value="{esc(tok)}">'
-                    f'<input type="hidden" name="link" value="{esc(pasted)}"><button type="submit">⬇️ Качати</button></form></div>')
+                    f'<input type="hidden" name="link" value="{esc(pasted)}"><button type="submit">{kinonew.bico("dl")}Качати</button></form></div>')
         q = ""
     q = q[:100]
     if q:
@@ -3127,7 +3134,7 @@ async def kino_manage(request: Request, q: str = ""):
                         f'<div class="k-acts">{tl}<form method="post" action="/kino/wish/add">'
                         f'<input type="hidden" name="csrf" value="{esc(tok)}"><input type="hidden" name="pick" value="{k}">'
                         f'<input type="hidden" name="q" value="{esc(q)}"><button type="submit" class="k-wishb" '
-                        f'title="Не качати зараз — додати в список бажаного (звідти й рулетка)">⭐ У бажане</button></form>'
+                        f'title="Не качати зараз — додати в список бажаного (звідти й рулетка)">{kinonew.bico("wish")}У бажане</button></form>'
                         f'<form method="post" action="/kino/manage/add" class="k-get">'
                         f'<input type="hidden" name="csrf" value="{esc(tok)}">'
                         f'<input type="hidden" name="pick" value="{k}"><button type="submit">Качати</button></form></div></li>')
@@ -3143,7 +3150,7 @@ async def kino_manage(request: Request, q: str = ""):
 <details class="kn-manage-help"><summary>Як додати фільм або серіал</summary><div class="k-help muted small">
 <p><b>Назва</b> (українською чи англійською) — шукаю на <a href="https://toloka.to/" target="_blank" rel="noopener noreferrer">Толоці</a>,
 українському торент-трекері: там фільми й серіали з українською озвучкою. Вибираєш роздачу зі списку й тиснеш «Качати»
-або «⭐ У бажане», якщо не зараз.</p>
+або «У бажане», якщо не зараз.</p>
 <p><b>Посилання</b> — якщо знайшов(-ла) роздачу сам(-а): сторінка на Толоці (<code>toloka.to/t123456</code>),
 <code>magnet:?…</code> або посилання на <code>.torrent</code>.</p>
 <p>Фільм качається одразу. Серіал — спершу вибираєш сезони й серії (за раз до {limit_gb(user['id']):g} ГБ).
@@ -3169,14 +3176,14 @@ async def kino_manage(request: Request, q: str = ""):
         pt = f' title="{esc(PAUSE_TEXT[pk][1])}"' if pk else ""
         act = f'<a class="k-btn" href="/kino/manage/{it["id"]}">Відкрити</a>'
         if it["state"] == "ready":
-            act = f'<a class="k-btn" href="/kino/{it["id"]}">▶ Дивитись</a>'
+            act = f'<a class="k-btn" href="/kino/{it["id"]}">{kinonew.bico("play")}Дивитись</a>'
         bar = bar_html(it, pct, " k-pbar", not show)
         rows.append(f'<li class="k-item" data-id="{it["id"]}" data-state="{esc(it["state"])}"><div><b>{esc(it["title"])}</b>'
                     f'<span class="muted small"><span class="k-st"{pt}>{esc(st)}</span> · {kino.gb(it["size"] or 0)} · '
                     f'{esc(W.dirs.name(it["added_by"]))}</span>{bar}</div>'
                     f'<div class="k-acts">{act}<form method="post" action="/kino/manage/{it["id"]}/delete" class="k-del">'
                     f'<input type="hidden" name="csrf" value="{esc(tok)}"><button type="submit" class="k-x" '
-                    f'aria-label="Видалити {esc(it["title"])}">🗑️</button></form></div></li>')
+                    f'aria-label="Видалити {esc(it["title"])}">{kinonew.bico("trash", "")}</button></form></div></li>')
     parts.append(f'<section class="card kn-manage-list"><h2>Усе в кінозалі</h2>{disk}'
                  f'<ul class="k-items" id="kitems">{"".join(rows) or "<li class=muted>Поки порожньо.</li>"}</ul></section></div>')
     return kpage("Керування кінозалом", "".join(parts), user)   # стан оновлює kino.js кожні 5 с
@@ -3668,10 +3675,10 @@ async def kino_manage_item(request: Request, iid: int):
                           f'<div class="k-eps-pick">{boxes}</div></fieldset>')
         body = (f'<section class="card"><h2>Які серії качати?</h2><form method="post" action="/kino/manage/{iid}/start">'
                 f'<input type="hidden" name="csrf" value="{esc(tok)}">{"".join(blocks)}'
-                + (f'<p><label class="k-auto"><input type="checkbox" name="auto" value="1" checked> 🔁 Нові серії, що '
+                + (f'<p><label class="k-auto"><input type="checkbox" name="auto" value="1" checked> {kinonew.bico("swap")}Нові серії, що '
                    f'зʼявляться в цій роздачі на Толоці, — качати самі</label></p>' if it["src"] and not kino_limited(user["id"]) else "")
                 + (f'<p class="k-note">🍿 Кінолох: за раз — до {W.KINOLOH_GB:g} ГБ.</p>' if kino_limited(user["id"]) else "")
-                + f'<p><button type="submit">⬇️ Качати вибране</button> <span class="muted small" id="kpicksum"></span></p>'
+                + f'<p><button type="submit">{kinonew.bico("dl")}Качати вибране</button> <span class="muted small" id="kpicksum"></span></p>'
                 f'</form></section>')
     elif st in ("downloading", "processing"):
         status_text, pct, show_bar = item_status(it)
@@ -3682,14 +3689,14 @@ async def kino_manage_item(request: Request, iid: int):
                 f'<p class="muted small">{esc(note)}</p></section>')
         refresh = 60 if pk else 10                        # на паузі нічого не змінюється щохвилини — не смикаємо сторінку
     elif st == "ready":
-        body = f'<section class="card"><p>✅ Готово!</p><p><a class="btn" href="/kino/{iid}">▶ Дивитись</a></p></section>'
+        body = f'<section class="card"><p>✅ Готово!</p><p><a class="btn" href="/kino/{iid}">{kinonew.bico("play")}Дивитись</a></p></section>'
     elif st == "error":
         body = f'<section class="card"><p class="k-err">❌ {esc(it["error"] or "невідома помилка")}</p></section>'
     else:
         body = '<section class="card"><p>🗑️ Видалено.</p></section>'
     if st != "removed" and can_delete(user["id"], it):
         body += (f'<form method="post" action="/kino/manage/{iid}/delete" class="k-del"><input type="hidden" name="csrf" '
-                 f'value="{esc(tok)}"><button type="submit" class="k-x">🗑️ Видалити{" й скасувати" if st != "ready" else ""}</button></form>')
+                 f'value="{esc(tok)}"><button type="submit" class="k-x">{kinonew.bico("trash")}Видалити{" й скасувати" if st != "ready" else ""}</button></form>')
     return kpage(it["title"], head + take_flash(request) + body, user, refresh=refresh)
 
 
@@ -3776,10 +3783,10 @@ async def kino_space(request: Request):
         if it["seeding"] and not kino_limited(user["id"]):
             acts.append(f'<form method="post" action="/kino/space/{it["id"]}/unseed">'
                         f'<input type="hidden" name="csrf" value="{esc(tok)}"><button type="submit" class="k-btn" '
-                        f'title="Оригінал зітреться, дивитись можна й далі">🌱 Зупинити роздачу (−{kino.gb(size)})</button></form>')
+                        f'title="Оригінал зітреться, дивитись можна й далі">{kinonew.bico("seed")}Зупинити роздачу (−{kino.gb(size)})</button></form>')
         if it["kind"] == "series" and not kino_limited(user["id"]):
-            acts.append(f'<a class="k-btn" href="/kino/{it["id"]}" title="Видалити окремі сезони">📺 Сезони</a>')
-        acts.append(del_form(it, tok, "/kino/space", "k-x", "🗑️ Видалити"))
+            acts.append(f'<a class="k-btn" href="/kino/{it["id"]}" title="Видалити окремі сезони">{kinonew.bico("series")}Сезони</a>')
+        acts.append(del_form(it, tok, "/kino/space", "k-x", kinonew.bico("trash") + "Видалити"))
         rows.append(f'<li class="k-item"><div><b><a href="/kino/{it["id"]}">{esc(it["title"])}</a></b>'
                     f'<span class="muted small">~{kino.gb(size * (2 if it["seeding"] else 1))} · {seen}'
                     f'{" · 🌱 роздається" if it["seeding"] else ""}</span></div><div class="k-acts">{"".join(acts)}</div></li>')

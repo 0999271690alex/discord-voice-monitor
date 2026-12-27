@@ -567,6 +567,12 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
         stage.classList.remove('playing');
       });
       if (/[?&]n=/.test(location.search) || location.hash === '#play') show(false);
+      // «Разом» прямо з опису: якщо в кімнаті вже грає, відео піде в ще схованому плеєрі — тоді показуємо його
+      var tog = stage.querySelector('.kn-htx button[data-room="1"]'), vid = document.getElementById('kv');
+      if (tog && vid) tog.addEventListener('click', function () {
+        var once = function () { vid.removeEventListener('play', once); if (!stage.classList.contains('playing')) show(false); };
+        vid.addEventListener('play', once);
+      });
       var over = document.getElementById('kover');        // у кімнаті вже дивляться — одразу показати плеєр
       if (over) {
         if (!over.hidden) show(false);

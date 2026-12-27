@@ -639,9 +639,10 @@ def episode_block(ep: dict | None, label: str, watched: bool, auto: bool = False
 def trailer(tm: dict | None) -> str:
     if not tm or not tm.get("trailer"):
         return ""
+    import kinonew                                      # тут, а не вгорі: kinonew сам імпортує цей модуль
     return (f'<section class="card k-trailer"><h2>Трейлер</h2>'
             f'<button type="button" class="k-tr" id="ktrailer" data-yt="{esc(tm["trailer"])}">'
-            f'<span>▶ Дивитись трейлер</span></button>'
+            f'{kinonew.TRAILER_SPAN}</button>'
             f'<p class="muted small">Відкриється тут же, з YouTube.</p></section>')
 
 

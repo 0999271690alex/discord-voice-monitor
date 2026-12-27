@@ -140,7 +140,7 @@
 
   function roomSpeed(o) {
     var run = 0, consent = 0, active = false, mine = '', cancel = null, pending = null, opened = 0;
-    var box = el('details', 'k-hist k-spd'), sum = el('summary', '', '📶 Швидкість інтернету в кімнаті');
+    var box = el('details', 'k-hist k-spd'), sum = el('summary', '', 'Швидкість інтернету в кімнаті');
     var msg = el('p', 'k-spd-msg'), list = el('ul', 'k-spd-list');
     var ask = el('div', 'k-spd-ask'), askText = el('p');
     var mineBox = el('div', 'k-spd-row'), startBox = el('div', 'k-spd-row'), confirmBox = el('div', 'k-spd-ask'), warn = el('p');
@@ -220,7 +220,7 @@
       if (consent === -1) consent = (my === 'queued' || my === 'testing') ? run : 0;
       if (my !== mine && (my === 'skip' || my === 'silent' || my === 'left')) msg.textContent = '';
       mine = my;
-      sum.textContent = '📶 Швидкість інтернету в кімнаті' + (active ? ' · перевіряємо' : '');
+      sum.textContent = 'Швидкість інтернету в кімнаті' + (active ? ' · перевіряємо' : '');
       ask.hidden = my !== 'asked';
       if (my === 'asked') {
         consent = 0;
@@ -245,7 +245,7 @@
       },
       reset: function () {                       // нове з'єднання: стан кімнати прийде заново
         active = false; list.textContent = ''; ask.hidden = mineBox.hidden = confirmBox.hidden = true; startBox.hidden = false;
-        sum.textContent = '📶 Швидкість інтернету в кімнаті';
+        sum.textContent = 'Швидкість інтернету в кімнаті';
       },
       show: function (on) { box.hidden = !on; if (!on) { stopTest(); consent = 0; this.reset(); msg.textContent = ''; } }
     };
