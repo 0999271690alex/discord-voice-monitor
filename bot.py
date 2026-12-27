@@ -5529,14 +5529,18 @@ def kino_embed(it: sqlite3.Row) -> discord.Embed:
             e.description = (f"⏸ **На паузі** · {who}\n`{kino_bar(it['pct'])}` **{it['pct'] * 100:.0f}%**\n"
                              f"-# {size} · {why}")
         else:
-            eta = fmt_dur(it["eta"]) if 0 < (it["eta"] or 0) < 8640000 else "рахую…"
+            left = f"лишилось {fmt_dur(it['eta'])}" if 0 < (it["eta"] or 0) < 8640000 else "час ще рахую…"
             e.description = (f"⬇️ **Качається** · {who}\n`{kino_bar(it['pct'])}` **{it['pct'] * 100:.0f}%**\n"
-                             f"-# {size} · {(it['speed'] or 0) / 2**20:.1f} МБ/с · лишилось {eta}".replace(".", ",", 1))
+                             f"-# {size} · {(it['speed'] or 0) / 2**20:.1f} МБ/с · {left}".replace(".", ",", 1))
     elif st == "processing":
         phase = it["stage"]
         name = {"queued": "Очікує в черзі", "probing": "Перевіряю відео", "video": "Готую відео і звук",
                 "subtitles": "Обробляю субтитри", "intro": "Шукаю заставки", "outro": "Шукаю кінцеві титри"}.get(phase, "Готую до перегляду")
         e.description = f"🔧 **{name}** · {who}"
+        if phase != "queued":                               # у черзі ще нічого не рахується
+            e.description += f"\n`{kino_bar(it['pct'] or 0)}` **{(it['pct'] or 0) * 100:.0f}%**"
+        if (it["eta"] or 0) > 0:                            # 0 — воркер ще не знає (або він старий і не рахує)
+            e.description += f"\n-# лишилось приблизно {fmt_dur(max(it['eta'], 60))}"
     elif st == "ready":
         e.description = f"✅ **Готово — можна дивитись!** · {who}\n-# {size}"
         if it["overview"]:
@@ -6971,7 +6975,8 @@ async def kino_loop():
                         if (kino_item(it["id"]) or it)["state"] == "removed":   # видалили, поки відповідав воркер
                             await kino_engine.remove(db, it["id"])
                             continue
-                        kino_set(it["id"], state="processing", pct=0, seeding=1, stage="queued", error=None)
+                        kino_set(it["id"], state="processing", pct=0, seeding=1, stage="queued", error=None,
+                                 speed=0, eta=0)     # швидкість і час закачки тут уже ні до чого
                     else:
                         # картку в Discord оновлюємо, коли з минулого показу набіг 1% або минула хвилина
                         # (порівнювати з минулою перевіркою не можна: на великій роздачі за 15 с — 0,1%)
@@ -7017,9 +7022,13 @@ async def kino_loop():
                         phase = st.get("phase") or st.get("state")
                         if phase not in ("queued", "probing", "video", "subtitles", "intro", "outro"):
                             phase = None
-                        if abs(new - (it["pct"] or 0)) < 0.03 and phase == it["stage"]:
+                        eta, shown = int(st.get("eta") or 0), it["eta"] or 0      # старий воркер eta не дає
+                        # картку чіпаємо, коли: +3%, новий етап або оцінка помітно змінилась (зʼявилась, зникла,
+                        # на хвилину й на пʼяту частину)
+                        if (abs(new - (it["pct"] or 0)) < 0.03 and phase == it["stage"]
+                                and bool(eta) == bool(shown) and abs(eta - shown) < max(60, shown / 5)):
                             continue
-                        kino_set(it["id"], pct=new, stage=phase)
+                        kino_set(it["id"], pct=new, stage=phase, eta=eta)
                 if it["seeding"] and it["state"] in ("ready", "error", "removed"):
                     # оригінал роздаємо завжди, поки фільм у кінозалі; зупиняють вручну (/kino/space),
                     # коли треба місце

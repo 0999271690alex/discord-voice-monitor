@@ -568,11 +568,14 @@ def card(href: str, it, tag: str = "", sub: str = "", extra: str = "") -> str:
 
 
 def item_card(it, grp: list, seen: dict, catalog_versions: bool = False) -> str:
-    if it["state"] != "ready":                         # лише качається: відкриваємо сторінку прогресу, дивитись ще нема чого
+    if it["state"] != "ready":                         # ще не готовий: відкриваємо сторінку прогресу, дивитись ще нема чого
         pct = int(100 * (it["pct"] or 0))
         paused = K.pause_kind(it)
-        return card(f"/kino/manage/{it['id']}", it, f"На паузі {pct}%" if paused else f"⬇ {pct}%",
-                    " · ".join(b for b in (str(it["year"] or ""), K.PAUSE_TEXT[paused][0] if paused else "качається") if b))
+        busy = it["state"] == "processing"
+        done = "У черзі" if busy and it["stage"] == "queued" else f"{pct}%"     # у черзі відсоток ще не рахується
+        return card(f"/kino/manage/{it['id']}", it, f"На паузі {pct}%" if paused else (done if busy else f"⬇ {pct}%"),
+                    " · ".join(b for b in (str(it["year"] or ""), K.PAUSE_TEXT[paused][0] if paused
+                                           else "готується" if busy else "качається") if b))
     files = [f for x in grp for f in K.meta_of(x).get("files", [])]
     tag = ""
     version_count = len({kino_engine.group_key(x) for x in grp}) if catalog_versions and it["kind"] == "movie" else 1
@@ -1561,7 +1564,7 @@ def _discover_card(item: dict) -> str:
     elif iid and state == "meta":
         href, note = f"/kino/manage/{int(iid)}", "Шукаємо роздачі"
     elif iid and state in ("downloading", "processing", "pending", "queued"):
-        href, note = f"/kino/manage/{int(iid)}", "Качається"
+        href, note = f"/kino/manage/{int(iid)}", "Готується" if state == "processing" else "Качається"
     elif iid and state == "error":
         href, note = f"/kino/manage/{int(iid)}", "Не вдалося скачати"
     else:

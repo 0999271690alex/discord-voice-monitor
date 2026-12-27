@@ -3234,9 +3234,11 @@ def item_status(it) -> tuple[str, int, bool]:
     stage = it["stage"] if "stage" in it.keys() else None
     if it["state"] == "processing":
         st = PROCESS_STAGE_UA.get(stage, "🔧 Готую до перегляду")
-    bar = it["state"] == "downloading"
+    bar = it["state"] == "downloading" or (it["state"] == "processing" and stage != "queued")
     if bar:
         st += f" {pct}%"
+    if it["state"] == "processing" and (it["eta"] or 0) > 0:          # оцінка воркера; 0 — ще невідомо
+        st += f" · ще ~{core.fmt_dur(max(it['eta'], 60))}"
     pk = pause_kind(it)
     if pk:                                                           # без emoji: ⏸ є не в усіх шрифтах Android/TV
         st = f"На паузі {pct}% · {PAUSE_TEXT[pk][0]}"
@@ -3244,7 +3246,7 @@ def item_status(it) -> tuple[str, int, bool]:
         if it["speed"]:
             st += f" · {it['speed'] / 2**20:.1f} МБ/с".replace(".", ",")
         if 0 < (it["eta"] or 0) < 8640000:
-            st += f" · ще ~{fmt_time(it['eta'])}"
+            st += f" · ще ~{core.fmt_dur(max(it['eta'], 60))}"
         elif not it["speed"]:
             st += " · чекаю сідів…"
     if it["state"] == "error" and it["error"]:

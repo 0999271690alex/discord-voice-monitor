@@ -19,7 +19,7 @@ def load(meta):
                                                   for t in n.targets))]
     db = types.SimpleNamespace(meta=lambda k: meta.get(k))
     import kino
-    ns = dict(kino=kino, PAUSE_TEXT=kino.PAUSE_TEXT, core=types.SimpleNamespace(db=db), json=json, asyncio=asyncio, _thr={"task": None, "last": 0.0},
+    ns = dict(kino=kino, PAUSE_TEXT=kino.PAUSE_TEXT, core=types.SimpleNamespace(db=db, fmt_dur=lambda s: f"{s}с"), json=json, asyncio=asyncio, _thr={"task": None, "last": 0.0},
               fmt_time=lambda s: f"{s}с", _throttle_loop=Mock())
     exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), str(source), "exec"), ns)
     return ns

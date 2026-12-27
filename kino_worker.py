@@ -185,7 +185,8 @@ def run_ffmpeg(cmd: list[str], dur: float, st: dict, base: float, share: float, 
                     mark[0] = time.monotonic()
                     if dur:
                         try:
-                            st["pct"] = round(base + share * min(1.0, int(line.split("=")[1]) / 1e6 / dur), 1)
+                            pct = round(base + share * min(1.0, int(line.split("=")[1]) / 1e6 / dur), 1)
+                            st["pct"] = max(st.get("pct", 0), pct)     # out_time на старті буває відʼємним
                         except ValueError:
                             pass
             code = p.wait()
@@ -212,6 +213,64 @@ def sub_label(rest: str, lang: str) -> str:
 
 BROWSER_AUDIO = {"aac", "mp3"}         # грають усі браузери без перегонки
 
+# ─── Загальний відсоток і «скільки лишилось» ────────────────────────────────
+# Вага кроку ≈ його відносний час; 1 = секунда фільму, коли відео копіюється.
+TRANSCODE_W = 8.0                      # перекодування на слабкому процесорі — у рази довше за копіювання
+SUB_W = 0.4                            # одна доріжка субтитрів: ffmpeg читає весь файл
+INTRO_W, OUTRO_W = 0.02, 0.04          # пошук заставки й кінцевих титрів
+NO_DUR = 2700.0                        # ffprobe не дав тривалість — рахуємо як типову серію
+
+
+def weights(info: dict) -> tuple[float, float]:
+    """Ваги кроків одного файлу: (прохід відео, одна доріжка субтитрів)."""
+    d = info["duration"] or NO_DUR
+    return d * (1.0 if info["vcodec"] in ("h264", "hevc") else TRANSCODE_W), d * SUB_W
+
+
+class Overall:
+    """st["pct"] росте по всіх файлах і кроках від 0 до 99 (100 — лише «done»). Кроки без власного прогресу
+    (субтитри, заставки) набирають свої відсотки за часом — їх дораховує status_view()."""
+
+    def __init__(self, st: dict, infos: list[dict]):
+        self.st, self.done = st, 0.0
+        self.search = sum(i["duration"] or NO_DUR for i in infos) if len(infos) > 1 else 0.0
+        self.total = self.search * (INTRO_W + OUTRO_W)
+        for i in infos:
+            video, sub = weights(i)
+            self.total += video + sub * sum(1 for x in i["subs"] if x["text"])
+        st["t0"] = time.monotonic()
+
+    def step(self, weight: float, timed: bool = False) -> tuple[float, float]:
+        """Почати наступний крок → (з якого відсотка, скільки відсотків він займає)."""
+        base, share = 99 * self.done / self.total, 99 * weight / self.total
+        self.done += weight
+        self.st["pct"] = max(self.st.get("pct", 0), round(base, 1))
+        if timed and base:                  # очікуваний час кроку — за темпом уже зробленого
+            now = time.monotonic()
+            self.st["timed"] = [base, share, now, share * (now - self.st["t0"]) / base]
+        else:
+            self.st.pop("timed", None)
+        return base, share
+
+
+def status_view(st: dict) -> dict:
+    """Відповідь /status: відсоток і eta — скільки ще секунд (0 — поки невідомо). Рахуємо в момент запиту:
+    поки витягуються субтитри, потік worker() стоїть у subprocess.run і сам нічого не оновить."""
+    out = dict(st)                          # копія: worker() пише в st паралельно
+    t0, timed = out.pop("t0", None), out.pop("timed", None)
+    out["eta"] = 0
+    if t0 is None or out.get("state") not in ("converting", "intro", "outro"):
+        return out
+    now, pct = time.monotonic(), out.get("pct") or 0
+    if timed:
+        base, share, start, expect = timed
+        x = (now - start) / expect if expect > 0 else 0
+        # довше, ніж чекали, — сповільнюємось, але не стоїмо й не доходимо до кінця кроку
+        pct = out["pct"] = max(pct, round(base + share * (x if x < 0.8 else 1 - 0.16 / x), 1))
+    if now - t0 >= 60 and pct >= 1:
+        out["eta"] = int((now - t0) * (100 - pct) / pct)
+    return out
+
 
 def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
     st = jobs[item_id] if st is None else st      # свій словник: /delete прибирає запис із jobs, поки ми працюємо
@@ -219,13 +278,19 @@ def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
     os.makedirs(out_root, exist_ok=True)
     files = []
     total = len(rels)
-    for n, rel in enumerate(rels):
+    infos = []
+    for n, rel in enumerate(rels):          # спершу всі ffprobe: без тривалостей і доріжок не порахувати відсоток
         check_cancel(st)
-        src = safe_join(DOWNLOADS, rel)
         st.update(state="probing", phase="probing", file=n + 1, files=total)
-        info = probe(src)
+        info = probe(safe_join(DOWNLOADS, rel))
         if item_id not in BIG and (info["width"] > MAX_WIDTH or info["height"] > 1600):
             raise RuntimeError(f"4K: {info['width']}×{info['height']} — беремо до 2K")
+        infos.append(info)
+    overall = Overall(st, infos)
+    for n, (rel, info) in enumerate(zip(rels, infos)):
+        check_cancel(st)
+        src = safe_join(DOWNLOADS, rel)
+        video_w, sub_w = weights(info)
         dst = os.path.join(out_root, str(n))
         shutil.rmtree(dst, ignore_errors=True)
         os.makedirs(dst)
@@ -255,8 +320,8 @@ def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
                 "-hls_segment_filename", os.path.join(dst, "s%v_%05d.m4s"),
                 "-var_stream_map", (vmap + " " + amap).strip(), os.path.join(dst, "p%v.m3u8")]
         check_cancel(st)
-        st.update(state="converting", phase="video")
-        run_ffmpeg(cmd, info["duration"], st, 100 * n / total, 100 / total * 0.9,
+        st.update(state="converting", phase="video", file=n + 1)
+        run_ffmpeg(cmd, info["duration"], st, *overall.step(video_w),
                    transcode=info["vcodec"] not in ("h264", "hevc"))
         fix_master(dst, [a["lang"] for a in audio], info["width"], info["height"], info["duration"])
         if info["vcodec"] in ("h264", "hevc"):          # копія потоку: дублі PTS після CRA ламають сегмент у Chrome
@@ -272,6 +337,7 @@ def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
         subs = []
         for j, s in enumerate(x for x in info["subs"] if x["text"]):
             vtt = os.path.join(dst, f"sub{j}.vtt")
+            overall.step(sub_w, timed=True)
             r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-map", f"0:{s['index']}", vtt], vtt, 600)
             if r.returncode == 0:
                 subs.append({"file": f"sub{j}.vtt", "lang": s["lang"], "label": label(s, j + 1)})
@@ -290,10 +356,12 @@ def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
                       "audio": [{"i": i, "lang": a["lang"], "label": label(a, i + 1)} for i, a in enumerate(audio)],
                       "subs": subs})
     check_cancel(st)
+    overall.step(overall.search * INTRO_W, timed=True)
     try:
         find_intros(out_root, files, st)
     except Exception:  # noqa: BLE001 — без заставки теж можна дивитись
         pass
+    overall.step(overall.search * OUTRO_W, timed=True)
     try:
         find_outros(out_root, files, st)
     except Exception:  # noqa: BLE001
@@ -875,7 +943,7 @@ class H(BaseHTTPRequestHandler):
         args = dict(p.split("=", 1) for p in qs.split("&") if "=" in p)
         try:
             if path == "/status":
-                self.reply(200, jobs.get(safe_id(args.get("id", "")), {"state": "unknown"}))
+                self.reply(200, status_view(jobs.get(safe_id(args.get("id", "")), {"state": "unknown"})))
             elif path == "/disk":
                 self.reply(200, {"downloads": du(DOWNLOADS), "library": du(LIBRARY),
                                  "free": shutil.disk_usage(ROOT).free})

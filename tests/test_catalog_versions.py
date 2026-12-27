@@ -28,7 +28,7 @@ def load_functions(ready_groups):
 def row(i, guild=1, kind="movie", tmdb=7, state="ready", group=None, title="", release="", poster=None):
     return {"id": i, "guild_id": guild, "kind": kind, "tmdb_id": tmdb, "state": state,
             "hash": group or str(i), "year": 2024, "pct": .9, "meta": {"files": []},
-            "title": title, "release": release, "poster": poster}
+            "title": title, "release": release, "poster": poster, "stage": None}
 
 
 class CatalogSeriesTests(unittest.TestCase):
