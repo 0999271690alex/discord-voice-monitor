@@ -120,10 +120,10 @@ def _load_static() -> dict[str, tuple[bytes, str, str]]:
         if name == "app2.css":
             data += b"\n" + _bar_classes().encode()
         out[name] = (data, ctype + "; charset=utf-8", hashlib.sha256(data).hexdigest()[:10])
-    for name in ("unbounded-cyr.woff2", "unbounded-lat.woff2", "onest-cyr.woff2", "onest-lat.woff2"):
+    for name in ("unbounded-cyr.woff2", "unbounded-lat.woff2", "onest-cyr.woff2", "onest-lat.woff2", "kino-icon.png"):
         with open(os.path.join(STATIC, name), "rb") as f:
             data = f.read()
-        out[name] = (data, "font/woff2", hashlib.sha256(data).hexdigest()[:10])
+        out[name] = (data, "image/png" if name.endswith(".png") else "font/woff2", hashlib.sha256(data).hexdigest()[:10])
     return out
 
 
@@ -481,6 +481,12 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
     body_open = '<body class="stats-mono">' if mono else ('<body class="stats-head">' if head_only else "<body>")
     fonts = ('<link rel="preload" href="/static/onest-cyr.woff2" as="font" type="font/woff2" crossorigin>'
              '<link rel="preload" href="/static/unbounded-cyr.woff2" as="font" type="font/woff2" crossorigin>')
+    if active == "/kino":   # вкладки Кінозалу — зі значком програми «Кінозал» (він же для «На головний екран»)
+        icon = (f'<link rel="icon" type="image/png" href="{asset("kino-icon.png")}">\n'
+                f'<link rel="apple-touch-icon" href="{asset("kino-icon.png")}">')
+    else:
+        icon = ("<link rel=\"icon\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E"
+                "%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%8A%3C/text%3E%3C/svg%3E\">")
     doc = f"""<!DOCTYPE html>
 <html lang="uk">
 <head>
@@ -491,7 +497,7 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
 <meta name="description" content="Статистика Discord-серверу: час у войсі, лідерборди, рекорди.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#121110">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%8A%3C/text%3E%3C/svg%3E">
+{icon}
 <link rel="preconnect" href="https://cdn.discordapp.com">{fonts}
 <link rel="stylesheet" href="{asset("app2.css")}">{mono_css}
 {scripts}
