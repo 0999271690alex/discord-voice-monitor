@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -747,6 +748,7 @@ def du(path: str) -> int:
 
 
 JACKETT_TOLOKA = os.path.expanduser("~/.config/Jackett/Indexers/toloka.json")
+JACKETT_SERVER = os.path.expanduser("~/.config/Jackett/ServerConfig.json")
 
 
 RE_VOICE = re.compile(r"(?:озвуч\w*|переклад\w*|дубляж\w*)\s*:\s*(.+)", re.I)
@@ -873,8 +875,48 @@ RE_RATING = re.compile(r'Рейтинг:</b>&nbsp;\(<span class="seedsmall">([^<
 
 _ME: dict = {}
 
+RELOGIN_EVERY = 300                     # Толока обмежує часті запити — вхід поновлюємо не частіше
+_relogin_lock = threading.Lock()
+_relogin_at = 0.0                       # коли почали останній пошук
+_relogin_done = 0.0                     # коли він успішно закінчився
+
+
+def jackett_relogin(since: float) -> bool:
+    """Вхід на Толоку тримає Jackett і поновлює його, коли щось шукає. True — можна пробувати ще раз."""
+    global _relogin_at, _relogin_done
+    with _relogin_lock:
+        if _relogin_done > since:       # поки чекали на замок, інший запит уже поновив
+            return True
+        if time.time() - _relogin_at < RELOGIN_EVERY:
+            return False
+        _relogin_at = time.time()
+        try:
+            with open(JACKETT_SERVER, encoding="utf-8") as f:
+                cfg = json.load(f)
+            # cache=false: інакше Jackett віддасть відповідь із памʼяті й на Толоку не піде
+            q = urllib.parse.urlencode({"apikey": cfg["APIKey"], "t": "search", "q": "кіно", "cache": "false"})
+            url = f"http://127.0.0.1:{cfg.get('Port') or 9117}/api/v2.0/indexers/toloka/results/torznab/api?{q}"
+            with urllib.request.urlopen(url, timeout=40) as r:
+                r.read()
+        except (OSError, ValueError, KeyError) as e:
+            print(f"kino worker: не вдалося поновити вхід на Толоку: {type(e).__name__}", flush=True)
+            return False
+        _relogin_done = time.time()
+        return True
+
 
 def toloka_me() -> dict:
+    """Статистика акаунта; вхід прострочився — один раз поновлюємо й пробуємо ще."""
+    since = time.time()
+    try:
+        return _toloka_stats()
+    except RuntimeError as e:
+        if str(e) != "login" or not jackett_relogin(since):
+            raise
+        return _toloka_stats()
+
+
+def _toloka_stats() -> dict:
     """Статистика акаунта кіноклубу на Толоці — з його Torrent-профілю (лічильник у шапці сайту показує 0, хоча
     трекер усе рахує): роздано, бонус за сідування, скачано, рейтинг; плюс те саме за сьогодні."""
     cfg = {x["id"]: x for x in json.load(open(JACKETT_TOLOKA, encoding="utf-8"))}
@@ -959,6 +1001,8 @@ class H(BaseHTTPRequestHandler):
                 self.reply(404, {"error": "not found"})
         except (ValueError, OSError) as e:
             self.reply(400, {"error": str(e)[:300]})
+        except RuntimeError as e:           # «login» тощо від Толоки: відповідь з помилкою, а не обірваний звʼязок
+            self.reply(502, {"error": str(e)[:300]})
 
     def do_POST(self):  # noqa: N802
         if not self.authed():

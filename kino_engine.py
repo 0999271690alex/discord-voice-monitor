@@ -454,8 +454,9 @@ CLEAN_KEY = "kinoclean:"    # meta: файли видаленого запису
 CLEAN_RETRY = 300           # с між спробами
 
 
-async def remove(db, iid: int) -> None:
-    """Прибрати з кінозалу одразу; файли — зараз, а якщо qBittorrent чи воркер мовчить, то пізніше (cleanup_pending)."""
+async def remove(db, iid: int, down: set | None = None) -> None:
+    """Прибрати з кінозалу одразу; файли — зараз, а якщо qBittorrent чи воркер мовчить, то пізніше (cleanup_pending).
+    down — спільний набір, коли видаляють кілька записів поспіль: хто вже не відповів, того вдруге не чекаємо."""
     rows = db.q("SELECT * FROM kino_items WHERE id=?", (iid,))
     if not rows:
         return
@@ -464,7 +465,7 @@ async def remove(db, iid: int) -> None:
     todo = {"hash": it["hash"], "torrent": bool(it["hash"]), "worker": True, "at": now(), "next": now() + CLEAN_RETRY}
     db.set_meta(f"{CLEAN_KEY}{iid}", json.dumps(todo))       # спершу запамʼятати: переживе й падіння процесу
     db.x("UPDATE kino_items SET state='removed', seeding=0 WHERE id=?", (iid,))
-    await _cleanup(db, iid, todo)
+    await _cleanup(db, iid, todo, down=down)
 
 
 async def _cleanup(db, iid: int, todo: dict, retry: bool = False, down: set | None = None) -> None:

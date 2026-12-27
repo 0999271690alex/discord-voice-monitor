@@ -3724,6 +3724,13 @@ async def kino_manage_start(request: Request, iid: int):
     return RedirectResponse(f"/kino/manage/{iid}", status_code=303)
 
 
+async def drop_item(uid: int, iid: int, down: set | None = None) -> None:
+    """Видалити один запис (і його файли) — спільне для /kino/manage і «Що видалити?». Права перевіряє той, хто кличе."""
+    await kino_engine.remove(core.db, iid, down)
+    core.db.x("UPDATE kino_items SET channel_id=NULL WHERE id=? AND channel_id=-1", (iid,))
+    core.log.info("kino: %s deleted item %s via site", uid, iid)
+
+
 @app.post("/kino/manage/{iid:int}/delete")
 async def kino_manage_delete(request: Request, iid: int):
     user, deny = await kgate(request)
@@ -3734,10 +3741,8 @@ async def kino_manage_delete(request: Request, iid: int):
     if form is not None and it and not can_delete(user["id"], it):
         flash(request, NO_DELETE)
     elif form is not None and it and it["guild_id"] == W.guild_id():
-        await kino_engine.remove(core.db, iid)
-        core.db.x("UPDATE kino_items SET channel_id=NULL WHERE id=? AND channel_id=-1", (iid,))
+        await drop_item(user["id"], iid)
         flash(request, f"🗑️ Видалено: {it['title']}")
-        core.log.info("kino: %s deleted item %s via site", user["id"], iid)
     back = (form or {}).get("back", [""])
     back = back[0] if isinstance(back, list) and back else ""
     return RedirectResponse(back if back in ("/kino", "/kino/space") else "/kino/manage", status_code=303)
@@ -3845,7 +3850,8 @@ def del_form(it, tok: str, back: str, cls: str, label: str) -> str:
         return ""
     """Кнопка «видалити» (POST з CSRF; підтвердження питає kino.js)."""
     aria = f' aria-label="Видалити {esc(it["title"])}" title="Видалити"' if label == "🗑️" else ""
-    return (f'<form method="post" action="/kino/manage/{it["id"]}/delete" class="k-del">'
+    return (f'<form method="post" action="/kino/manage/{it["id"]}/delete" class="k-del" '
+            f'data-confirm="{esc(kinonew.delete_confirm(it))}">'
             f'<input type="hidden" name="csrf" value="{esc(tok)}"><input type="hidden" name="back" value="{esc(back)}">'
             f'<button type="submit" class="{cls}"{aria}>{label}</button></form>')
 

@@ -518,6 +518,40 @@ def season_of(it) -> int | None:
     return int(m.group(1) or m.group(2)) if m else None
 
 
+_NAMED_SEASONS = re.compile(r"(?:сезон[иі]?|seasons?)\D{0,3}(\d{1,2})(?:[-–—](\d{1,2}))?(?!\d)"
+                            r"|\bS(\d{1,2})(?:[-–—]S?(\d{1,2}))?\b", re.I)
+
+
+def release_seasons(records) -> list[int]:
+    """Сезони, які справді є в записах: за файлами, а поки їх нема — за назвою роздачі. Для підписів, за якими
+    видаляють: збірка «Сезони 1-3» не має називатись «Сезон 1»."""
+    found: set[int] = set()
+    for r in records:
+        names = [f.get("src") or "" for f in K.meta_of(r).get("files") or [] if isinstance(f, dict)]
+        if r["state"] != "ready" or not names:     # у готового після видалення сезону його назви лишаються у files
+            try:
+                names += [f.get("name") or "" for f in json.loads(r["files"] or "[]")]
+            except (ValueError, TypeError, AttributeError):
+                pass
+        seasons = {kino.episode_of(n)[0] for n in names} - {None}
+        if not seasons:
+            m = _NAMED_SEASONS.search(r["release"] or "")
+            if m:
+                first = int(m.group(1) or m.group(3))
+                seasons = set(range(first, int(m.group(2) or m.group(4) or first) + 1)) or {first}
+        found |= seasons
+    return sorted(found)
+
+
+def seasons_label(seasons: list[int]) -> str:
+    if not seasons:
+        return ""
+    if len(seasons) == 1:
+        return f"Сезон {seasons[0]}"
+    first, last = seasons[0], seasons[-1]
+    return f"Сезони {first}–{last}" if last - first + 1 == len(seasons) else "Сезони " + ", ".join(map(str, seasons))
+
+
 def _catalog_groups(gid: int, kind: str | None = None, loading: bool = False) -> list[tuple[dict, list]]:
     """Фільми з однаковим TMDB і серіали з однаковою назвою (інші сезони, інші релізи) — одна картка."""
     grouped: list[tuple[dict, list]] = []
@@ -1385,7 +1419,7 @@ async def kino_rating(request: Request, p: str = "week"):
         except (kino.KinoError, httpx.HTTPError, ValueError, asyncio.TimeoutError) as e:
             core.log.warning("kino rating: qBittorrent не відповів: %r", e)
         try:
-            tl = await asyncio.wait_for(kino.worker("GET", "/toloka_me", c), 6)
+            tl = await asyncio.wait_for(kino.worker("GET", "/toloka_me", c), 15)   # вхід поновлюється — це ~10 с
         except (kino.KinoError, httpx.HTTPError, asyncio.TimeoutError) as e:
             tl = {"error": str(e) or "timeout"}
     mine = [t for t in ts if kino_engine.SEED_TAG in (t.get("tags") or "").split(", ")]
@@ -2563,24 +2597,27 @@ def calm(body: str, bd: str | None = None) -> str:
     return body
 
 
-def film_versions(it) -> str:
-    """Доступні релізи того самого фільму. Версії однакової тривалості (±2 с) діляться кімнатою «Разом» і прогресом
-    (див. kinoweb.version_group); з іншою тривалістю (режисерська тощо) — окремі, кожна зі своєю кімнатою й прогресом."""
+def _film_variants(it) -> list:
+    """Релізи того самого фільму в порядку «Версія N»: по запису на роздачу (за відкриту роздачу — вона сама)."""
     if it["kind"] != "movie" or not it["tmdb_id"]:
-        return ""
+        return []
+    states = ("ready", "downloading", "processing")
     rows = core.db.q(
         "SELECT * FROM kino_items WHERE guild_id=? AND kind='movie' AND tmdb_id=? "
         "AND state IN ('ready','downloading','processing') ORDER BY id",
         (it["guild_id"], it["tmdb_id"]),
     )
     # Одна роздача може мати кілька записів — це не різні версії.
-    current_key = kino_engine.group_key(it)
-    by_group = {current_key: it}
+    by_group = {kino_engine.group_key(it): it} if it["state"] in states else {}
     for row in rows:
-        key = kino_engine.group_key(row)
-        if key not in by_group:
-            by_group[key] = row
-    variants = sorted(by_group.values(), key=lambda row: row["id"])
+        by_group.setdefault(kino_engine.group_key(row), row)
+    return sorted(by_group.values(), key=lambda row: row["id"])
+
+
+def film_versions(it) -> str:
+    """Доступні релізи того самого фільму. Версії однакової тривалості (±2 с) діляться кімнатою «Разом» і прогресом
+    (див. kinoweb.version_group); з іншою тривалістю (режисерська тощо) — окремі, кожна зі своєю кімнатою й прогресом."""
+    variants = _film_variants(it)
     if len(variants) < 2:
         return ""
     result = []
@@ -2614,26 +2651,34 @@ def film_versions(it) -> str:
             '<p>Для спільного перегляду оберіть однакову версію.</p></nav>')
 
 
-def series_parts(it) -> str:
-    """Інші готові записи цього ж серіалу (сезони, релізи) — щоб з однієї картки каталогу дійти до всіх."""
+def _series_variants(it) -> tuple[list, bool]:
+    """Готові релізи того самого серіалу з підписами, як на сторінці серіалу: [(запис, «Сезон N» чи «Версія N»)],
+    і чи це сезони."""
     if it["kind"] != "series" or not series_key(it):
-        return ""
+        return [], False
     key = series_key(it)
     own_ids, own_years = {it["tmdb_id"]} - {None}, {_title_year(it)} - {None}
     rows = [r for r in core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND kind='series' AND state='ready' ORDER BY id",
                                  (it["guild_id"],))
             if series_key(r) == key and same_series(own_ids, own_years, r)]
-    by_group = {kino_engine.group_key(it): it}
+    by_group = {kino_engine.group_key(it): it} if it["state"] == "ready" else {}
+    records: dict = {}
     for r in rows:
         by_group.setdefault(kino_engine.group_key(r), r)
-    parts = sorted(by_group.values(), key=lambda r: (season_of(r) or 99, r["id"]))
+        records.setdefault(kino_engine.group_key(r), []).append(r)
+    seasons = {g: release_seasons(records.get(g) or [r]) for g, r in by_group.items()}
+    order = sorted(by_group, key=lambda g: (seasons[g] or [99], by_group[g]["id"]))
+    by_season = all(seasons.values()) and sum(map(len, seasons.values())) == len({n for s in seasons.values() for n in s})
+    return [(by_group[g], seasons_label(seasons[g]) if by_season else f"Версія {n}") for n, g in enumerate(order, 1)], by_season
+
+
+def series_parts(it) -> str:
+    """Інші готові записи цього ж серіалу (сезони, релізи) — щоб з однієї картки каталогу дійти до всіх."""
+    parts, by_season = _series_variants(it)
     if len(parts) < 2:
         return ""
-    seasons = [season_of(r) for r in parts]
-    by_season = None not in seasons and len(set(seasons)) == len(seasons)
     links = []
-    for n, r in enumerate(parts, 1):
-        label = f"Сезон {season_of(r)}" if by_season else f"Версія {n}"
+    for r, label in parts:
         title = f' title="{esc(r["release"])}"' if r["release"] else ""
         if r["id"] == it["id"]:
             links.append(f'<span class="kn-version kn-version-current" aria-current="page"{title}>{esc(label)}</span>')
@@ -2641,6 +2686,217 @@ def series_parts(it) -> str:
             links.append(f'<a class="kn-version kn-btn kn-ghost" href="/kino/{r["id"]}"{title}>{esc(label)}</a>')
     return ('<nav class="kn-versions" aria-label="Сезони серіалу"><span class="kn-versions-title">'
             f'{"Сезони" if by_season else "Інші версії"}</span><div class="kn-version-list">{"".join(links)}</div></nav>')
+
+
+# ─── Видалення: один реліз чи все ──────────────────────────────────────────
+
+_REL_STATUS = {"meta": "Беру список файлів", "choosing": "Чекає вибору серій", "downloading": "Завантажується",
+               "processing": "Готується", "error": "Помилка"}
+
+
+def _same_title(it, r) -> bool:
+    """Чи належить запис r із тієї ж роздачі до назви it. Фільм — лише той самий фільм: у збірці з однієї роздачі
+    бувають інші, їх не чіпаємо. Серіал — усі серійні записи роздачі (сторінка показує їх разом)."""
+    if r["id"] == it["id"]:
+        return True
+    if r["kind"] != it["kind"]:
+        return False
+    if it["kind"] == "series":
+        return True
+    if it["tmdb_id"] and r["tmdb_id"]:
+        return r["tmdb_id"] == it["tmdb_id"]
+    return r["title"] == it["title"]
+
+
+def title_releases(it) -> list[dict]:
+    """Релізи (роздачі) цієї назви, що ще є в кінозалі. Спершу пронумеровані, як на сторінці фільму, далі решта
+    (качається, помилка…). Реліз: id, label, status, current, release, size і rows — УСІ його записи."""
+    rows = core.db.q("SELECT * FROM kino_items WHERE guild_id=? AND state!='removed' ORDER BY id", (it["guild_id"],))
+    mine = []
+    if it["kind"] == "movie" and it["tmdb_id"]:
+        mine = [r for r in rows if r["kind"] == "movie" and r["tmdb_id"] == it["tmdb_id"]]
+    elif it["kind"] == "series" and series_key(it):
+        key, own_ids, own_years = series_key(it), {it["tmdb_id"]} - {None}, {_title_year(it)} - {None}
+        mine = [r for r in rows if r["kind"] == "series" and series_key(r) == key and same_series(own_ids, own_years, r)]
+        if not own_ids and len({r["tmdb_id"] for r in mine} - {None}) > 1:    # під одною назвою два різні серіали —
+            mine = [r for r in mine if not r["tmdb_id"]]                      # чужий не чіпаємо
+    current = kino_engine.group_key(it)
+    keys = {current} | {kino_engine.group_key(r) for r in mine}
+    groups: dict = {}                                                         # у порядку найстаршого запису
+    for r in rows:
+        if kino_engine.group_key(r) in keys and _same_title(it, r):
+            groups.setdefault(kino_engine.group_key(r), []).append(r)
+    pairs = (_series_variants(it)[0] if it["kind"] == "series"
+             else [(r, f"Версія {n}") for n, r in enumerate(_film_variants(it), 1)])
+    numbered = {kino_engine.group_key(r): (r, name) for r, name in pairs}
+    out = []
+    for k in [*(k for k in numbered if k in groups), *(k for k in groups if k not in numbered)]:
+        recs = groups[k]
+        rep, number = numbered.get(k) or (next((r for r in recs if r["state"] == "ready"), None)
+                                          or next((r for r in recs if r["state"] != "error"), recs[0]), "")
+        if len(pairs) < 2 or not number.startswith("Версія"):   # номер — лише той, що є на сторінці фільму
+            number = ""
+        seasons = seasons_label(release_seasons(recs)) if rep["kind"] == "series" else ""   # усі записи, не лише готові
+        name = " · ".join(x for x in (number, seasons) if x)
+        size = (sum(r["size"] or 0 for r in recs if r["state"] != "error") if rep["kind"] == "series" else 0) or rep["size"] or 0
+        tail = " · ".join(x for x in (K.version_quality(rep), kino.gb(size) if size else "") if x)
+        status = _REL_STATUS.get(rep["state"], "")
+        if rep["kind"] == "series" and rep["state"] == "ready" and any(r["state"] in kino_engine.ACTIVE for r in recs):
+            status = "Докачуються серії"
+        out.append({"id": rep["id"], "label": f"{name}: {tail}" if name else tail, "status": status,
+                    "desc": " · ".join(x for x in (seasons, tail) if x),     # без номера: після видалення вони зсуваються
+                    "current": k == current and it["state"] != "removed", "release": rep["release"] or "",
+                    "size": size, "rows": recs})
+    return out
+
+
+def _may_delete(rel: dict) -> bool:
+    return all(K.can_delete(K.VIEWER.get(), x) for x in rel["rows"])
+
+
+def _release_home(releases: list, iid: int) -> str:
+    """Куди вести: на відкриту сторінку, якщо її запис лишився, інакше на інший реліз; нічого не лишилось — /kino."""
+    rows = [x for r in releases for x in r["rows"]]
+    ready = [x for x in rows if x["state"] == "ready"]
+    pool = ready or rows
+    if not pool:
+        return "/kino"
+    x = next((x for x in pool if x["id"] == iid), pool[0])
+    return f"/kino/{x['id']}" if ready else f"/kino/manage/{x['id']}"
+
+
+def _plain_title(it) -> str:
+    """Назва без «(Сезон 3)»: у перепитуванні вона не має звужувати те, що насправді зітреться."""
+    title = it["title"] or ""
+    if it["kind"] != "series":
+        return title
+    return re.sub(r"\s*[\(\[][^)\]]*(?:сезон|season)[^)\]]*[\)\]]", "", title, flags=re.I).strip() or title
+
+
+def delete_confirm(it) -> str:
+    """Перепитування для одного запису: назва, а в серіалу — які саме сезони в ньому."""
+    seasons = seasons_label(release_seasons([it])) if it["kind"] == "series" else ""
+    return f"Видалити «{_plain_title(it)}»{f' ({seasons.lower()})' if seasons else ''} з кінозалу? Файли зітруться."
+
+
+def _release_form(iid: int, tok: str, what, confirm: str, cls: str, label: str, extra: str = "", aria: str = "") -> str:
+    """POST /kino/{iid}/delete; перед відправленням перепитують data-confirm (kino.js, на ТВ — вікно з kino2.js)."""
+    named = f' aria-label="{esc(aria)}"' if aria else ""
+    return (f'<form method="post" action="/kino/{iid}/delete" class="k-del" data-confirm="{esc(confirm)}">'
+            f'<input type="hidden" name="csrf" value="{esc(tok)}"><input type="hidden" name="what" value="{what}">{extra}'
+            f'<button type="submit" class="{cls}"{named}>{label}</button></form>')
+
+
+def delete_entry(it, tok: str) -> str:
+    """«Видалити з кінозалу» в «⋯». Кілька релізів — сторінка «Що видалити?». Один реліз з одним записом — як було.
+    Один реліз з кількох записів (серіал з докачаними серіями) — прибираємо всі його записи."""
+    releases = title_releases(it)
+    label = bico("trash") + "Видалити з кінозалу"
+    if sum(len(r["rows"]) for r in releases) < 2:
+        return K.del_form(it, tok, "/kino", "kn-mi kn-danger", label)
+    if len(releases) > 1:
+        if not any(_may_delete(r) for r in releases):
+            return ""
+        return f'<div class="k-del"><a class="kn-mi kn-danger" href="/kino/{it["id"]}/delete">{label}…</a></div>'
+    if not _may_delete(releases[0]):
+        return ""
+    title = _plain_title(it)                      # what=id, не all: додану тим часом версію не зачепить
+    confirm = (f"Видалити з кінозалу всі серії «{title}»? Файли зітруться." if it["kind"] == "series"
+               else f"Видалити «{title}» з кінозалу? Файли зітруться.")
+    return _release_form(it["id"], tok, it["id"], confirm, "kn-mi kn-danger", label)
+
+
+@app.get("/kino/{iid:int}/delete", response_class=HTMLResponse)
+async def kino_delete_pick(request: Request, iid: int):
+    """«Що видалити?»: кнопка на кожен реліз і «Видалити все». Звичайні форми, без нового JS."""
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    if on_tv():                                   # з телевізора не видаляють: кнопки там сховані
+        return RedirectResponse(f"/kino/{iid}", status_code=303)
+    it = K.item(iid)
+    releases = title_releases(it) if it else []
+    if not releases:
+        return K.kpage("Не знайшлося", W.empty("Такого фільму вже немає.", "🎞️"), user, status=404)
+    tok, title = K.csrf_token(request), _plain_title(it)
+    items, allowed = [], []
+    for r in releases:
+        allowed.append(_may_delete(r))
+        button = ""
+        if allowed[-1]:
+            what = r["label"].replace("Якість невідома", "якість невідома")
+            confirm = (f"Видалити з кінозалу лише одну роздачу «{title}» ({what})? Інші лишаться. Файли зітруться."
+                       if len(releases) > 1 else f"Видалити «{title}» з кінозалу? Файли зітруться.")
+            button = _release_form(iid, tok, r["id"], confirm, "kn-btn kn-ghost kn-danger", bico("trash") + "Видалити",
+                                   aria=f"Видалити: {r['label']}")
+        items.append(f'<li class="kn-delrow"><div class="kn-deltx"><b>{esc(r["label"])}</b>'
+                     + ('<small class="kn-delcur">Зараз відкрито</small>' if r["current"] else "")
+                     + (f'<small>{r["status"]}</small>' if r["status"] else "")
+                     + (f'<span class="kn-cs">{esc(r["release"])}</span>' if r["release"] else "")
+                     + f'</div>{button}</li>')
+    every = ""
+    if len(releases) > 1 and all(allowed):
+        total = sum(r["size"] for r in releases)
+        many, size = plural(len(releases), "роздача", "роздачі", "роздач"), kino.gb(total) if total else ""
+        seen = ",".join(str(x["id"]) for r in releases for x in r["rows"])
+        every = _release_form(
+            iid, tok, "all",
+            f"Видалити «{title}» з кінозалу повністю — усі {many}{f' ({size})' if size else ''}? Файли зітруться.",
+            "kn-btn kn-ghost kn-danger", bico("trash") + f"Видалити все ({many}{f' · {size}' if size else ''})",
+            f'<input type="hidden" name="seen" value="{seen}">')
+    note = ("" if all(allowed) else f'<p class="kn-hint">{K.NO_DELETE}</p>' if not any(allowed)
+            else '<p class="kn-hint">🍿 З роллю Кінолох видалити можна лише додане тобою й ще не готове. '
+                 'Решту попроси видалити когось із кіноклубу.</p>')
+    if len(releases) > 1:
+        note = '<p class="kn-hint">Кожен рядок — окрема роздача.</p>' + note
+    head = _head("Що видалити?", esc(title + (f" ({it['year']})" if it["year"] else "")))
+    body = (K.take_flash(request) + head + note + f'<ul class="kn-dellist">{"".join(items)}</ul><div class="kn-delacts">{every}'
+            f'<a class="kn-btn kn-ghost" href="{_release_home(releases, iid)}">Скасувати</a></div>')
+    return K.kpage("Що видалити?", body, user)
+
+
+@app.post("/kino/{iid:int}/delete")
+async def kino_delete_releases(request: Request, iid: int):
+    """what=all або id запису з релізу. Релізи рахуємо наново з iid — видаляємо лише записи з цього списку.
+    «Все» — лише коли з часу відкриття сторінки не додали нової роздачі (seen — записи, які на ній були)."""
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    form = await K.post_form(request)
+    it = K.item(iid)
+    if not it:
+        return RedirectResponse(f"/kino/{iid}", status_code=303)
+    chooser = f"/kino/{iid}/delete"
+    if form is None:
+        K.flash(request, "Не вдалося видалити — онови сторінку й спробуй ще раз.")
+        return RedirectResponse(chooser, status_code=303)
+    releases = title_releases(it)
+    what = (form.get("what") or [""])[0]
+    picked = releases if what == "all" else [r for r in releases if any(str(x["id"]) == what for x in r["rows"])]
+    if not picked:
+        K.flash(request, "Цю роздачу вже прибрали.")
+        return RedirectResponse(chooser if releases else "/kino", status_code=303)
+    if what == "all":
+        seen = set((form.get("seen") or [""])[0].split(","))
+        if any(all(str(x["id"]) not in seen for x in r["rows"]) for r in releases):
+            K.flash(request, "Тим часом додали ще одну роздачу — перевір список і натисни ще раз.")
+            return RedirectResponse(chooser, status_code=303)
+    if not all(_may_delete(r) for r in picked):
+        K.flash(request, K.NO_DELETE)
+        return RedirectResponse(_release_home(releases, iid), status_code=303)
+    down: set = set()                                  # qBittorrent чи воркер мовчить — чекаємо його лише раз на все
+    for r in picked:
+        for x in r["rows"]:
+            await K.drop_item(user["id"], x["id"], down)
+    title = _plain_title(it)
+    if len(releases) < 2:
+        K.flash(request, f"🗑️ Видалено: {title}")
+    elif what == "all":
+        K.flash(request, f"🗑️ Видалено «{title}» повністю — {plural(len(picked), 'роздача', 'роздачі', 'роздач')}.")
+    else:
+        K.flash(request, f"🗑️ Видалено одну роздачу «{title}» ({picked[0]['desc']}). Інші лишилися.")
+    after = "/kino" if what == "all" else _release_home(title_releases(K.item(iid)), iid)
+    return RedirectResponse(after, status_code=303)
 
 
 def series_tracking(it, tok: str = "") -> str:
@@ -2750,7 +3006,7 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
             + (f'<a class="kn-mi" href="/kino/{iid}/releases">{bico("search")}Інші роздачі</a>' if not series else "")
             + f'<a class="kn-mi" href="/kino/quality">{bico("help")}Що означає якість</a>'
             + REPORT_BTN
-            + K.del_form(it, tok, "/kino", "kn-mi kn-danger", bico("trash") + "Видалити з кінозалу"))
+            + delete_entry(it, tok))
     pill = ('<span class="kn-pill kn-pills2">🌱 Ще й на роздачі</span>' if hold else "")
     if tv:                                             # ТВ: банер як був (без змін)
         facts = (kinotmdb.facts(tm) if tm else "") + f'<p class="kn-facts">{" · ".join(sub)}</p>'

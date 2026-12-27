@@ -31,8 +31,8 @@ class Database:
 
 def load_render(db):
     tree = ast.parse((Path(__file__).resolve().parents[1] / "kinonew.py").read_text(encoding="utf-8"))
-    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "film_versions")
-    module = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_film_variants", "film_versions")]
+    module = ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[]))
     namespace = {"core": SimpleNamespace(db=db), "kino": kino, "kino_engine": kino_engine,
                  "K": SimpleNamespace(meta_of=lambda row: json.loads(row["meta"]),
                                       quality=lambda f: "1080p" if f.get("width", 0) >= 1600 else "?"),
