@@ -647,9 +647,10 @@ function kinoSeekSteps(seekBy) {
       }
     });
   }
+  var stepAt = -1e9;                                    // крок стрілкою чи кнопкою телефона: у кімнату йде завжди, хоч і короткий
   var seekStep = kinoSeekSteps(function (delta) {
     var end = isFinite(v.duration) && v.duration > 0 ? v.duration : dur0;
-    if (v.readyState && end > 0) v.currentTime = Math.max(0, Math.min(v.currentTime + delta, end));
+    if (v.readyState && end > 0) { stepAt = performance.now(); v.currentTime = Math.max(0, Math.min(v.currentTime + delta, end)); }
   });
   // клавіші в плеєрі: пробіл (і k) — пауза/далі, ← — назад на 5 с, → — вперед на 15 с; працює з будь-якого місця сторінки, навіть якщо фокус лишився на кнопці чи посиланні
   document.addEventListener('keydown', function (e) {
@@ -959,7 +960,8 @@ function kinoSeekSteps(seekBy) {
       jumping = false;                                  // й стрибок свіжий: інакше це справжня перемотка людини
       if (performance.now() - lastJump < 8000 && Math.abs(v.currentTime - jumpTo) < 2.5) return;
     }
-    if (room && st && Math.abs(v.currentTime - expected()) > 1.5) local('seek');
+    var step = performance.now() - stepAt < 15000; stepAt = -1e9;
+    if (room && st && (step || Math.abs(v.currentTime - expected()) > 1.5)) local('seek');
   });
 
   setInterval(function () {             // підгонка: якщо розійшлись — плавно або стрибком
@@ -1933,7 +1935,9 @@ function kinoSeekSteps(seekBy) {
   box.className = 'k-oldapp-box';
   var h = document.createElement('h2'); h.id = 'koldt'; h.textContent = '⬆️ Є нова версія програми';
   var p = document.createElement('p');
-  p.textContent = 'У тебе стара версія програми. У ній не працює спільна швидкість перегляду, і поки ти в кімнаті, іншим теж не вдасться її змінити. Оновлення займе кілька хвилин, вхід і прогрес збережуться.';
+  p.textContent = mine < 17    // спільна швидкість є з 2.6 (17): новішим програмам про неї не кажемо
+    ? 'У тебе стара версія програми. У ній не працює спільна швидкість перегляду, і поки ти в кімнаті, іншим теж не вдасться її змінити. Оновлення займе кілька хвилин, вхід і прогрес збережуться.'
+    : 'Оновлення займе кілька хвилин, вхід і прогрес збережуться.';
   var upd = document.createElement('a');
   upd.className = 'btn'; upd.href = '/kino/app'; upd.textContent = 'Оновити програму';
   var go = document.createElement('button');

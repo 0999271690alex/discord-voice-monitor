@@ -634,7 +634,9 @@ public class PlayerActivity extends Activity {
         public void onPositionDiscontinuity(Player.PositionInfo o, Player.PositionInfo nw, int reason) {
             if (reason != Player.DISCONTINUITY_REASON_SEEK) return;
             if (ownSeeks > 0) { ownSeeks--; return; }
-            if (st != null && Math.abs(pos() - expected()) > 1.5) local("seek");
+            // Крок назад на 5 с: пристрій, що трохи випередив кімнату, після нього все ще «поруч» з нею —
+            // тому шлемо перемотку й за довжиною самого стрибка
+            if (st != null && (Math.abs(pos() - expected()) > 1.5 || Math.abs(nw.positionMs - o.positionMs) > 1500)) local("seek");
         }
 
         @Override
