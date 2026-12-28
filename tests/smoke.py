@@ -186,10 +186,10 @@ def main() -> None:
         if "kn-favtabs" not in fv or not m3:
             fails.append("/kino/fav: нема вкладок Улюбленого")
         else:
-            was = "бачать усі" in fv
+            was = "Мій список бачать усі" in fv   # напис кнопки: «бачать усі» є і в поясненні під списком
             r = cl.post("/kino/ui", data={"csrf": m3.group(1), "v": "pub", "next": "/kino/fav"}, headers={"origin": HOST},
                         follow_redirects=True)
-            if ("бачать усі" in r.text) == was:
+            if ("Мій список бачать усі" in r.text) == was:
                 fails.append("«Мій список бачать усі» не перемикається")
         if 'id="kroll"' not in get("/kino/fav?t=all"):
             fails.append("/kino/fav?t=all: нема рулетки")
