@@ -42,6 +42,8 @@ import cs
 import pubg
 import steam
 import gamehub
+import liveview
+import serverguide
 import gamepick
 import rustdata
 import pubgview
@@ -108,7 +110,9 @@ def _bar_classes() -> str:
 
 def _load_static() -> dict[str, tuple[bytes, str, str]]:
     out = {}
-    for name, ctype in (("app2.css", "text/css"), ("gamehub.css", "text/css"),
+    for name, ctype in (("liveview.css", "text/css"), ("serverguide.css", "text/css"),
+                        ("liveview.js", "text/javascript"), ("serverguide.js", "text/javascript"),
+                        ("forest.svg", "image/svg+xml"), ("app2.css", "text/css"), ("gamehub.css", "text/css"),
                         ("gamepick.css", "text/css"), ("pubgview.css", "text/css"), ("stats-mono.css", "text/css"), ("app.js", "text/javascript"),
                         ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
                         ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript"),
@@ -433,7 +437,7 @@ NAV = [("/", "Огляд"), ("/leaderboard", "Лідерборд"), ("/kino", "�
        ("🎮 Ігри", [("/games", "Усі ігри"), ("/tanks", "Танки"), ("/pubg", "PUBG"), ("/cs", "CS2"),
               ("/games/252490", "Rust"), ("/games/accounts", "🔗 Мої акаунти")]),
        ("/music", "Музика"), ("/records", "Рекорди"),
-       ("Ще", [("/graph", "Хто з ким"), ("/history", "Історія"), ("/moderation", "Модерація"), ("/birthdays", "🎂 Дні народження")])]
+       ("Ще", [("/graph", "Хто з ким"), ("/history", "Історія"), ("/moderation", "Модерація"), ("/birthdays", "🎂 Дні народження"), ("/guide", "Довідка")])]
 
 
 def page(title: str, body: str, user: dict | None = None, active: str = "", charts: bool = False,
@@ -475,6 +479,10 @@ def page(title: str, body: str, user: dict | None = None, active: str = "", char
         scripts += (f'<link rel="stylesheet" href="{asset("music.css")}">'
                     f'<script src="{asset("music.js")}" defer></script>'
                     f'<script src="{asset("musiclists.js")}" defer></script>')
+    module = {"/": "liveview", "/guide": "serverguide"}.get(active)
+    if ok and module:
+        scripts += (f'<link rel="stylesheet" href="{asset(module + ".css")}">'
+                    f'<script src="{asset(module + ".js")}" defer></script>')
     for css in {"/games": ("gamehub.css","gamepick.css"), "/pubg": ("pubgview.css",)}.get(active, ()):
         scripts += f'<link rel="stylesheet" href="{asset(css)}">'
     mono_css = f'\n<link rel="stylesheet" href="{asset("stats-mono.css")}">' if mono_head else ""
@@ -886,6 +894,23 @@ async def overview(request: Request):
     return page("Огляд", overview_html(guild_id(), period_arg(request)), user, "/", charts=True)
 
 
+@app.get("/guide", response_class=HTMLResponse)
+async def server_guide(request: Request):
+    user, deny = await gate(request)
+    if deny:
+        return deny
+    return page("Довідка", serverguide.render(), user, "/guide")
+
+
+@app.get("/overview/live", response_class=HTMLResponse)
+async def overview_live(request: Request):
+    _, deny = await gate(request)
+    headers = {"Cache-Control": "no-store"}
+    if deny:
+        return Response(status_code=403, headers=headers)
+    return HTMLResponse(liveview.render(guild_id(), core.now_ts()), headers=headers)
+
+
 def podium(items: list[tuple[int, str]]) -> str:
     """Топ-3: друге, перше, третє місце."""
     order = [1, 0, 2][:len(items)] if len(items) >= 2 else [0]
@@ -916,7 +941,8 @@ def overview_html(gid: int, p: int) -> str:
         prev_joins = core.count_events(gid, ps, ("join",)) - joins
     used: set = set()
     peak_h = max(range(24), key=hours.__getitem__) if total else None
-    out = [head(f"Огляд {PERIOD_IN[p]}", "Хто й скільки сидить у голосових каналах", periods(p, "/"))]
+    out = [f'<div class="head stats-overview-anchor" id="overview-stats"><div><h2>Статистика {PERIOD_IN[p]}</h2>'
+           f'<p>Хто й скільки часу провів у голосових каналах</p></div>{periods(p, "/", "#overview-stats")}</div>']
     out.append('<section class="grid kpis" aria-label="Головні цифри">'
                + kpi("Разом у войсі", esc(core.fmt_dur(total)), delta(total, prev_total))
                + kpi("Людей", str(len(times)), delta(len(times), prev_people))
@@ -926,24 +952,6 @@ def overview_html(gid: int, p: int) -> str:
                + "</section>")
     server_joke = joke(fun.time_joke(total, "server", used))
     forecast = forecast_card(gid, now)
-
-    live = [r for r in rows if r["live"]]
-    live_card = '<section class="card stats-live" id="overview-live" aria-labelledby="live-h">'
-    live_title = '<h2 id="live-h"><span class="live-dot" aria-hidden="true"></span>Зараз у войсі'
-    if live:
-        by_ch: dict[int, list] = {}
-        for r in live:
-            by_ch.setdefault(r["channel_id"], []).append(r)
-        items = "".join(
-            f'<div class="chan"><b>🔊 {esc(dirs.channel(ch))}</b><ul class="chips" role="list">'
-            + "".join(f'<li class="chip">{avatar_img(r["user_id"], 22)}{esc(dirs.name(r["user_id"]))}'
-                      f' <span class="muted">з {when(r["start"], "%H:%M")}</span></li>'
-                      for r in sorted(rs, key=lambda r: r["start"]))
-            + "</ul></div>" for ch, rs in by_ch.items())
-        live_count = core.plural(len(live), "людина", "людини", "людей")
-        live_card += f'{live_title}<span class="hint">{live_count}</span></h2>{items}</section>'
-    else:
-        live_card += live_title + '</h2><p class="muted">Зараз нікого у голосових каналах.</p></section>'
 
     top = sorted(times.items(), key=lambda kv: kv[1], reverse=True)[:20]
     peak = top[0][1] if top else 1
@@ -970,17 +978,17 @@ def overview_html(gid: int, p: int) -> str:
     yearly = heatmap(core.session_rows(gid, now - 372 * 86400, now), now,
                      "🗓️ Активність сервера за рік", "hm-srv")
     jumps = [(("overview-forecast", "Прогноз") if forecast else None),
-             ("overview-live", "Зараз у войсі"), ("overview-rank", "Лідерборд"),
+             ("overview-live", "Зараз на сервері"), ("overview-rank", "Лідерборд"),
              ("overview-charts", "Графіки"), (("overview-year", "За рік") if yearly else None)]
     links = "".join(f'<a href="#{jump[0]}">{jump[1]}</a>' for jump in jumps if jump)
     if forecast:
         forecast = f'<div class="stats-overview-anchor" id="overview-forecast">{forecast}</div>'
     year_block = f'<div class="stats-overview-anchor" id="overview-year">{yearly}</div>' if yearly else ""
-    return (out[0] + f'<nav class="stats-jump" aria-label="Блоки огляду">{links}</nav>'
+    return (liveview.render(gid, now) + out[0] + f'<nav class="stats-jump" aria-label="Блоки огляду">{links}</nav>'
             + '<div class="stats-overview">' + out[1]
             + stats_ui.overview_columns([("forecast", forecast), ("daily", daily),
                                        ("pairs", pair_list if len(top) >= 12 else "")],
-                                      [("live", live_card), ("rank", ranking)])
+                                      [("rank", ranking)])
             + f'<div class="stats-overview-anchor" id="overview-charts">{hours_charts(rows, since, now)}</div>'
             + ("" if len(top) >= 12 else pair_list) + year_block + server_joke + "</div>")
 

@@ -4,7 +4,7 @@ import re
 
 STATS_PATHS = frozenset({
     "/", "/leaderboard", "/games", "/games/accounts", "/games/pick", "/tanks", "/pubg", "/cs",
-    "/graph", "/records", "/history", "/moderation", "/birthdays",
+    "/graph", "/records", "/history", "/moderation", "/birthdays", "/guide",
 })
 _PROFILE = re.compile(r"/(?:u|games)/[0-9]+")
 
