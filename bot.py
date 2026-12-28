@@ -6236,24 +6236,27 @@ LIVE_REUSE = 30 * 60               # с: старішу після просто�
 LIVE_GIVE_UP = 3600                # с: стільки пробуємо закрити картку, якщо Discord не відповідає
 _DISCORD_DOWN = (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError, OSError)
 _presence = [""]
-# «Про мене» в профілі бота: статус Discord не вміє посилань, а опис застосунку — вміє.
-# Свій текст з Developer Portal лишаємо, після BIO_MARK бот дописує посилання на кінозал або на поточну кімнату.
-BIO_MARK = "\n\n🎬 "
-_bio = {"base": None, "last": None, "ts": 0.0}
+# У профілі тільки постійне посилання. Старі автопідписи могли накопичитися після рестартів.
+_bio = {"done": False, "ts": None}
 
 
-async def kino_bio(link_line: str) -> None:
-    if not WEB_URL or _bio["last"] == link_line or time.monotonic() - _bio["ts"] < 60:
-        return                                   # не частіше разу на хвилину — це редагування застосунку
+def kino_profile_text(description: str) -> str:
+    base = re.sub(r"(?m)^🎬 (?:Зараз дивляться [^\n]* — приєднуйся: https?://\S+/kino/\d+\?n=\d+|Кінозал: https?://\S+/kino)\s*$",
+                  "", description).rstrip()
+    text = (base + "\n\n" if base else "") + f"🎬 Кінозал: {WEB_URL}/kino"
+    return text if len(text) <= 400 else base
+
+
+async def kino_bio() -> None:
+    if not WEB_URL or _bio["done"] or (_bio["ts"] is not None and time.monotonic() - _bio["ts"] < 60):
+        return
     _bio["ts"] = time.monotonic()
     try:
         app_ = await bot.application_info()
-        if _bio["base"] is None:
-            _bio["base"] = (app_.description or "").split(BIO_MARK)[0].rstrip()
-        text = (_bio["base"] + BIO_MARK + link_line)[-400:] if _bio["base"] else "🎬 " + link_line
+        text = kino_profile_text(app_.description or "")
         if (app_.description or "") != text:
             await app_.edit(description=text)
-        _bio["last"] = link_line
+        _bio["done"] = True
     except Exception:  # noqa: BLE001 — профіль не головне
         log.warning("bot bio update failed", exc_info=True)
 
@@ -6470,12 +6473,7 @@ async def kino_live_loop():
                                       if name else DEFAULT_ACTIVITY)
         except Exception:  # noqa: BLE001
             log.exception("presence update failed")
-    if best:
-        ep = kino_ep_label(best, best["n"])
-        await kino_bio(f"Зараз дивляться {best['title']}{' ' + ep if ep else ''} — приєднуйся: "
-                       f"{WEB_URL}/kino/{best['item_id']}?n={best['n']}")
-    else:
-        await kino_bio(f"Кінозал: {WEB_URL}/kino")
+    await kino_bio()
 
 
 @kino_live_loop.before_loop

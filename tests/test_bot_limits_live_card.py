@@ -27,6 +27,18 @@ def embed_ok(case, e):
         case.assertTrue(1 <= len(f.value) <= 1024, len(f.value))
 
 
+class ProfileTests(unittest.TestCase):
+    @patch.object(bot, "WEB_URL", "https://example.org")
+    def test_static_profile(self):
+        link = "🎬 Кінозал: https://example.org/kino"
+        old = "🎬 Зараз дивляться Серіал S04E05 — приєднуйся: https://example.org/kino/6?n=5"
+        for text in ("", old, link, old + "\n\n" + link):
+            self.assertEqual(bot.kino_profile_text(text), link)
+        base = "🎬 Наш клуб\n\nПро нас"
+        self.assertEqual(bot.kino_profile_text(base + "\n\n" + old), base + "\n\n" + link)
+        self.assertEqual(bot.kino_profile_text("a" * 395), "a" * 395)
+
+
 class LimitTests(unittest.TestCase):
     def test_chunk_lines(self):
         self.assertEqual(bot.chunk_lines(["aaa", "bbb", "ccc"], 7), ["aaa\nbbb", "ccc"])
