@@ -54,7 +54,7 @@ final class PlayerMenu {
         scroll = new ScrollView(a);
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(14));
-        bg.setColor(0xF20E1013);
+        bg.setColor(0xD10E1013);
         scroll.setBackground(bg);
         scroll.setClickable(true);
         scroll.setFocusable(false);
@@ -146,7 +146,7 @@ final class PlayerMenu {
         LinearLayout left = new LinearLayout(a);
         left.setOrientation(LinearLayout.VERTICAL);
         left.addView(text(r.title, 16, Color.WHITE, true));
-        if (r.hint != null) left.addView(text(r.hint, 12, 0xFFB8BCC4, false));
+        if (r.hint != null) left.addView(text(r.hint, 12, 0xFFD3D7DE, false));
         row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
         if (r.value != null) {
             TextView v = text(r.value, 15, LIME, false);
