@@ -311,8 +311,18 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     var u = '/kino/api/trels?q=' + encodeURIComponent(rels.dataset.q) + (rels.dataset.y ? '&y=' + rels.dataset.y : '') + '&s=1';
     fetch(u, { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
-      .then(function (j) { rels.innerHTML = j.html || ''; })
+      .then(function (j) { rels.innerHTML = j.html || ''; if (typeof j.ua === 'boolean') listButton(j.ua); })
       .catch(function () { rels.innerHTML = '<p class="kn-hint">Толока не відповідає — спробуй оновити сторінку.</p>'; });
+  }
+  // фільму ще нема в списку: коли на Толоці нічого з українською — кнопка банера стає «Повідомити, коли зʼявиться»
+  function listButton(ua) {
+    var f = document.querySelector('form[data-knlist="add"]');
+    if (!f) return;
+    var add = f.querySelector('.kn-face-add'), wait = f.querySelector('.kn-face-wait');
+    add.hidden = !ua;
+    wait.hidden = ua;
+    f.querySelector('input[name="wait"]').value = ua ? '' : '1';
+    f.querySelector('button').setAttribute('aria-label', (ua ? add : wait).querySelector('.kn-lt-long').textContent);
   }
 })();
 

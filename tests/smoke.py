@@ -53,6 +53,9 @@ def main() -> None:
     except Exception as e:  # без Discord API сторінки однаково мають відкриватись (як «нема доступу»)
         print("  ! Discord API недоступний:", e)
     db = sqlite3.connect(os.environ["DB_PATH"])
+    left = db.execute("SELECT COUNT(*) FROM kino_wish WHERE state='open'").fetchone()[0]   # переносить kinofun при імпорті
+    if left:
+        fails.append(f"«Бажане» не перенеслось у «Мій список»: лишилось {left}")
     uid = W.dirs.owner or (db.execute("SELECT user_id FROM sessions GROUP BY user_id ORDER BY COUNT(*) DESC LIMIT 1").fetchone() or [0])[0]
     iid = (db.execute("SELECT id FROM kino_items WHERE state='ready' ORDER BY id DESC LIMIT 1").fetchone() or [None])[0]
     cookie = itsdangerous.TimestampSigner(W._secret_key()).sign(
@@ -85,7 +88,7 @@ def main() -> None:
     if iid:
         pages += [f"/kino/{iid}", f"/kino/api/play/{iid}"]
     for p in pages:
-        text = get(p, want=(200, 303) if p in ("/kino/later", "/kino/recs", "/kino/wish") else (200,))   # новий вигляд: «Мій список», «Спільне», «Що подивитись» → /kino/fav
+        text = get(p, want=(200, 303) if p in ("/kino/later", "/kino/recs", "/kino/wish") else (200,))   # старі адреси списків і «Що подивитись» → /kino/fav
         if p in ("/", "/kino") and "/logout" not in text:
             fails.append(f"GET {p}: сторінка не для залогіненого (нема «Вийти»)")
 
@@ -119,7 +122,7 @@ def main() -> None:
             fails.append("GET /kino: нема меню (kn-rail)")
         new_pages = ["/kino", "/kino/catalog", "/kino/catalog?t=series&s=az", "/kino/catalog?t=movie", "/kino/seeds", "/kino/seeds?s=soon", "/kino/find", "/kino/find?q=дюна",
                      "/kino/api/find?q=дюна", "/kino/t/movie/693134", "/kino/history", "/kino/quality", "/kino/manage",
-                     "/kino/fav", "/kino/fav?t=others", "/kino/rating", "/kino/rating?p=month", "/kino/rating?p=all", "/kino/history?who=all", "/kino/wish", "/kino/later"]
+                     "/kino/fav", "/kino/fav?t=all", "/kino/fav?t=others", "/kino/rating", "/kino/rating?p=month", "/kino/rating?p=all", "/kino/history?who=all", "/kino/wish", "/kino/later"]
         if iid:
             new_pages.append(f"/kino/{iid}")
         for p in new_pages:
@@ -188,10 +191,12 @@ def main() -> None:
                         follow_redirects=True)
             if ("бачать усі" in r.text) == was:
                 fails.append("«Мій список бачать усі» не перемикається")
+        if 'id="kroll"' not in get("/kino/fav?t=all"):
+            fails.append("/kino/fav?t=all: нема рулетки")
         rr = cl.get("/kino/torrents", follow_redirects=False)                        # стара адреса → «Роздачі»
         if rr.status_code != 303 or not rr.headers.get("location", "").startswith("/kino/rating"):
             fails.append(f"/kino/torrents: очікувався 303 на /kino/rating, а не {rr.status_code} {rr.headers.get('location', '')}")
-        for old_url, tab in (("/kino/wish", "wish"), ("/kino/recs", "recs")):       # старі адреси (їх шле бот) → вкладки «Улюбленого»
+        for old_url, tab in (("/kino/wish", "all"), ("/kino/recs", "recs")):        # старі адреси (їх шле бот) → вкладки «Улюбленого»
             rr = cl.get(old_url + "?won=1", follow_redirects=False)
             if rr.status_code != 303 or f"/kino/fav?t={tab}" not in rr.headers.get("location", ""):
                 fails.append(f"{old_url}: очікувався 303 на /kino/fav?t={tab}, а не {rr.status_code} {rr.headers.get('location', '')}")

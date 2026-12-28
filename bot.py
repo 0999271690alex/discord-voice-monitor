@@ -6584,7 +6584,7 @@ async def kino_want(msg: discord.Message):
     if len(q) < 2:
         return
     await msg.reply(f"🍿 Знайти **{discord.utils.escape_markdown(q)}** на Толоці? Можна одразу качати "
-                    f"або додати в ⭐ список бажаного на сайті.", view=WantView(q), mention_author=False)
+                    f"або додати в 🕓 «Мій список» на сайті.", view=WantView(q), mention_author=False)
 
 
 @bot.listen("on_message")
@@ -6672,7 +6672,7 @@ async def kino_recs_weekly() -> None:
             emb = discord.Embed(title="💡 Що подивитись цього тижня", url=f"{WEB_URL}/kino/recs" if WEB_URL else None,
                                 description="\n\n".join(lines)[:4000], color=KINO_COLOR)
             emb.set_footer(text="Підібрано за вашими оцінками й переглядами · усе є на Толоці з українською. "
-                                "Додати в бажане чи «мій список» — на сайті.")
+                                "Додати в «Мій список» — на сайті.")
             try:
                 await ch.send(embed=emb)
             except discord.HTTPException as e:

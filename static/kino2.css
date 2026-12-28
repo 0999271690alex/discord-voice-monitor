@@ -423,6 +423,23 @@ body.kn-body.kn-light .kn-dlg { background: #fff; color: #15171b; }
 .kn-favx { margin: 0; }
 .kn-mini { border: 0; background: none; color: var(--text-3); font: inherit; font-size: 13px; padding: 4px 0; cursor: pointer; }
 .kn-mini:hover, .kn-mini:focus-visible { color: var(--text); text-decoration: underline; }
+/* під карткою: стан («можна дивитись» — крапка, «є роздача» — кільце, «качається» — жовта) і хто хоче */
+.kn-fst { display: block; color: var(--text-2); font-size: 13px; line-height: 1.3; }
+.kn-fst::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; box-sizing: border-box;
+  border-radius: 50%; background: var(--text-3); }
+.kn-fst.ready { color: var(--text); font-weight: 700; }
+.kn-fst.ready::before { background: var(--accent, #c6ef5f); }
+.kn-fst.found::before { background: none; border: 2px solid var(--accent, #c6ef5f); }
+.kn-fst.loading::before { background: #e0a030; }
+.kn-wants { display: block; color: var(--text-3); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kn-wants .kn-wic { margin-right: 5px; vertical-align: -3px; }
+.kn-favc > form { margin: auto 0 0; }          /* кнопки карток у ряду — на одній лінії */
+.kn-favc .kn-mebtn { padding: 5px 14px; border: 1px solid var(--line-2); border-radius: 999px; color: var(--text); }
+.kn-favc .kn-mebtn:hover, .kn-favc .kn-mebtn:focus-visible { border-color: var(--accent, #c6ef5f); text-decoration: none; }
+.kn-whose { margin-top: 14px; }
+/* кнопка списку на банері фільму: два вигляди («У мій список» / «Повідомити»), видно один */
+.kn-btn > .kn-face { display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; min-width: 0; }
+.kn-btn > .kn-face[hidden] { display: none; }
 
 /* ── Рейтинг роздач ── */
 .kn-rkv { max-width: none; margin-top: 14px; }
@@ -931,6 +948,11 @@ html.tv .kn-grid > * { width: 130px; margin: 0 16px 22px 0; }
 html.tv .kn-grid .kn-card, html.tv .kn-grid .kn-favc { width: 130px; }
 html.tv .kn-favc { position: relative; }
 html.tv .kn-favx { display: none; }
+html.tv .kn-favx.kn-favx-tv { display: block; }          /* «Усіх» і записи без сторінки фільму — прибрати більше ніде */
+html.tv .kn-favc .kn-mini { display: block; width: 130px; height: 36px; margin-top: 6px; padding: 0; border: 2px solid var(--line-2, #2e2b27);
+  border-radius: 18px; background: none; color: var(--text, #f1eee7); font: 700 14px var(--font, sans-serif); text-decoration: none; }
+html.tv .kn-favc .kn-mini:focus { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); box-shadow: var(--kn-ring); outline: 0; }
+html.tv .kn-favc .kn-wants { margin-top: 2px; }
 html.tv .kn-end { margin: 18px 0 0; text-align: center; font-size: 14px; color: var(--text-3, #9d978b); }
 html.tv .kn-pills.kn-row { margin-bottom: 14px; padding: 4px 0; overflow: hidden; }
 html.tv .kn-pills.kn-row a { -webkit-flex: none; flex: none; margin-right: 10px; }
@@ -1068,8 +1090,8 @@ html.tv .kn-cdlg .kn-dlgb { display: -webkit-flex; display: flex; }
 html.tv .kn-cdlg .kn-btn { margin-right: 12px; }
 html.tv .kn-dlg textarea, html.tv .kn-rt textarea { display: none; }
 
-/* Спільне (бажане): рядок зі списком дій без зайвого */
-html.tv .k-rel .k-tl, html.tv .k-rel .k-del, html.tv .k-wishb { display: none; }
+/* роздачі списком: рядок без зайвих дій */
+html.tv .k-rel .k-tl, html.tv .k-rel .k-del { display: none; }
 html.tv .k-rel { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; padding: 10px 16px; margin-bottom: 8px; border-radius: 16px;
   background: var(--surface, #1c1b18); list-style: none; }
 html.tv .k-rel > div:first-child { -webkit-flex: 1; flex: 1; min-width: 0; }
@@ -1277,41 +1299,8 @@ html.tv .kn-how { height: 44px; padding: 0 12px; font-size: 20px; border-radius:
   html:not(.tv) .kn-favtabs .kn-seg { height: 52px; }
   html:not(.tv) .kn-favtabs .kn-seg > a { height: 44px; }
   html:not(.tv) .kn-favtabs + .kn-h .kn-all, html:not(.tv) .kn-sec > h2 > .kn-all { display: inline-flex; align-items: center; min-height: 44px; }
+  html:not(.tv) .kn-favc .kn-mini { min-height: 44px; }
   html:not(.tv) .kn-four .k-ttl { overflow-wrap: break-word; font-size: 12px; }
-}
-
-/* ── Спільне (сайт): плитки ── */
-.kn-wsort { margin: -4px 0 18px; color: var(--text-3); font-size: 14px; }
-.kn-wgrid { grid-template-columns: repeat(auto-fill, minmax(184px, 1fr)); gap: 30px 16px; }
-.kn-wt { position: relative; }
-.kn-wt .kn-card { gap: 4px; }
-.kn-wt .kn-cn { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 4px; }
-.kn-wt .k-ttl { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
-.kn-wm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.kn-main .kn-wm .k-q { padding: 0 8px; }
-.kn-wact { display: flex; gap: 8px; margin-top: auto; padding-top: 6px; }
-.kn-wact form { margin: 0; }
-.kn-wact .k-get { flex: 1; min-width: 0; }
-.kn-wact .kn-btn { height: 40px; padding: 0 16px; font-size: 15px; }
-.kn-wact .k-get .kn-btn { width: 100%; justify-content: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kn-wact .kn-round { width: 40px; padding: 0; font-size: 18px; }
-.kn-wt > .kn-dots { position: absolute; top: 8px; right: 8px; z-index: 2; }
-.kn-wt > .kn-dots > summary { width: 36px; height: 36px; font-size: 20px; background: rgba(0, 0, 0, .62); color: #fff; }
-.kn-wt > .kn-dots > summary:hover { background: rgba(0, 0, 0, .8); }
-.kn-wt > .kn-dots[open] > summary { background: var(--kn-on); color: var(--kn-onfg); }
-.kn-wt .kn-menu { top: 44px; right: 0; left: auto; bottom: auto; width: 232px; }
-.kn-mh { padding: 8px 12px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--text-3); overflow-wrap: anywhere; }
-.kn-mh b { display: block; color: var(--kn-on); font-size: 14px; margin-bottom: 2px; }
-.kn-wempty { display: flex; flex-direction: column; align-items: center; gap: 14px; }
-.kn-wempty .kn-btn { margin-top: 4px; }
-.kn-wempty .kn-all { margin: 0; min-height: 44px; display: inline-flex; align-items: center; }
-@media (max-width: 760px) {
-  .kn-wgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 12px; }
-  .kn-wact .kn-btn { height: 44px; }
-  .kn-wact .kn-round { width: 44px; }
-  .kn-wt > .kn-dots { top: 6px; right: 6px; }
-  .kn-wt > .kn-dots > summary { width: 44px; height: 44px; }
-  .kn-wt .kn-menu { top: auto; left: 10px; right: 10px; bottom: 76px; width: auto; }
 }
 
 /* ── «Пошук» (сайт): живі підказки, історія, порожній стан. Розмітки на ТВ нема — тут html.tv не потрібен ── */
@@ -1572,10 +1561,10 @@ html:not(.tv) .kn-rlist .k-rel svg { flex: none; }
   html:not(.tv) .kn-panes .k-rbtns button:nth-child(5n+1) { border-left: 0; }
   html:not(.tv) .kn-panes .k-rbtns button:nth-child(n+6) { border-top: 1px solid var(--line); }
 }
-/* телефон: три кнопки банера з TMDB — в один рядок; «Подивитись пізніше» коротко */
+/* телефон: три кнопки банера з TMDB — в один рядок; кнопка списку («У список» / «Повідомити») коротко.
+   Не вміщається (вузький екран, довший напис) — переносимо на другий рядок, а не обрізаємо */
 @media (max-width: 640px) {
-  html:not(.tv) .kn-hero .kn-acts { flex-wrap: nowrap; }
-  .kn-hero .kn-acts .kn-btn { padding: 0 12px; gap: 6px; font-size: 14px; }
+  .kn-hero .kn-acts .kn-btn { padding: 0 10px; gap: 6px; font-size: 14px; }
   .kn-hero .kn-acts .kn-f { min-width: 0; }
   .kn-lt-long { display: none; }
   .kn-lt-short { display: inline; }
@@ -1947,15 +1936,9 @@ html:not(.tv) .kn-fhero .kn-btn.kn-ghost, html:not(.tv) .kn-hero .kn-btn.kn-ghos
 @media (max-width: 760px) { .kn-plx.kn-quiet { margin-left: 0; } }
 @media (pointer: coarse) {
   html:not(.tv) .kn-main .k-btn, html:not(.tv) .kn-main .btn, html:not(.tv) .kn-main .k-x, html:not(.tv) .kn-main .k-tl,
-  html:not(.tv) .kn-main .k-vote, html:not(.tv) .kn-main .k-get button, html:not(.tv) .kn-main .k-wishb,
+  html:not(.tv) .kn-main .k-vote, html:not(.tv) .kn-main .k-get button,
   html:not(.tv) .kn-main .k-hist > summary { min-height: 44px; }
   html:not(.tv) .kn-ht a { display: inline-block; padding: 10px 0; margin: -10px 0; }   /* назва в Історії: площа під палець, вигляд той самий */
-}
-@media (pointer: coarse) and (min-width: 761px) {   /* планшет: плитки «Спільного» теж під палець */
-  html:not(.tv) .kn-wact .kn-btn { height: 44px; }
-  html:not(.tv) .kn-wact .kn-round { width: 44px; }
-  html:not(.tv) .kn-wt > .kn-dots > summary { width: 44px; height: 44px; }
-  html:not(.tv) .kn-wt .kn-menu { top: 52px; }
 }
 
 /* «Разом / Сам(-а)»: видно обидва, вибраний — світлий */

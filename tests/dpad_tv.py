@@ -144,7 +144,7 @@ SEED_H = ["%040x" % (0xA1B2C3D4E5F6 * (i + 3)) for i in range(7)]      # хеш�
 
 
 def seed2(W, K, core, ids: dict) -> None:
-    """Дані етапу 2: роздачі (підміна qBittorrent), улюблене, бажане, журнал роздач, пошук TMDB."""
+    """Дані етапу 2: роздачі (підміна qBittorrent), «Мій список» (і колишнє «Бажане»), журнал роздач, пошук TMDB."""
     import kino
     import kino_engine
     import kinorecs
@@ -184,6 +184,8 @@ def seed2(W, K, core, ids: dict) -> None:
     kino.tmdb_search = tmdb_search
 
     async def search_releases(q):
+        if "Нема" in q:                                 # фільм, якого на Толоці нема
+            return []
         return [kino.Release(title=f"{q} · реліз {i}", link="magnet:?xt=urn:btih:abc", size=(2 + i) << 30, seeders=20 - i * 6, peers=1,
                              details="", res=1080, ukr=1) for i in range(3)]
     K.search_releases = search_releases
@@ -199,12 +201,16 @@ def seed2(W, K, core, ids: dict) -> None:
     import kinonew
     kinonew.set_pref(IRYNA, pub=1)
     kinonew.set_pref(OWNER, pub=1)
-    # бажане
+    # колишнє «Бажане» — переноситься в «Мій список», як на старті сайту
     for i in range(6):
         db.x("INSERT INTO kino_wish(guild_id, uid, title, year, release, link, details, size, seeders, tags, ts, state, votes) "
              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
              (5000, (OLYA, MAKS, OWNER)[i % 3], f"Бажаний фільм {i}", 2020 + i, f"Release.{i}.1080p", "magnet:?xt=urn:btih:x", "",
               (2 + i) << 30, 5 + i, "1080p", now - i * 100, "open", json.dumps([OLYA, MAKS][: i % 3])))
+    import kinofun
+    kinofun.migrate_wishes()
+    kinorecs.save_avail(db, "movie:500", "found")        # «є роздача» — пул рулетки
+    kinorecs.save_avail(db, "movie:501", "none")
     # рейтинг роздач: журнал (без qBittorrent)
     for i in range(8):
         db.set_meta(f"seedlog:{'%040x' % (i + 77)}", json.dumps({"name": f"Seed.Name.{i}.2022.1080p", "up": (9 - i) << 30, "size": 4 << 30,
@@ -361,6 +367,8 @@ window.__plays = [];
 window.KinoTV = { isTv: function () { return true; }, version: function () { return 15; },
   play: function (a, b) { window.__plays.push(['play', a, b]); }, playSeed: function (h, i) { window.__plays.push(['seed', h, i]); },
   update: function () {} };
+// банер «є нова версія програми» (у TV_UA стара v15) — як після «Продовжити без оновлення», інакше він тримає фокус на кожній сторінці
+try { sessionStorage.setItem('kn-oldapp-done', '1'); } catch (e) {}
 """
 
 
@@ -1498,7 +1506,7 @@ def check_misc_pages(R: Run, ids: dict) -> list[dict]:
     """Решта сторінок, що відкриваються пультом (rating, space, manage/{id}, app, recs, later): без пасток."""
     out = []
     R.set_cookie(OWNER)
-    for path in ("/kino/rating", "/kino/space", f"/kino/manage/{ids['Шерлок']}", "/kino/app", "/kino/recs", "/kino/later"):
+    for path in ("/kino/rating", "/kino/space", f"/kino/manage/{ids['Шерлок']}", "/kino/app", "/kino/recs"):
         R.press_count = 0
         try:
             res = check_page(R, path, path, {"far": True} if path in ("/kino/rating", "/kino/space", "/kino/app") or "/kino/manage/" in path else {})
@@ -1508,9 +1516,76 @@ def check_misc_pages(R: Run, ids: dict) -> list[dict]:
     return out
 
 
+def check_list_tv(R: Run) -> list[str]:
+    """ТВ: «Повідомити, коли зʼявиться» на сторінці фільму з TMDB, пульт доходить до кнопки; у «Усіх» — «+ мені теж»
+    і «Прибрати» з підтвердженням."""
+    P: list[str] = []
+    R.set_cookie(OWNER)
+
+    def focus_btn(sel: str) -> bool:
+        return goto_key(R, sel, 40)
+    R.load("/kino/t/movie/778")
+    for _ in range(40):
+        if R.c.ev("!!document.querySelector('form[data-knlist] .kn-face-wait:not([hidden])')"):
+            break
+        time.sleep(0.2)
+    else:
+        P.append("на Толоці нема, а кнопка не стала «Повідомити, коли зʼявиться»")
+    txt = R.c.ev("(document.querySelector('.kn-listbtn')||{}).innerText")
+    if "Повідомити, коли зʼявиться" not in (txt or "") or "У мій список" in (txt or ""):
+        P.append(f"кнопка списку: {txt!r}")
+    R.shot("tmdb-wait")
+    if not focus_btn(".kn-listbtn"):
+        P.append(f"пульт не доходить до кнопки «Повідомити»: {fmt(R.cur())}")
+    else:
+        R.press("Enter")
+        time.sleep(1.5)
+        R.ensure()
+        txt = R.c.ev("(document.querySelector('.kn-listbtn')||{}).innerText")
+        if "У списку · повідомимо" not in (txt or ""):
+            P.append(f"після OK кнопка: {txt!r}")
+        R.shot("tmdb-waiting")
+    R.load("/kino/fav")
+    st = R.c.ev("(function(){var c=[].slice.call(document.querySelectorAll('.kn-card')).filter(function(a){"
+                "return a.querySelector('.kn-cn').textContent==='Нема на Толоці'})[0]; return c ? c.querySelector('.kn-fst').textContent : null})()")
+    if st != "чекаємо роздачу":
+        P.append(f"у «Моєму» стан нового фільму: {st!r}")
+    R.load("/kino/fav?t=all")
+    R.shot("fav-all")
+    n = R.c.ev("document.querySelectorAll('.kn-mebtn').length")
+    if not n:
+        P.append("у «Усіх» нема «+ мені теж»")
+    elif not focus_btn(".kn-mebtn"):
+        P.append("пульт не доходить до «+ мені теж»")
+    else:
+        R.press("Enter")
+        time.sleep(1.5)
+        R.ensure()
+        if R.c.ev("document.querySelectorAll('.kn-mebtn').length") != n - 1:
+            P.append("«+ мені теж» не додав фільм")
+    R.load("/kino/fav?t=all")
+    m = R.c.ev("document.querySelectorAll('.kn-favx-tv').length")
+    if not m or not focus_btn(".kn-favx-tv .kn-mini"):
+        P.append(f"пульт не доходить до «Прибрати» в «Усіх» ({m})")
+    else:
+        R.press("Enter")
+        time.sleep(0.4)
+        dlg = R.c.ev("(function(){var d=document.querySelector('dialog[open]'); return d ? d.innerText : ''})()")
+        if "Прибрати «" not in dlg:
+            P.append(f"«Прибрати» без підтвердження: {dlg!r}")
+        else:
+            R.shot("fav-confirm")
+            R.press("Enter")                              # фокус на «так» (дія зворотна)
+            time.sleep(1.5)
+            R.ensure()
+            if R.c.ev("document.querySelectorAll('.kn-favx-tv').length") != m - 1:
+                P.append("«Прибрати» не прибрав фільм")
+    return P
+
+
 def check_web_structure(base: str, cookie) -> list[str]:
-    """Сайт (ПК/телефон) і ТВ без браузера: нова структура кінозалу (Афіша без повної сітки, «Улюблене» з вкладками,
-    редиректи /kino/wish і /kino/recs, «Пошук» із Толокою) — і те, що на ТВ усе лишилось як було."""
+    """Сайт (ПК/телефон) і ТВ без браузера: нова структура кінозалу (Афіша без повної сітки, «Мій список» з «Мої | Усіх»,
+    редиректи старих адрес, «Пошук» із Толокою) — і те, що на ТВ меню лишилось як було."""
     import urllib.error
     import urllib.parse
 
@@ -1549,38 +1624,34 @@ def check_web_structure(base: str, cookie) -> list[str]:
     need("data-kn=search" in htv, "ТВ: лупа в меню має відкривати пошук, як і було")
     f = fly(h)
     need("Довідка" in f and "Якість і стиснення" not in f, "сайт: «Ще» — пункт має називатись «Довідка»")
-    need("Рулетка</b>" not in f and "Що подивитись</b>" not in f and "моє, спільне, що подивитись, рулетка" in f, "сайт: «Ще» — окремі «Рулетка»/«Що подивитись» мали зникнути")
+    need("Рулетка</b>" not in f and "Що подивитись</b>" not in f and "мій список, усі, що подивитись, рулетка" in f, "сайт: «Ще» — окремі «Рулетка»/«Що подивитись» мали зникнути")
     c, _, h = get("/kino/catalog", DESK_UA)
     need(c == 200 and "<h2>Продовжити</h2>" not in h and 'class="kn-grid"' in h, "сайт: Каталог без «Продовжити», із сіткою")
-    for old, tab in (("/kino/wish", "wish"), ("/kino/recs", "recs")):
-        c, loc, _ = get(old, DESK_UA)
-        need(c == 303 and loc == f"/kino/fav?t={tab}", f"сайт: {old} має переадресовувати (303) на /kino/fav?t={tab}, а віддав {c} {loc}")
+    for ua in (DESK_UA, TV_UA):
+        for old, want in (("/kino/wish", "/kino/fav?t=all"), ("/kino/fav?t=wish", "/kino/fav?t=all"),
+                          ("/kino/fav?t=others", "/kino/fav?t=all"), ("/kino/random", "/kino/fav?t=all#kroll"),
+                          ("/kino/later", "/kino/fav")):
+            c, loc, _ = get(old, ua)
+            need(c == 303 and loc == want, f"{'ТВ' if ua == TV_UA else 'сайт'}: {old} → {want}, а віддав {c} {loc}")
+    c, loc, _ = get("/kino/recs", DESK_UA)
+    need(c == 303 and loc == "/kino/fav?t=recs", f"сайт: /kino/recs → /kino/fav?t=recs, а віддав {c} {loc}")
     c, loc, _ = get("/kino/wish?won=1&iid=2", DESK_UA)
     need(c == 303 and "won=1" in loc and "iid=2" in loc, f"сайт: /kino/wish?won=…&iid=… втратив параметри: {loc}")
-    c, loc, _ = get("/kino/random", DESK_UA)
-    need(c == 303 and loc == "/kino/wish#kroll", f"сайт: /kino/random зламано: {c} {loc}")
     c, _, h = get("/kino/fav", DESK_UA)
-    need(c == 200 and all(x in h for x in (">Мій список</a>", ">Спільне</a>", ">Що подивитись</a>", "Списки інших <span")) and ">Інших</a>" not in h,
-         "сайт: /kino/fav — три вкладки й «Списки інших ›» (без вкладки «Інших»)")
-    c, _, h = get("/kino/fav?t=others", DESK_UA)
-    need(c == 200 and "Списки інших" in h, "сайт: /kino/fav?t=others не відкривається")
-    c, _, h = get("/kino/fav?t=wish", DESK_UA)
-    need(c == 200 and 'aria-current=page>Спільне' in h and 'id="kroll"' in h and "Хочемо подивитись" in h, "сайт: вкладка «Спільне» (зміст /kino/wish, рулетка #kroll)")
-    need(c == 200 and 'class="kn-grid kn-wgrid"' in h and h.count('class="kn-favc kn-wt"') == 6 and "<ul class=\"k-rels\">" not in h
-         and 'class="kn-wact"' in h and 'class="k-get"' in h and "Інші роздачі</a>" in h and "Прибрати зі «Спільного»" in h
-         and 'class="kn-hint kn-wsort"' in h and 'id="kroll"' in h and 'aria-label="Голос за «Бажаний фільм' in h,
-         "сайт: «Спільне» має бути плитками (kn-wgrid, 6 плиток, «Качати» k-get, «Інші роздачі», «Прибрати», підказка, рулетка)")
-    need("href=\"/kino/find?q=%D0%91" in h and 'class="kn-mh"' in h and 'role="menuitem"' in h and "style=" not in h.split('class="kn-wgrid"', 1)[-1].split("</section>", 1)[0],
-         "сайт: «Спільне» — картка без /kino/find?q=…, меню без .kn-mh або inline style у плитках")
-    c, _, h_won = get("/kino/fav?t=wish&won=1&iid=2", DESK_UA)
-    need(c == 200 and 'id="kwon"' in h_won and 'kn-wgrid' in h_won, "сайт: «Спільне» з ?won= — блок «Випало» і плитки")
-    c, _, h = get("/kino/wish", TV_UA)
-    need(c == 200 and '<ul class="k-rels">' in h and "kn-wgrid" not in h and "kn-wt" not in h and "Качати</button>" in h and 'class="k-get"' in h,
-         "ТВ: /kino/wish має лишитись списком (k-rels, «Качати»), без плиток")
-    c, _, h = get("/kino/fav?t=wish", TV_UA)
-    need("kn-wgrid" not in h, "ТВ: /kino/fav?t=wish не має показувати плитки")
+    need(c == 200 and all(x in h for x in (">Мій список</a>", ">Що подивитись</a>", ">Мої</a>", ">Усіх</a>", "бачать усі"))
+         and ">Спільне</a>" not in h and "Списки інших" not in h and "✕ Прибрати" in h and "kn-mebtn" not in h,
+         "сайт: /kino/fav — «Мій список» із перемикачем «Мої | Усіх», «Прибрати» й «бачать усі», без «Спільного»")
+    c, _, h = get("/kino/fav?t=all", DESK_UA)
+    need(c == 200 and 'aria-current=page>Усіх' in h and 'id="kroll"' in h and "kn-mebtn" in h and "Бажаний фільм 0" in h
+         and "Фільм Ірини 0" in h and 'class="kn-wants"' in h and "є роздача" in h and "чекаємо роздачу" in h,
+         "сайт: «Усіх» — мої й відкриті списки (і перенесене «Бажане»), стани, «+ мені теж», рулетка")
+    c, _, h_won = get("/kino/fav?t=all&won=1&iid=2", DESK_UA)
+    need(c == 200 and 'id="kwon"' in h_won and "kn-grid" in h_won, "сайт: «Усіх» з ?won= — блок «Випало» і картки")
+    c, _, h = get("/kino/fav?t=all", TV_UA)
+    need(c == 200 and ">Усіх</a>" in h and "kn-whose" not in h and "kn-favx-tv" in h and 'id="kroll"' in h,
+         "ТВ: «Усіх» — вкладка, рулетка, «Прибрати» з підтвердженням, без другого перемикача")
     c, _, h = get("/kino/fav?t=recs", DESK_UA)
-    need(c == 200 and 'aria-current=page>Що подивитись' in h and 'href="/kino/fav?t=wish#kroll"' in h
+    need(c == 200 and 'aria-current=page>Що подивитись' in h and 'href="/kino/fav?t=all#kroll"' in h
          and h.index("Рулетка") < h.index("Для тебе"), "сайт: вкладка «Що подивитись» — «Рулетка» першим рядком, потім підбірки")
     c, _, h = get(f"/kino/find?q={q}", DESK_UA)
     need(c == 200 and "Роздачі на Толоці" in h and 'id="knrels"' in h and "У нас — одразу дивитись" in h, "сайт: «Пошук» — блок «Роздачі на Толоці» (окремим запитом)")
@@ -1591,7 +1662,8 @@ def check_web_structure(base: str, cookie) -> list[str]:
     c, _, h = get("/kino/api/trels?q=" + urllib.parse.quote("https://toloka.to/t123456"), DESK_UA)
     need(c == 200 and "Посилання на роздачу" in h and "/kino/manage/add" in h, "сайт: /kino/api/trels для посилання має давати «Качати»")
     c, _, h = get(f"/kino/api/trels?q={q}", DESK_UA)
-    need(c == 200 and "/kino/manage/add" in h and "/kino/wish/add" in h, "сайт: /kino/api/trels для назви: «Качати» і «У бажане»")
+    need(c == 200 and "/kino/manage/add" in h and "/kino/wish/add" not in h and json.loads(h).get("ua") is True,
+         "сайт: /kino/api/trels для назви: лише «Качати» і прапорець ua")
     c, _, h = get("/kino/manage", DESK_UA)
     need(c == 200 and "Знайти або додати" in h, "сайт: /kino/manage має лишитись робочою сторінкою")
     c, _, h = get("/kino/quality", DESK_UA)
@@ -1616,11 +1688,11 @@ def check_web_structure(base: str, cookie) -> list[str]:
     c, _, h = get("/kino/fav", DESK_UA)
     need(">Мій список</a>" in h, "сайт: перша вкладка має називатись «Мій список»")
     c, _, h = get(f"/kino/api/trels?q={q}", DESK_UA)
-    need('aria-label="Качати: ' in h.replace('\\"', '"') and 'aria-label="У бажане: ' in h.replace('\\"', '"'), "сайт: кнопки Толоки без aria-label з назвою релізу")
+    need('aria-label="Качати: ' in h.replace('\\"', '"') and "У бажане" not in h, "сайт: кнопки Толоки без aria-label з назвою релізу чи лишилось «У бажане»")
     c, _, h = get("/kino/quality", TV_UA)
     need("Що означає якість" in h, "ТВ: заголовок довідки змінився")
     c, _, h = get("/kino/fav", TV_UA)
-    need(">Моє</a>" in h and ">Мій список</a>" not in h.split("<h1>", 1)[0], "ТВ: вкладки «Улюбленого» змінились")
+    need(">Моє</a>" in h and ">Усіх</a>" in h and ">Мій список</a>" not in h.split("<h1>", 1)[0], "ТВ: вкладки «Улюбленого» — «Моє | Усіх»")
     # ── ТВ: без змін ──
     c, _, h = get("/kino", TV_UA)
     need("Усе в кінозалі" in h and "kn-catall" not in h and "Нове в кінозалі" not in h and 'href="/kino/manage"' in h, "ТВ: Афіша змінилась (має бути повна сітка, «+»)")
@@ -1629,19 +1701,18 @@ def check_web_structure(base: str, cookie) -> list[str]:
     need("Рулетка" in f and "Що подивитись" in f and "Якість і стиснення" in f, "ТВ: змінилось меню «Ще»")
     c, _, h = get("/kino/catalog", TV_UA)
     need(c == 200 and "<h2>Продовжити</h2>" not in h and 'class="kn-grid"' in h, "ТВ: у Каталозі лишилось «Продовжити» (має бути лише на Афіші)")
-    for path in ("/kino/wish", "/kino/recs", "/kino/manage", "/kino/fav"):
+    for path in ("/kino/recs", "/kino/manage", "/kino/fav", "/kino/fav?t=all"):
         c, loc, _ = get(path, TV_UA)
         need(c == 200, f"ТВ: {path} має відкриватись без переадресації, а віддав {c} {loc}")
     return P
 
 
-def check_wish_web(R: Run) -> list[str]:
-    """Сайт (комп'ютерний UA, без ТВ-заглушки): «Спільне» плитками працює наживо — голос, «Качати» (перехоплення kino.js),
-    меню ⋯ з клавіатури (Enter відкриває, Esc закриває), прибирання. Змінює тимчасову базу — тому після усіх інших перевірок."""
+def check_list_web(R: Run) -> list[str]:
+    """Сайт (телефон і комп'ютер, без ТВ-заглушки): «Мій список» і «Усіх» — без переповнення й помилок JS, «+ мені теж»
+    і «✕ Прибрати» наживо, рулетка. Змінює тимчасову базу — тому після усіх інших перевірок."""
     P: list[str] = []
     c = R.c
     c.call("Network.setUserAgentOverride", userAgent=DESK_UA)
-    c.call("Emulation.setDeviceMetricsOverride", width=1200, height=900, deviceScaleFactor=1, mobile=False)
     sid = c.call("Page.addScriptToEvaluateOnNewDocument", source="try{delete window.KinoTV}catch(e){} window.KinoTV=undefined;")["identifier"]
 
     def wait_nav(old_doc: str) -> None:
@@ -1655,87 +1726,54 @@ def check_wish_web(R: Run) -> list[str]:
             time.sleep(0.15)
         time.sleep(0.6)
 
-    def mark() -> str:
+    def click(expr: str) -> None:
         tag = "d%d" % int(time.time() * 1000)
         c.ev("window.__doc=" + json.dumps(tag))
-        return tag
-
-    def tile(title: str) -> str:                       # JS-вираз: плитка за назвою
-        return ("([].slice.call(document.querySelectorAll('.kn-wt')).filter(function(t){return t.querySelector('.kn-cn').textContent==="
-                + json.dumps(title) + "})[0])")
+        c.ev(expr + ".click()")
+        wait_nav(tag)
+        c.ev(HELPERS)
     try:
         R.set_cookie(OWNER)
-        R.load("/kino/fav?t=wish")
-        n = c.ev("document.querySelectorAll('.kn-wt').length")
-        if n != 6:
-            P.append(f"плиток {n}, а має бути 6")
-        if c.ev("document.documentElement.scrollWidth > innerWidth"):
-            P.append("«Спільне»: горизонтальне переповнення")
-        errs = c.ev("window.__errs")
-        if errs:
-            P.append(f"JS-помилки: {errs}")
-        if not c.ev("!!document.querySelector('.kn-wt .k-poster')"):
-            P.append("у плитці нема .k-poster (градієнт)")
-        # «Качати»: kino.js перехоплює форму (кнопка гаситься, плитка підсвічується) — навігацію гасимо власним слухачем
-        c.ev("document.addEventListener('submit', function(e){ e.preventDefault(); }, false)")
-        c.ev("document.querySelector('.kn-wt form.k-get button').click()")
-        time.sleep(0.4)
-        st = c.ev("(function(){var b=document.querySelector('.kn-wt form.k-get button');return [b.disabled, b.textContent, "
-                  "document.querySelectorAll('form.k-get button:not(:disabled)').length, !!document.querySelector('.kn-wt.k-picked')]})()")
-        if not (st[0] and st[1].startswith("Беру") and st[2] == 0 and st[3]):
-            P.append(f"«Качати»: JS-перехоплення форми не спрацювало: {st}")
-        # голос
-        top = "Бажаний фільм 0"
-        R.load("/kino/fav?t=wish")
-        t = tile(top)
-        before = c.ev(f"{t}.querySelector('.kn-tag').textContent")
-        d = mark()
-        c.ev(f"{t}.querySelector('form[action$=\"/vote\"] button').click()")
-        wait_nav(d)
-        c.ev(HELPERS)
-        after = c.ev(f"[{t}.querySelector('.kn-tag').textContent, {t}.querySelector('form[action$=\"/vote\"] button').getAttribute('aria-pressed'), "
-                     f"{t}.querySelector('form[action$=\"/vote\"] button').classList.contains('kn-on'), "
-                     f"{t}.querySelector('form[action$=\"/vote\"] button').getAttribute('aria-label')]")
-        if not (after[0] == "👍 1" and before == "👍 0" and after[1] == "true" and after[2] and after[3].startswith("Голос за")):
-            P.append(f"голос: до {before!r}, після {after}")
-        d = mark()
-        c.ev(f"{t}.querySelector('form[action$=\"/vote\"] button').click()")
-        wait_nav(d)
-        back = c.ev(f"[{t}.querySelector('.kn-tag').textContent, {t}.querySelector('form[action$=\"/vote\"] button').getAttribute('aria-pressed')]")
-        if back != ["👍 0", "false"]:
-            P.append(f"зняти голос: {back}")
-        # ⋯ з клавіатури
-        R.load("/kino/fav?t=wish")
-        c.ev(f"{tile(top)}.querySelector('summary').focus()")
-        R.press("Enter")
-        opened = c.ev(f"{tile(top)}.querySelector('details').open")
-        links = c.ev(f"[].map.call({tile(top)}.querySelectorAll('.kn-menu .kn-mi'), function(a){{return a.textContent.trim()}})")
-        if not opened or "Інші роздачі" not in links:
-            P.append(f"⋯: Enter не відкрив меню / нема «Інші роздачі»: open={opened} {links}")
-        R.press("Escape")
-        if c.ev(f"{tile(top)}.querySelector('details').open"):
-            P.append("⋯: Esc не закрив меню")
-        if c.ev("document.activeElement && document.activeElement.tagName") != "SUMMARY":
-            P.append("⋯: після Esc фокус не повернувся на кнопку «⋯»")
-        # прибрати: плитка зникає
-        R.load("/kino/fav?t=wish")
-        gone = "Бажаний фільм 2"                        # додав OWNER
-        c.ev("window.confirm=function(){return true}")
-        c.ev(f"{tile(gone)}.querySelector('details').open=true")
-        d = mark()
-        c.ev(f"{tile(gone)}.querySelector('form.k-del button').click()")
-        wait_nav(d)
-        if c.ev(f"!!{tile(gone)}") or c.ev("document.querySelectorAll('.kn-wt').length") != 5:
-            P.append("«Прибрати зі Спільного» не прибрало плитку")
-        # справжній «Качати»: сервер приймає й повертає не помилку 500
-        R.load("/kino/fav?t=wish")
-        d = mark()
-        c.ev("document.querySelector('.kn-wt form.k-get button').click()")
-        wait_nav(d)
-        url = c.ev("location.pathname + location.search")
-        body = c.ev("document.body.innerText.slice(0, 300)")
-        if "Internal Server Error" in body or not (url.startswith("/kino/manage/") or url.startswith("/kino/fav?t=wish") or url.startswith("/kino/wish")):
-            P.append(f"«Качати»: несподіваний результат {url}: {body[:120]!r}")
+        for width, height, mobile in ((390, 844, True), (1440, 900, False)):
+            c.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=mobile)
+            for path in ("/kino/fav", "/kino/fav?t=all", "/kino/t/movie/777", "/kino/t/movie/778"):
+                R.load(path)
+                time.sleep(0.8)
+                if c.ev("document.documentElement.scrollWidth > innerWidth + 1"):
+                    P.append(f"{width} {path}: горизонтальне переповнення")
+                errs = c.ev("window.__errs")
+                if errs:
+                    P.append(f"{width} {path}: JS-помилки {errs}")
+                R.shot(f"web{width}{path}")
+        R.load("/kino/fav?t=all")
+        n = c.ev("document.querySelectorAll('.kn-mebtn').length")
+        key = c.ev("(function(){var b=document.querySelector('.kn-mebtn'); return b ? b.form.querySelector('[name=key]').value : ''})()")
+        if not key:
+            P.append("«Усіх»: нема «+ мені теж»")
+        else:
+            click("document.querySelector('.kn-mebtn')")
+            mine = "document.querySelector('.kn-favx input[name=key][value=\\'%s\\']')" % key
+            if c.ev("document.querySelectorAll('.kn-mebtn').length") != n - 1 or not c.ev(f"!!{mine}"):
+                P.append("«+ мені теж» не додав фільм у мій список")
+            else:
+                click(f"{mine}.form.querySelector('button')")
+                if c.ev("document.querySelectorAll('.kn-mebtn').length") != n:
+                    P.append("«✕ Прибрати» не повернув «+ мені теж»")
+        if not c.ev("!!document.querySelector('#krollf button')"):
+            P.append("«Усіх»: нема кнопки рулетки")
+        else:
+            tag = "d%d" % int(time.time() * 1000)
+            c.ev("window.__doc=" + json.dumps(tag))
+            c.ev("document.querySelector('#krollf button').click()")   # барабан крутиться, потім форма летить
+            time.sleep(0.3)
+            if not c.ev("document.querySelector('#krollf button').disabled"):
+                P.append("рулетка: кнопка не гаситься, поки крутиться")
+            time.sleep(6)
+            wait_nav(tag)
+            url = c.ev("location.pathname + location.search")
+            body = c.ev("document.body.innerText.slice(0, 600)")
+            if "Internal Server Error" in body or not (url.startswith("/kino/fav?t=all") or url.startswith("/kino/manage/")):
+                P.append(f"рулетка: несподіваний результат {url}: {body[:160]!r}")
     finally:
         c.call("Page.removeScriptToEvaluateOnNewDocument", identifier=sid)
         c.call("Network.setUserAgentOverride", userAgent=TV_UA)
@@ -2002,6 +2040,15 @@ def start(w_: int, h_: int, shots: str | None):
     import web as W
 
     kino_engine.SEED_ON = False                     # без qBittorrent/Толоки
+    import kinofun
+    import kinonew
+    kinofun.CHECK_FIRST = 10 ** 9                   # фонова перевірка роздач — не в цьому тесті
+
+    async def tmdb_page_data(kind, tid):            # сторінка фільму з TMDB без TMDB
+        title = "Нема на Толоці" if tid == 778 else "Фільм із TMDB"
+        return {"title": title, "original": title, "year": 2024, "overview": "Опис. " * 20, "poster": None,
+                "countries": [], "seasons": None, "episodes": None}, None
+    kinonew.tmdb_page_data = tmdb_page_data
     K.via_tailnet = lambda r: True
     K.spawn = lambda coro: coro.close()
 
@@ -2151,11 +2198,11 @@ def main() -> int:
             ("/kino/find (порожньо)", "/kino/find", {"rail": "Пошук", "start": "kn-fld"}, OWNER),   # «Нове в кінозалі» під полем
             ("/kino/manage", "/kino/manage", {"rail": "Додати"}, OWNER),
             ("/kino/fav (Моє)", "/kino/fav", {"rail": "Ще"}, OWNER),
-            ("/kino/fav?t=others", "/kino/fav?t=others", {"rail": "Ще"}, OWNER),
-            ("/kino/wish (Спільне)", "/kino/wish", {"rail": "Ще"}, OWNER),
+            ("/kino/fav?t=all (Усіх)", "/kino/fav?t=all", {"rail": "Ще"}, OWNER),
+            ("/kino/t/movie/777 (з TMDB)", "/kino/t/movie/777", {"rail": "Пошук"}, OWNER),
             ("/kino/rating", "/kino/rating", {"rail": "Ще"}, OWNER),
         ]
-        if args.extra:                                      # етап 2: каталог, роздачі, фільм, пошук, Улюблене, Спільне, Рейтинг
+        if args.extra:                                      # етап 2: каталог, роздачі, фільм, пошук, Улюблене, Рейтинг
             pages += pages2
         pages = [p_ for p_ in pages if args.only in p_[0]]
         for name, path, expect, uid in pages:
@@ -2187,11 +2234,16 @@ def main() -> int:
                 results.append({"name": name, "problems": fn(), "stats": {}})
             except Exception:  # noqa: BLE001
                 results.append({"name": name, "problems": ["тест впав:\n" + traceback.format_exc()[-600:]], "stats": {}})
-        if args.only in ("сайт", "спільне", "плитки", "wish"):
+        if args.extra and args.only in "список пульт":
             try:
-                results.append({"name": "сайт: «Спільне» плитками — голос, «Качати», ⋯ з клавіатури, прибрати", "problems": check_wish_web(R), "stats": {}})
+                results.append({"name": "ТВ: «Повідомити», «+ мені теж», «Прибрати» пультом", "problems": check_list_tv(R), "stats": {}})
             except Exception:  # noqa: BLE001
-                results.append({"name": "сайт: «Спільне» плитками", "problems": ["тест впав:\n" + traceback.format_exc()[-600:]], "stats": {}})
+                results.append({"name": "ТВ: список пультом", "problems": ["тест впав:\n" + traceback.format_exc()[-800:]], "stats": {}})
+        if args.extra and args.only in "сайт список":
+            try:
+                results.append({"name": "сайт: «Мій список» / «Усіх» — 390 і 1440, «+ мені теж», «Прибрати», рулетка", "problems": check_list_web(R), "stats": {}})
+            except Exception:  # noqa: BLE001
+                results.append({"name": "сайт: «Мій список» / «Усіх»", "problems": ["тест впав:\n" + traceback.format_exc()[-800:]], "stats": {}})
         if args.only in "сайт пошук find xss":
             try:
                 results.append({"name": "ТВ-пошук: історія з розміткою не виконується (XSS)", "problems": check_popup_xss(R), "stats": {}})

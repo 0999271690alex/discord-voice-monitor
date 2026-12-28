@@ -3194,7 +3194,7 @@ async def kino_manage(request: Request, q: str = ""):
     tok = csrf_token(request)
     gid = W.guild_id()
     parts = ['<div class="kn-manage">', kinonew._head("Додати й керувати", "Пошук і стан завантажень"),
-             '<div class="kn-manage-links"><a class="kn-btn" href="/kino/wish">Бажане</a>'
+             '<div class="kn-manage-links"><a class="kn-btn" href="/kino/fav">Мій список</a>'
              '<a class="kn-btn" href="/kino/rating">Статистика роздач</a></div>', take_flash(request)]
     q = q.strip()[:500]
     res_html = ""
@@ -3234,11 +3234,7 @@ async def kino_manage(request: Request, q: str = ""):
             rows.append(f'<li class="k-rel"><div><b>{esc(r.title)}</b><span class="k-tags">{tags}</span>'
                         + (f'<span class="k-voices">🎙 {esc(vt)}</span>' if vt else "")
                         + f'<span class="muted small">{kino.gb(r.size)} · <span class="{seeds}">{seed_t}</span></span></div>'
-                        f'<div class="k-acts">{tl}<form method="post" action="/kino/wish/add">'
-                        f'<input type="hidden" name="csrf" value="{esc(tok)}"><input type="hidden" name="pick" value="{k}">'
-                        f'<input type="hidden" name="q" value="{esc(q)}"><button type="submit" class="k-wishb" '
-                        f'title="Не качати зараз — додати в список бажаного (звідти й рулетка)">{kinonew.bico("wish")}У бажане</button></form>'
-                        f'<form method="post" action="/kino/manage/add" class="k-get">'
+                        f'<div class="k-acts">{tl}<form method="post" action="/kino/manage/add" class="k-get">'
                         f'<input type="hidden" name="csrf" value="{esc(tok)}">'
                         f'<input type="hidden" name="pick" value="{k}"><button type="submit">Качати</button></form></div></li>')
         if rows:
@@ -3252,8 +3248,8 @@ async def kino_manage(request: Request, q: str = ""):
 <button type="submit">Шукати</button></form>
 <details class="kn-manage-help"><summary>Як додати фільм або серіал</summary><div class="k-help muted small">
 <p><b>Назва</b> (українською чи англійською) — шукаю на <a href="https://toloka.to/" target="_blank" rel="noopener noreferrer">Толоці</a>,
-українському торент-трекері: там фільми й серіали з українською озвучкою. Вибираєш роздачу зі списку й тиснеш «Качати»
-або «У бажане», якщо не зараз.</p>
+українському торент-трекері: там фільми й серіали з українською озвучкою. Вибираєш роздачу зі списку й тиснеш «Качати».
+Ще нема з українською — знайди фільм у «Пошуку», відкрий його сторінку й натисни «Повідомити, коли зʼявиться».</p>
 <p><b>Посилання</b> — якщо знайшов(-ла) роздачу сам(-а): сторінка на Толоці (<code>toloka.to/t123456</code>),
 <code>magnet:?…</code> або посилання на <code>.torrent</code>.</p>
 <p>Фільм качається одразу. Серіал — спершу вибираєш сезони й серії (за раз до {limit_gb(user['id']):g} ГБ).
@@ -3962,7 +3958,7 @@ def del_form(it, tok: str, back: str, cls: str, label: str) -> str:
 import kinofun  # noqa: E402
 import kinoguide  # noqa: E402,F401 — довідник «Що означає якість»
 import seedweb  # noqa: E402,F401 — роздача в браузері «Разом» (звук на льоту)
-import kinotmdb  # noqa: E402 — реакції, бажане, рулетка, «хто дивиться» (маршрути реєструються при імпорті)
+import kinotmdb  # noqa: E402 — реакції, «Мій список», рулетка, «хто дивиться» (маршрути реєструються при імпорті)
 import kinonew  # noqa: E402 — новий вигляд (макет F): меню зліва, Афіша, списки, пошук з TMDB
 import kinospeed  # noqa: E402 — «Тест швидкості» і його статистика (/kino/speed*)
 import roomspeed  # noqa: E402 — «Разом»: перевірка швидкості всій кімнаті
