@@ -1276,6 +1276,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
               '<span>Переходити разом</span><i class="k-tgl" aria-hidden="true"></i></button>') if it["kind"] == "series" else ""
 
     player = f"""<div class="k-player" id="kp" data-src="{esc(base)}master.m3u8" data-iid="{iid}" data-n="{n}"
+ data-title="{esc(it['title'])}" data-label="{esc(ep_label(f, n)) if it['kind'] == 'series' else ''}"
  data-resume="{int(resume)}" data-dur="{int(f.get('duration') or 0)}" data-hevc="{1 if f.get('vcodec') == 'hevc' else 0}"
  data-next="{next_n}" data-next-href="{esc(next_href)}" data-series="{1 if it['kind'] == 'series' else 0}" data-me="{uid}"{intro_attr}>
 <video id="kv" controls playsinline preload="metadata">{tracks}</video>

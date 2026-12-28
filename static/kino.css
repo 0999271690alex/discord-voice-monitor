@@ -635,3 +635,145 @@ details.k-hist[hidden] { display: none; }
 .k-oldapp-row { display: flex; flex-wrap: wrap; gap: 12px; }
 .k-oldapp-row .btn, .k-oldapp-row .k-btn { min-height: 48px; padding: 10px 18px; font: 700 16px var(--font, inherit); border-radius: 10px; }
 .k-oldapp-row .k-btn:disabled { opacity: .55; cursor: default; }
+
+/* ── Своя панель плеєра (kino.js buildPanel). Клас .k-ui ставить лише JS і не на ТВ: без нього все, як було. ── */
+.k-ui { --kp-bar: 64px; --kp-bg: rgba(12, 16, 20, .92); --kp-lime: #c6ef5f; --kp-ink: #10130a; -webkit-tap-highlight-color: transparent; }
+.kp-ui { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 5; pointer-events: none; color: #fff;
+  font: 600 14px/1.2 var(--font, sans-serif); -webkit-user-select: none; user-select: none; }
+.kp-ui button, .kp-ui input, .kp-ui .kp-tl, .kp-bar, .kp-menu { pointer-events: auto; }
+.kp-ui [hidden], .k-ctl.kp-off > .k-mode, .k-ctl.kp-off > .k-follow, .k-ctl.kp-off > .kp-dup, .k-ctl.kp-off > #kpip, .k-ctl.kp-off > .k-qual { display: none !important; }
+.kp-ui button { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: none; margin: 0; padding: 0;
+  border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; cursor: pointer; touch-action: manipulation; }
+.kp-ui button:focus-visible, .kp-ui .kp-tl:focus-visible, .kp-ui .kp-vol:focus-visible { outline: 3px solid var(--kp-lime); outline-offset: -2px; }
+.kp-ui .kp-b { width: 44px; height: 44px; }
+.kp-ui .kp-b:hover { background: rgba(255, 255, 255, .18); }
+.kp-ic { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.kp-ic .kp-fill { fill: currentColor; }
+.kp-ic .kp-thick { stroke-width: 4; }
+.kp-ic text { fill: currentColor; stroke: none; font: 700 8px var(--font, sans-serif); }
+.k-ui.kp-paused .kp-play .kp-i-pause, .k-ui:not(.kp-paused) .kp-play .kp-i-play,
+.k-ui.kp-silent .kp-i-vol, .k-ui:not(.kp-silent) .kp-i-mute, .k-ui.kp-isfs .kp-i-fs, .k-ui:not(.kp-isfs) .kp-i-fsx { display: none; }
+
+.kp-title { position: absolute; top: 12px; left: 12px; max-width: calc(100% - 90px); padding: 5px 10px; border-radius: 8px;
+  background: rgba(0, 0, 0, .55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.kp-title:empty { display: none; }
+.kp-ui .kp-pip { position: absolute; top: 8px; right: 8px; background: rgba(0, 0, 0, .45); }
+
+.kp-mid { position: absolute; left: 0; right: 0; top: calc((100% - var(--kp-bar)) / 2); transform: translateY(-50%);
+  display: none; align-items: center; justify-content: center; }
+.k-ui.kp-paused .kp-mid { display: flex; }
+.kp-ui .kp-skip { width: 52px; height: 52px; border-radius: 50%; background: rgba(0, 0, 0, .55); margin: 0 22px; }
+.kp-ui .kp-skip .kp-ic { width: 30px; height: 30px; }
+.kp-ui .kp-big { width: 100px; height: 72px; border-radius: 12px; background: var(--kp-lime); color: var(--kp-ink); }
+.kp-ui .kp-big:hover { background: #d8ff7a; }
+.kp-ui .kp-big:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+.kp-big .kp-ic { width: 30px; height: 30px; }
+
+.kp-bar { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; align-items: stretch; }
+.kp-ui .kp-bar > .kp-play { width: 64px; height: auto; margin-right: 8px; border-radius: 8px; background: var(--kp-bg); }
+.kp-box { flex: 1; min-width: 0; display: flex; align-items: center; padding: 2px 6px; border-radius: 8px; background: var(--kp-bg); }
+.kp-tlrow { flex: 1; min-width: 60px; display: flex; align-items: center; margin: 0 8px; }
+.kp-tl { position: relative; flex: 1; min-width: 0; height: 44px; display: flex; align-items: center; cursor: pointer; touch-action: none; }
+.kp-track { position: relative; width: 100%; height: 10px; border: 1px solid #5a616b; border-radius: 2px; }
+.kp-track i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; }
+.kp-buf { background: rgba(255, 255, 255, .28); }
+.kp-pos { background: var(--kp-lime); }
+.kp-tip { position: absolute; bottom: 36px; left: 0; transform: translateX(-50%); padding: 3px 8px; border-radius: 6px; background: #000;
+  font-size: 13px; white-space: nowrap; pointer-events: none; }
+.kp-ui .kp-vol { width: 80px; height: 44px; margin: 0 8px 0 2px; padding: 0; background: none; accent-color: var(--kp-lime); cursor: pointer; }
+.kp-time { flex: none; margin: 0 8px; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kp-gap { display: none; flex: 1; }
+.kp-ui .kp-cc span { font-weight: 800; font-size: 16px; line-height: 1.1; border-bottom: 3px solid transparent; }
+.kp-ui .kp-cc[data-on="1"] span { border-bottom-color: var(--kp-lime); }
+.kp-ui .kp-b[aria-expanded="true"] { background: rgba(255, 255, 255, .18); }
+.kp-mode { display: inline-flex; flex: none; margin: 0 4px; padding: 2px; border: 1px solid #5a5e68; border-radius: 999px; }
+.kp-ui .kp-mode button { min-width: 44px; height: 38px; padding: 0 12px; border-radius: 999px; font-size: 13px; white-space: nowrap; }
+.kp-ui .kp-mode button[aria-pressed="true"] { background: var(--kp-lime); color: var(--kp-ink); }
+.kp-ui .kp-mode button[aria-pressed="true"]:focus-visible { outline: 3px solid #fff; }
+.kp-mode .kp-ic { display: none; }
+
+/* банер і плеєр — flex: без кнопок під плеєром колонка стискалась би до розміру самого відео */
+html:not(.tv) .kn-stage > .kn-pl.kp-wide { box-sizing: border-box; width: 100%; min-width: 0; }
+/* на телефоні .k-player мав відʼємні поля й у банері зʼїжджав за лівий край на 14 px — разом із кнопками панелі */
+html:not(.tv) .kn-pl > .k-player.k-ui { margin: 0; }
+
+/* смуга перемотки окремим рядком */
+.k-ui.kp-two .kp-box { flex-wrap: wrap; padding: 0 4px 2px; }
+.k-ui.kp-two .kp-tlrow { flex: 0 0 100%; margin: 0; padding: 0 8px; box-sizing: border-box; }
+.k-ui.kp-two .kp-tl { height: 32px; }
+.k-ui.kp-two .kp-gap { display: block; }
+.k-ui.kp-narrow .kp-bar { left: 2px; right: 2px; bottom: 2px; }
+.k-ui.kp-narrow .kp-box { padding: 0; }
+.k-ui.kp-narrow .kp-time { margin: 0 0 0 10px; font-size: 12px; }
+.k-ui.kp-narrow .kp-mode { margin: 0; padding: 1px; }
+.k-ui.kp-narrow .kp-mode button { padding: 0; height: 40px; }
+.k-ui.kp-narrow .kp-mode span { display: none; }
+.k-ui.kp-narrow .kp-mode .kp-ic { display: block; width: 20px; height: 20px; }
+.k-ui.kp-narrow .kp-title, .k-ui.kp-narrow .kp-vol { display: none; }
+.k-ui.kp-narrow .kp-pip { top: 2px; right: 2px; }
+.k-ui.kp-narrow .kp-mute { position: absolute; top: 2px; left: 2px; background: rgba(0, 0, 0, .45); }
+.k-ui.kp-narrow .kp-skip { width: 44px; height: 44px; margin: 0 14px; }
+.k-ui.kp-narrow .kp-big { width: 64px; height: 44px; }
+
+.kp-menu { position: absolute; right: 12px; bottom: calc(var(--kp-bar) + 6px); width: 280px; max-height: calc(100% - var(--kp-bar) - 14px);
+  overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box; padding: 4px; border-radius: 10px; background: var(--kp-bg); }
+.kp-mh { padding: 8px 10px 4px; color: #aeb3bd; font-size: 12px; }
+.kp-ui .kp-item { width: 100%; min-height: 40px; justify-content: space-between; gap: 16px; padding: 6px 10px; text-align: left; border-radius: 8px; }
+.kp-ui .kp-item:hover { background: rgba(255, 255, 255, .14); }
+.kp-ui .kp-item[role="menuitemradio"][aria-checked="true"] { color: var(--kp-lime); }
+.kp-ui .kp-item[role="menuitemradio"][aria-checked="true"]::after { content: "\2713"; flex: none; }
+.kp-lb { min-width: 0; }
+.kp-val { flex: none; color: var(--kp-lime); font-size: 13px; white-space: nowrap; }
+.kp-hint { display: block; margin-top: 2px; color: #aeb3bd; font-size: 12px; font-weight: 400; line-height: 1.3; }
+.kp-ui .kp-back { justify-content: flex-start; color: #aeb3bd; border-bottom: 1px solid rgba(255, 255, 255, .12); border-radius: 0; }
+/* вузький плеєр: меню над усією смугою, тож та сама кнопка його й закриває; не влазить — гортається */
+.k-ui.kp-narrow .kp-menu { right: 2px; bottom: calc(var(--kp-bar) + 2px); max-width: calc(100% - 4px);
+  max-height: calc(100% - var(--kp-bar) - 4px); background: #0c1014; }
+/* поки меню відкрите, «Пропустити» й «Наступна» його не накривають */
+.k-player.k-ui.kp-menuopen .k-skipintro { visibility: hidden; }
+
+/* кружечок, поки відео довантажується */
+.kp-spin { display: none; position: absolute; left: 50%; top: calc((100% - var(--kp-bar)) / 2); width: 44px; height: 44px; margin: -22px 0 0 -22px;
+  box-sizing: border-box; border: 4px solid rgba(255, 255, 255, .3); border-top-color: var(--kp-lime); border-radius: 50%; }
+.k-ui.kp-busy .kp-spin { display: block; animation: kp-spin .8s linear infinite, kp-appear .2s .2s both; }
+@keyframes kp-spin { to { transform: rotate(360deg); } }
+@keyframes kp-appear { from { opacity: 0; } to { opacity: 1; } }
+
+@media (pointer: coarse) {
+  .kp-ui .kp-vol { display: none; }
+  .kp-ui .kp-item { min-height: 44px; }
+  .kp-ui .kp-mode button { height: 42px; }
+}
+
+/* ховання після 3 с спокою (на паузі, з відкритим меню чи фокусом з клавіатури kino.js не ховає) */
+.kp-fade { transition: opacity .2s, visibility .2s; }
+.k-ui.kp-hide .kp-fade { opacity: 0; visibility: hidden; }
+.k-ui.kp-hide, .k-ui.kp-hide video { cursor: none; }
+
+/* плаваючі кнопки — завжди над панеллю */
+.k-player.k-ui .k-skipintro { z-index: 6; box-sizing: border-box; min-height: 44px; right: 14px; bottom: calc(var(--kp-bar) + 8px);
+  transition: bottom .2s; }
+.k-player.k-ui .k-nextep { display: inline-flex; align-items: center; }
+/* «Пропустити заставку» — така сама лаймова пігулка, як «Наступна серія» */
+.k-player.k-ui .k-skipintro { display: inline-flex; align-items: center; gap: 8px; border: 0; border-radius: 999px; padding: 12px 22px;
+  background: #c6ef5f; color: #10130a; font-weight: 700; box-shadow: 0 6px 24px rgba(0, 0, 0, .45); }
+.k-player.k-ui .k-skipintro:hover { background: #d8ff7a; color: #10130a; }
+.k-player.k-ui .k-skipintro:focus-visible { background: #d8ff7a; color: #10130a; outline: 3px solid #fff; outline-offset: 2px; }
+.k-player.k-ui .k-nextep[hidden], .k-player.k-ui .k-skipintro[hidden] { display: none; }
+.k-player.k-ui.kp-hide .k-skipintro { bottom: 16px; }
+.k-player.k-ui.kp-narrow .k-skipintro { right: 6px; bottom: calc(var(--kp-bar) + 4px); font-size: 13px; padding: 8px 14px; }
+.k-player.k-ui.kp-narrow.kp-hide .k-skipintro { bottom: 8px; }
+/* вузький плеєр на паузі: посередині −5 / ▶ / +15, тож кнопка переїжджає вгору між 🔇 і «віконцем» */
+.k-player.k-ui.kp-narrow.kp-paused .k-skipintro { top: 2px; bottom: auto; right: auto; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: calc(100% - 100px); justify-content: center; padding: 4px 12px; line-height: 1.2; transition: none; }
+.k-player.k-ui.kp-narrow.kp-paused .k-skipintro:not([hidden]) ~ .kp-ui .kp-mid { top: 46px; transform: none; }
+.k-player.k-ui .k-over { z-index: 8; }
+.k-player.k-ui .k-toast { z-index: 9; }
+
+.k-player.k-ui video { transform-origin: 50% 50%; }
+.k-player.k-ui video::-webkit-media-text-track-container { transform: translateY(calc(0px - var(--kp-lift, 0px))); }
+.k-player.k-ui:-webkit-full-screen { display: block; background: #000; border: 0; border-radius: 0; margin: 0; width: 100%; height: 100%; }
+.k-player.k-ui:-webkit-full-screen video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; aspect-ratio: auto; max-height: none; }
+.k-player.k-ui:fullscreen { margin: 0; }
+
+@media (prefers-reduced-motion: reduce) { .kp-fade, .k-player.k-ui .k-skipintro { transition: none; } .k-ui.kp-busy .kp-spin { animation: none; } }

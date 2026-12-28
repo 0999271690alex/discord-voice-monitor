@@ -168,6 +168,27 @@ def main() -> int:
         open_film(A, True)
         start_play(False, 5)
         time.sleep(1.0)
+        # Своя панель плеєра: кнопка під плеєром схована (дубль), «Якість» — у шестерні. Спершу перемикання звідти,
+        # далі кнопку під плеєром показуємо назад (так вона виглядає, коли панелі нема) і перевіряємо, як і раніше.
+        check(not vers_ui()["vis"], "панель є: окрема кнопка «Якість» під плеєром схована")
+
+        def gear_pick(iid: int) -> list:
+            ev("if(!document.querySelector('.kp-menu').hidden)document.querySelector('.kp-gear').click();"
+               "document.querySelector('.kp-gear').click();document.querySelector('.kp-item[data-k=nav-qual]').click()")
+            time.sleep(0.3)
+            items = ev("Array.prototype.map.call(document.querySelectorAll('.kp-item[data-k^=q]'),"
+                       "function(x){return [+x.getAttribute('data-k').slice(1),x.getAttribute('aria-checked')]})")
+            ev(f"(function(){{var b=document.querySelector('.kp-item[data-k=q{iid}]');if(b)b.click()}})()")
+            return items
+
+        items = gear_pick(B)
+        check(items == [[A, "true"], [B, "false"]], f"у шестерні дві якості, поточна позначена: {items}")
+        check(wait_switched(B) >= 0 and ev("__v.videoWidth") == 640, "із шестерні перемкнулось на 4K")
+        time.sleep(1.5)
+        items = gear_pick(A)
+        check(items == [[A, "false"], [B, "true"]] and wait_switched(A) >= 0, f"із шестерні назад на 1080p: {items}")
+        time.sleep(1.5)
+        ev("document.querySelector('.k-ctl').classList.remove('kp-off'); localStorage.removeItem('kino-ver-%d')" % A)
         u = vers_ui()
         check(u["btn"] and u["vis"], f"≥2 версій: кнопка видна: {u['txt']!r}")
         check(len(u["items"]) == 2 and [x[0] for x in u["items"]] == [A, B], f"у меню дві версії: {u['items']}")

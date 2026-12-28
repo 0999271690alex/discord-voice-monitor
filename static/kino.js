@@ -716,7 +716,9 @@ function kinoVolume(v, native) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     var tag = (e.target || {}).tagName || '';
     if (/INPUT|SELECT|TEXTAREA/.test(tag) || (e.target && e.target.isContentEditable)) return;
-    if (e.target && e.target.closest && e.target.closest('.k-qual, .k-spd')) return;          // меню якості само обробляє стрілки й пробіл
+    if (e.target && e.target.closest && e.target.closest('.k-qual, .k-spd, .kp-menu')) return;   // меню самі обробляють стрілки й пробіл
+    var inPanel = !!(e.target && e.target.closest && e.target.closest('.kp-ui'));
+    if (inPanel && tag === 'BUTTON' && (e.key === ' ' || e.key === 'Spacebar')) return;        // пробіл тисне вибрану кнопку панелі
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       e.stopPropagation();                            // обробити до нативних кнопок Chrome
@@ -1479,7 +1481,7 @@ function kinoVolume(v, native) {
     history.replaceState(history.state, '', location.pathname + '?n=' + n);       // «Назад» — саме на попередню серію
     history.pushState(null, '', url);
     switched = true; shownUrl = url;
-    ['src', 'iid', 'n', 'resume', 'dur', 'hevc', 'next', 'nextHref', 'series', 'intro', 'outro'].forEach(function (k) {
+    ['src', 'iid', 'n', 'resume', 'dur', 'hevc', 'next', 'nextHref', 'series', 'intro', 'outro', 'title', 'label'].forEach(function (k) {
       if (np.dataset[k] === undefined) delete kp.dataset[k]; else kp.dataset[k] = np.dataset[k];
     });
     src = np.dataset.src; iid = +np.dataset.iid; n = +np.dataset.n;
@@ -1538,6 +1540,568 @@ function kinoVolume(v, native) {
     leaving = false;
     if (switched || switching) location.reload();         // плеєр лишився посеред іншої серії — беремо сторінку наново
   });
+
+  // ── Своя панель плеєра ────────────────────────────────────────────────────────────────────────────────────────
+  // На весь екран виводимо #kp, тож кнопки «Пропустити заставку» й «Наступна серія» лишаються видні. Джерело правди —
+  // ті самі списки й кнопки під плеєром: панель лише ставить у них значення / тисне їх. Без JS і на ТВ їх видно,
+  // а рідні кнопки <video> лишаються.
+  function buildPanel() {
+    var ctl = document.querySelector('.k-ctl');
+    function mq(q) { return !!(window.matchMedia && window.matchMedia(q).matches); }
+    var coarse = mq('(pointer: coarse)');
+    function svg(d, cls) {
+      return '<svg class="kp-ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + d + '</svg>';
+    }
+    function seekIcon(sec, back) {
+      return svg('<g' + (back ? '' : ' transform="matrix(-1,0,0,1,24,0)"') + '><path d="M5 9a8 8 0 11-1 5M5 4v5h5"/></g>' +
+        '<text x="12.5" y="16" text-anchor="middle">' + sec + '</text>');
+    }
+    var IC = {
+      play: svg('<path d="M7 5l12 7-12 7z" class="kp-fill"/>', 'kp-i-play'),
+      pause: svg('<path d="M8 5v14M16 5v14" class="kp-thick"/>', 'kp-i-pause'),
+      vol: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a4 4 0 010 6M19 7a8 8 0 010 10"/>', 'kp-i-vol'),
+      mute: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9.500l5 5M22 9.500l-5 5"/>', 'kp-i-mute'),
+      ear: svg('<path d="M4 15v-3a8 8 0 0116 0v3"/><rect x="3" y="14" width="4" height="6" rx="1.500"/><rect x="17" y="14" width="4" height="6" rx="1.500"/>'),
+      duo: svg('<circle cx="9" cy="8" r="3.200"/><path d="M3 20c0-4 2.500-6 6-6s6 2 6 6"/><path d="M15.500 5a3.200 3.200 0 010 6M17 14.300c2.600.6 4 2.700 4 5.700"/>', 'kp-i-duo'),
+      one: svg('<circle cx="12" cy="8" r="3.500"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/>', 'kp-i-one'),
+      gear: svg('<path d="M19.34 10.03L22.27 10.37V13.63L19.34 13.97L18.58 15.8L20.41 18.11L18.11 20.41L15.8 18.58L13.97 19.34L13.63 22.27H10.37L10.03 19.34L8.2 18.58L5.89 20.41L3.59 18.11L5.42 15.8L4.66 13.97L1.73 13.63V10.37L4.66 10.03L5.42 8.2L3.59 5.89L5.89 3.59L8.2 5.42L10.03 4.66L10.37 1.73H13.63L13.97 4.66L15.8 5.42L18.11 3.59L20.41 5.89L18.58 8.2Z"/><circle cx="12" cy="12" r="3.200"/>'),
+      pip: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="7" height="5" class="kp-fill"/>'),
+      fs: svg('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>', 'kp-i-fs'),
+      fsx: svg('<path d="M9 4v5H4M15 4v5h5M15 20v-5h5M9 20v-5H4"/>', 'kp-i-fsx')
+    };
+    function el(tag, cls, html) {
+      var x = document.createElement(tag);
+      if (cls) x.className = cls;
+      if (html) x.innerHTML = html;
+      return x;
+    }
+    function btn(cls, label, html) {
+      var b = el('button', cls, html);
+      b.type = 'button';
+      if (label) { b.setAttribute('aria-label', label); b.title = label; }
+      return b;
+    }
+    function attr(x, name, value) { if (x.getAttribute(name) !== value) x.setAttribute(name, value); }
+    function text(x, value) { if (x.textContent !== value) x.textContent = value; }
+    function show(x, on) { if (x.hidden === !!on) x.hidden = !on; }
+    function playNow() { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
+    function toggle() { if (v.paused) playNow(); else v.pause(); }
+    function length() { return isFinite(v.duration) && v.duration > 0 ? v.duration : dur0; }
+
+    var ui = el('div', 'kp-ui');
+    var pip = btn('kp-b kp-pip kp-fade', 'Віконце поверх інших програм', IC.pip);
+    var title = el('div', 'kp-title kp-fade');
+    var mid = el('div', 'kp-mid');
+    var back = btn('kp-b kp-skip', 'Назад на ' + KINO_SEEK_BACK + ' секунд', seekIcon(KINO_SEEK_BACK, true));
+    var big = btn('kp-big', 'Відтворити', IC.play);
+    var fwd = btn('kp-b kp-skip', 'Уперед на ' + KINO_SEEK_FWD + ' секунд', seekIcon(KINO_SEEK_FWD, false));
+    mid.appendChild(back); mid.appendChild(big); mid.appendChild(fwd);
+    var bar = el('div', 'kp-bar kp-fade');
+    var play = btn('kp-b kp-play', 'Відтворити', IC.play + IC.pause);
+    var box = el('div', 'kp-box');
+    var tlrow = el('div', 'kp-tlrow');
+    var tl = el('div', 'kp-tl', '<div class="kp-track"><i class="kp-buf"></i><i class="kp-pos"></i></div><div class="kp-tip" hidden></div>');
+    tl.tabIndex = 0;
+    tl.setAttribute('role', 'slider');
+    tl.setAttribute('aria-label', 'Перемотка');
+    tl.setAttribute('aria-valuemin', '0');
+    var bufBar = tl.querySelector('.kp-buf'), posBar = tl.querySelector('.kp-pos'), tip = tl.querySelector('.kp-tip');
+    tlrow.appendChild(tl);
+    var mute = btn('kp-b kp-mute', 'Вимкнути звук', IC.vol + IC.mute);
+    var vol = el('input', 'kp-vol');
+    vol.type = 'range'; vol.min = '0'; vol.max = '100'; vol.step = '5';
+    vol.setAttribute('aria-label', 'Гучність');
+    var time = el('span', 'kp-time');
+    var gap = el('span', 'kp-gap');
+    var cc = btn('kp-b kp-cc', 'Субтитри', '<span>CC</span>');
+    var ear = btn('kp-b kp-ear', 'Озвучка', IC.ear);
+    var gear = btn('kp-b kp-gear', 'Налаштування', IC.gear);
+    var full = btn('kp-b kp-fs', 'На весь екран', IC.fs + IC.fsx);
+    var mode = el('div', 'kp-mode');
+    mode.setAttribute('role', 'group');
+    mode.setAttribute('aria-label', 'Як дивитись');
+    var modes = [['1', 'Разом', IC.duo], ['0', 'Сам(-а)', IC.one]].map(function (m) {
+      var b = btn('', m[1], m[2] + '<span>' + m[1] + '</span>');
+      b.title = m[0] === '1' ? 'Разом: пауза, перемотка й старт — у всіх однаково' : 'Сам(-а): твої пауза й перемотка — лише в тебе';
+      b.addEventListener('click', function () {
+        var real = ctl && ctl.querySelector('button[data-room="' + m[0] + '"]');
+        if (real) real.click();
+        sync();
+      });
+      mode.appendChild(b);
+      return b;
+    });
+    [cc, ear, gear].forEach(function (b) { b.setAttribute('aria-haspopup', 'true'); b.setAttribute('aria-expanded', 'false'); });
+    [tlrow, mute, vol, time, gap, cc, ear, mode, gear, full].forEach(function (x) { box.appendChild(x); });
+    bar.appendChild(play); bar.appendChild(box);
+    var menu = el('div', 'kp-menu kp-fade');
+    menu.setAttribute('role', 'menu');
+    menu.id = 'kpmenu';
+    menu.hidden = true;
+    var spin = el('div', 'kp-spin');
+    spin.setAttribute('aria-hidden', 'true');
+    [title, pip, mid, spin, bar, menu].forEach(function (x) { ui.appendChild(x); });
+
+    // ── масштаб картинки ──
+    var ZOOMS = [1, 1.15, 1.3], zoom = 1;
+    try { zoom = +localStorage.getItem('kino-zoom') || 1; } catch (x) {}
+    if (ZOOMS.indexOf(zoom) < 0) zoom = 1;
+    function setZoom(z) {
+      zoom = z;
+      v.style.transform = z === 1 ? '' : 'scale(' + z + ')';
+      try { localStorage.setItem('kino-zoom', String(z)); } catch (x) {}
+      liftCues();
+    }
+    // Субтитри не мають ховатись під панеллю чи за краєм збільшеної картинки: піднімаємо весь їхній шар (CSS бере
+    // --kp-lift; Chrome, Edge, Safari). Самі репліки не чіпаємо — Chrome від зміни cue.line лишає на екрані старі.
+    var barH = 64;
+    function liftCues() {
+      var lift = (1 - 1 / zoom) / 2 * kp.clientHeight;
+      if (!kp.classList.contains('kp-hide')) lift += barH / zoom;
+      kp.style.setProperty('--kp-lift', Math.round(lift) + 'px');
+    }
+
+    // ── ховання ──
+    var idleT = 0, dragging = false, lx = -1, ly = -1, tapHidden = false, ptr = 'mouse', clickT = 0, closedByClick = false;
+    var firstClick = null;                                      // перший клік по відео: коли був і чи стояла тоді пауза
+    function alive() { return kp.classList.contains('k-ui'); }  // панель не зібралась — її обробники мовчать
+    function focusInside() {
+      var a = document.activeElement;
+      if (!a || !(ui.contains(a) || a === skipBtn || a === nextEl)) return false;
+      try { return a.matches(':focus-visible'); } catch (x) { return false; }
+    }
+    function setHidden(on) {
+      if (kp.classList.contains('kp-hide') === on) return;
+      kp.classList.toggle('kp-hide', on);
+      liftCues();
+    }
+    function hideNow() {
+      if (v.paused || !menu.hidden || dragging || focusInside()) return false;
+      setHidden(true);
+      return true;
+    }
+    function poke() {
+      setHidden(false);
+      clearTimeout(idleT);
+      idleT = setTimeout(function () { if (!hideNow() && !v.paused) poke(); }, 3000);
+    }
+
+    // ── меню ──
+    var kind = '', view = '', opener = null, drawn = '';
+    // усе, що видно в меню: перемальовуємо лише коли це змінилось — інакше кнопка зникає з-під пальця посеред кліку
+    function signature() {
+      var parts = [kind, view, !!room, zoom, sSel.value, aSel.value, sSel.innerHTML, aSel.innerHTML, rateBtn ? rateBtn.value : '',
+        followBtn ? followBtn.getAttribute('aria-pressed') : ''];
+      if (verMenu) [].forEach.call(verMenu.querySelectorAll('.k-veritem'), function (x) { parts.push(x.textContent + x.getAttribute('aria-checked')); });
+      return parts.join('|');
+    }
+    function refill() { if (!menu.hidden && signature() !== drawn) fill(); }
+    function closeMenu(refocus) {
+      if (menu.hidden) return;
+      var had = menu.contains(document.activeElement);         // фокус був у меню (з клавіатури) — повертаємо на кнопку
+      menu.hidden = true;
+      kp.classList.remove('kp-menuopen');
+      if (opener) { opener.setAttribute('aria-expanded', 'false'); if (refocus && had) opener.focus(); }
+      kind = view = ''; opener = null;
+      poke();
+    }
+    function head(label) { menu.appendChild(el('div', 'kp-mh')).textContent = label; }
+    function item(label, role, key, pick) {
+      var b = btn('kp-item', '', '');
+      b.appendChild(el('span', 'kp-lb')).textContent = label;
+      b.setAttribute('role', role);
+      b.setAttribute('data-k', key);
+      b.addEventListener('click', pick);
+      menu.appendChild(b);
+      return b;
+    }
+    function option(label, checked, key, pick) {
+      var b = item(label, 'menuitemradio', key, pick);
+      b.setAttribute('aria-checked', checked ? 'true' : 'false');
+      return b;
+    }
+    // інший список у тому самому меню; фокус переносимо лише тому, хто ходить клавіатурою (click без миші має detail 0)
+    function go(next, e, focusKey) {
+      view = next;
+      fill();
+      menu.scrollTop = 0;
+      if (e.detail) return;
+      var to = (focusKey && menu.querySelector('[data-k="' + focusKey + '"]')) ||
+        menu.querySelector('[role="menuitemradio"][aria-checked="true"]') || menu.querySelector('.kp-item');
+      if (to) to.focus();
+    }
+    function navRow(label, value, next) {
+      var b = item(label, 'menuitem', 'nav-' + next, function (e) { go(next, e); });
+      b.setAttribute('aria-haspopup', 'true');
+      b.appendChild(el('span', 'kp-val')).textContent = value + ' ›';
+    }
+    function backRow(label, from) {
+      var b = item('‹ ' + label, 'menuitem', 'back', function (e) { go('', e, 'nav-' + from); });
+      b.classList.add('kp-back');
+    }
+    function selectList(label, sel, key, offText) {
+      head(label);
+      [].forEach.call(sel.options, function (o) {
+        option(+o.value < 0 ? offText : o.textContent, o.value === sel.value, key + o.value, function () {
+          sel.value = o.value;
+          sel.dispatchEvent(new Event('change'));
+          closeMenu(true);
+          sync();
+        });
+      });
+    }
+    function gearList() {
+      var q = verMenu ? [].slice.call(verMenu.querySelectorAll('.k-veritem')) : [];
+      var speed = room ? 'Швидкість (для всіх)' : 'Швидкість';
+      if (view === 'qual' && q.length) {
+        backRow('Якість', 'qual');
+        q.forEach(function (real) {
+          option(real.textContent, real.getAttribute('aria-checked') === 'true', 'q' + real.getAttribute('data-iid'),
+            function () { closeMenu(true); real.click(); });
+        });
+      } else if (view === 'speed' && rateBtn) {
+        backRow(speed, 'speed');
+        [].forEach.call(rateBtn.options, function (o) {
+          option(o.textContent, o.value === rateBtn.value, 'r' + o.value, function (e) {
+            rateBtn.value = o.value;
+            rateBtn.dispatchEvent(new Event('change'));
+            go('', e, 'nav-speed');
+          });
+        });
+      } else if (view === 'zoom') {
+        backRow('Масштаб', 'zoom');
+        ZOOMS.forEach(function (z) {
+          option(Math.round(z * 100) + '%', z === zoom, 'z' + z, function (e) { setZoom(z); go('', e, 'nav-zoom'); });
+        });
+      } else {
+        if (q.length) {
+          var cur = verShort(verPick(iid));
+          navRow('Якість', cur || 'Вибрати', 'qual');
+        }
+        if (rateBtn && rateBtn.selectedIndex >= 0) navRow(speed, rateBtn.options[rateBtn.selectedIndex].textContent, 'speed');
+        navRow('Масштаб', Math.round(zoom * 100) + '%', 'zoom');
+        if (followBtn && kp.dataset.series === '1') {          // і в «Сам(-а)»: вибір запамʼятовується на «Разом»
+          var on = followBtn.getAttribute('aria-pressed') === 'true';
+          var f = item('Переходити разом', 'menuitemcheckbox', 'follow', function () { followBtn.click(); fill(); });
+          f.setAttribute('aria-checked', on ? 'true' : 'false');
+          f.firstChild.appendChild(el('small', 'kp-hint')).textContent = 'Хтось перемкне серію — перемкнеться й у тебе';
+          if (!room) f.firstChild.appendChild(el('small', 'kp-hint')).textContent = 'Діє в режимі «Разом»';
+          f.appendChild(el('span', 'kp-val')).textContent = on ? 'Увімкнено' : 'Вимкнено';
+          if (kp.classList.contains('kp-narrow')) menu.insertBefore(f, menu.firstChild);   // на телефоні — одразу видно, без прокрутки
+        }
+      }
+    }
+    function fill() {
+      var a = document.activeElement, had = a && menu.contains(a) ? a.getAttribute('data-k') : null, top = menu.scrollTop;
+      drawn = signature();
+      menu.textContent = '';
+      if (kind === 'cc') selectList('Субтитри', sSel, 's', 'Без субтитрів');
+      else if (kind === 'ear') selectList('Озвучка', aSel, 'a', '');
+      else gearList();
+      if (had) {
+        var again = menu.querySelector('[data-k="' + had + '"]');
+        if (again) again.focus();
+      }
+      menu.scrollTop = top;
+    }
+    function openMenu(k, from, e) {
+      if (kind === k) { closeMenu(true); return; }
+      closeMenu(false);
+      kind = k; opener = from;
+      menu.hidden = false;
+      kp.classList.add('kp-menuopen');
+      from.setAttribute('aria-expanded', 'true');
+      fill();
+      menu.scrollTop = 0;
+      poke();
+      var cur = menu.querySelector('[role="menuitemradio"][aria-checked="true"]') || menu.querySelector('.kp-item');
+      if (cur && !e.detail) cur.focus();
+    }
+    cc.addEventListener('click', function (e) { openMenu('cc', cc, e); });
+    ear.addEventListener('click', function (e) { openMenu('ear', ear, e); });
+    gear.addEventListener('click', function (e) { openMenu('gear', gear, e); });
+    menu.addEventListener('keydown', function (e) {
+      var k = e.key, items = [].slice.call(menu.querySelectorAll('.kp-item')), at = items.indexOf(document.activeElement);
+      var step = k === 'ArrowDown' || k === 'ArrowRight' ? 1 : k === 'ArrowUp' || k === 'ArrowLeft' ? -1 : 0;
+      if (step && items.length) {
+        e.preventDefault(); e.stopPropagation();
+        items[at < 0 ? 0 : (at + step + items.length) % items.length].focus();
+      } else if (k === 'Tab') {
+        closeMenu(true);
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (alive() && (e.key === 'Escape' || e.key === 'Esc') && !menu.hidden) { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
+    }, true);
+    document.addEventListener('pointerdown', function (e) {
+      closedByClick = false;
+      if (menu.hidden || menu.contains(e.target) || (opener && opener.contains(e.target))) return;
+      closeMenu(false);
+      closedByClick = true;                                     // цей клік лише закрив меню — паузу не ставить
+    }, true);
+
+    // ── мишка не лишає фокуса: пробіл і стрілки далі керують плеєром, панель ховається. Фокус — лише з клавіатури ──
+    ui.addEventListener('mousedown', function (e) {
+      if (e.target.closest && e.target.closest('button')) e.preventDefault();
+    });
+    kp.addEventListener('pointerdown', function (e) {
+      var a = document.activeElement;
+      if (a && a !== e.target && (ui.contains(a) || a === skipBtn || a === nextEl) && !a.contains(e.target)) a.blur();
+    }, true);
+    if (skipBtn) skipBtn.addEventListener('mousedown', function (e) { if (alive()) e.preventDefault(); });
+    var volHeld = false;
+    function volDone() { if (volHeld) { volHeld = false; vol.blur(); } }
+    vol.addEventListener('pointerdown', function () { volHeld = true; });
+    window.addEventListener('pointerup', volDone);
+    window.addEventListener('pointercancel', volDone);
+
+    // ── кнопки ──
+    play.addEventListener('click', toggle);
+    function restore(paused) { if (v.paused !== paused) { if (paused) v.pause(); else playNow(); } }
+    big.addEventListener('click', function (e) {
+      // другий клік подвійного кліку по відео влучив у велику ▶ (вона зʼявилась після першого) — це «на весь екран»
+      if (e.detail && firstClick && performance.now() - firstClick.at < 600) {
+        clearTimeout(clickT);
+        restore(firstClick.paused);
+        firstClick = null;
+        toggleFull();
+        return;
+      }
+      toggle();
+    });
+    back.addEventListener('click', function () { seekStep(-1); poke(); });
+    fwd.addEventListener('click', function () { seekStep(1); poke(); });
+    mute.addEventListener('click', function () {
+      if (v.muted || v.volume === 0) { if (v.volume === 0) v.volume = 1; v.muted = false; } else v.muted = true;
+    });
+    vol.addEventListener('input', function () {
+      v.volume = +vol.value / 100;
+      v.muted = v.volume === 0;
+    });
+    pip.addEventListener('click', function () { if (pipBtn) pipBtn.click(); });
+    function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+    var fsCall = kp.requestFullscreen || kp.webkitRequestFullscreen;
+    function toggleFull() {
+      var p;
+      try {
+        if (fsElement()) p = (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        else if (fsCall) p = fsCall.call(kp);
+        else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();     // iPhone: на весь екран уміє лише саме відео
+      } catch (x) { toast('Браузер не дав відкрити на весь екран'); return; }
+      if (p && p.then) p.then(function () {
+        var o = window.screen && window.screen.orientation;
+        if (coarse && fsElement() && o && o.lock) { var l = o.lock('landscape'); if (l && l.catch) l.catch(function () {}); }
+      }, function () { toast('Браузер не дав відкрити на весь екран'); });
+    }
+    show(full, !!(fsCall || v.webkitEnterFullscreen));
+    full.addEventListener('click', toggleFull);
+    document.addEventListener('keydown', function (e) {
+      if (!alive() || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'f' && e.code !== 'KeyF')) return;
+      var t = e.target || {};
+      if (/TEXTAREA|SELECT/.test(t.tagName || '') || (t.tagName === 'INPUT' && t.type !== 'range') || t.isContentEditable) return;
+      if (!v.getClientRects().length) return;                   // плеєр ще схований за банером
+      e.preventDefault();
+      toggleFull();
+    });
+
+    // ── клік і дотик по відео ──
+    v.addEventListener('pointerdown', function (e) { ptr = e.pointerType || 'mouse'; tapHidden = kp.classList.contains('kp-hide'); });
+    v.addEventListener('click', function (e) {
+      if (!alive()) return;
+      if (closedByClick) { closedByClick = false; return; }
+      if (ptr === 'touch' || ptr === 'pen') {
+        if (tapHidden || v.paused) poke(); else { clearTimeout(idleT); hideNow(); }
+        return;
+      }
+      poke();
+      clearTimeout(clickT);
+      if (e.detail > 1) return;                                 // подвійний клік — на весь екран, без паузи всій кімнаті
+      firstClick = { at: performance.now(), paused: v.paused };
+      // у «Разом» чекаємо довше: повільний подвійний клік не повинен смикати паузу всім
+      var wantPause = !v.paused;                              // намір на мить кліку: чужа пауза за ці пів секунди його не перевертає
+      clickT = setTimeout(function () { restore(wantPause); }, room ? 500 : 220);
+    });
+    v.addEventListener('dblclick', function () {
+      if (!alive() || ptr === 'touch' || ptr === 'pen') return;
+      clearTimeout(clickT);
+      if (firstClick && performance.now() - firstClick.at < 1500) restore(firstClick.paused);   // перший клік устиг спрацювати
+      firstClick = null;
+      toggleFull();
+    });
+
+    // ── смуга перемотки: тягнемо лише картинку смуги, а місце міняємо один раз, коли відпустили ──
+    var dragAt = 0;
+    function atX(x) {
+      var r = tl.querySelector('.kp-track').getBoundingClientRect();
+      return Math.max(0, Math.min(1, r.width ? (x - r.left) / r.width : 0));
+    }
+    function paint() {
+      var d = length(), t = dragging ? dragAt : v.currentTime || 0, end = 0, b = v.buffered;
+      for (var i = 0; i < b.length; i++) if (b.start(i) <= t + 0.5 && b.end(i) > end) end = b.end(i);
+      posBar.style.width = (d > 0 ? Math.min(100, t / d * 100) : 0) + '%';
+      bufBar.style.width = (d > 0 ? Math.min(100, end / d * 100) : 0) + '%';
+      text(time, fmt(t) + ' / ' + fmt(d));
+      attr(tl, 'aria-valuemax', String(Math.floor(d)));
+      attr(tl, 'aria-valuenow', String(Math.floor(t)));
+      attr(tl, 'aria-valuetext', fmt(t) + ' з ' + fmt(d));
+    }
+    function seekTo(t) {
+      var d = length();
+      if (!v.readyState || !(d > 0)) return;
+      v.currentTime = Math.max(0, Math.min(t, d));
+    }
+    function hover(x) {
+      var d = length(), k = atX(x), r = tl.getBoundingClientRect();
+      if (!(d > 0)) return;
+      tip.hidden = false;
+      tip.textContent = fmt(k * d);
+      var half = tip.offsetWidth / 2;
+      tip.style.left = Math.max(half, Math.min(r.width - half, x - r.left)) + 'px';
+    }
+    tl.addEventListener('pointerdown', function (e) {
+      if (e.button > 0 || !(length() > 0)) return;
+      e.preventDefault();
+      dragging = true;
+      dragAt = atX(e.clientX) * length();
+      try { tl.setPointerCapture(e.pointerId); } catch (x) {}
+      poke(); paint(); hover(e.clientX);
+    });
+    tl.addEventListener('pointermove', function (e) {
+      if (dragging) { dragAt = atX(e.clientX) * length(); paint(); poke(); }
+      hover(e.clientX);
+    });
+    tl.addEventListener('pointerup', function (e) {
+      if (!dragging) return;
+      dragging = false;
+      seekTo(atX(e.clientX) * length());
+      tip.hidden = e.pointerType !== 'mouse';
+      poke(); paint();
+    });
+    tl.addEventListener('pointercancel', function () { dragging = false; tip.hidden = true; poke(); paint(); });
+    tl.addEventListener('pointerleave', function () { if (!dragging) tip.hidden = true; });
+    tl.addEventListener('keydown', function (e) {
+      if (e.key !== 'Home' && e.key !== 'End') return;
+      e.preventDefault();
+      seekTo(e.key === 'Home' ? 0 : Math.max(0, length() - 5));
+    });
+
+    // ── стан ──
+    function sync() {
+      var paused = v.paused, silent = v.muted || v.volume === 0, inRoom = !!room;
+      kp.classList.toggle('kp-paused', paused);
+      attr(play, 'aria-label', paused ? 'Відтворити' : 'Пауза');
+      attr(play, 'title', paused ? 'Відтворити' : 'Пауза');
+      kp.classList.toggle('kp-silent', silent);
+      attr(mute, 'aria-label', silent ? 'Увімкнути звук' : 'Вимкнути звук');
+      attr(mute, 'title', silent ? 'Увімкнути звук' : 'Вимкнути звук');
+      var shown = String(silent ? 0 : Math.round(v.volume * 100));
+      if (vol.value !== shown) vol.value = shown;
+      show(cc, sSel.options.length > 1);
+      attr(cc, 'data-on', +sSel.value >= 0 ? '1' : '0');
+      show(ear, aSel.options.length > 1);
+      modes.forEach(function (b, i) { attr(b, 'aria-pressed', (i === 0) === inRoom ? 'true' : 'false'); });
+      show(mode, !!ctl && !!ctl.querySelector('button[data-room]'));
+      show(pip, !!pipBtn && !pipBtn.hidden);
+      text(title, [kp.dataset.title, kp.dataset.label].filter(Boolean).join(' · '));
+      var fsOn = !!fsElement();
+      kp.classList.toggle('kp-isfs', fsOn);
+      attr(full, 'aria-label', fsOn ? 'Вийти з повного екрана' : 'На весь екран');
+      attr(full, 'title', fsOn ? 'Вийти з повного екрана' : 'На весь екран');
+      paint();
+    }
+
+    // ── кружечок «вантажиться» ──
+    function busy(on) { kp.classList.toggle('kp-busy', on); }
+    ['waiting', 'seeking'].forEach(function (n) { v.addEventListener(n, function () { busy(true); }); });
+    ['playing', 'canplay', 'seeked', 'loadeddata', 'emptied', 'ended', 'error'].forEach(function (n) {
+      v.addEventListener(n, function () { busy(false); });
+    });
+    v.addEventListener('progress', function () { if (v.readyState >= 3 && !v.seeking) busy(false); });
+
+    // ── три ширини: одна смуга; смуга перемотки окремим рядком; вузький телефон ──
+    var size = '';
+    function layout() {
+      var w = kp.clientWidth;
+      if (!w) return;
+      var next = w >= 900 ? '' : w >= (coarse ? 560 : 660) ? 'kp-two' : 'kp-two kp-narrow';
+      if (next !== size) {
+        size = next;
+        kp.classList.toggle('kp-two', !!next);
+        kp.classList.toggle('kp-narrow', next.indexOf('narrow') >= 0);
+        var narrow = next.indexOf('narrow') >= 0;
+        if (next) box.insertBefore(play, box.children[1]); else bar.insertBefore(play, box);
+        if (narrow) { tlrow.appendChild(time); ui.insertBefore(mute, mid); }
+        else { box.insertBefore(mute, vol); box.insertBefore(time, gap); }
+        mute.classList.toggle('kp-fade', narrow);
+      }
+      var h = bar.offsetHeight;
+      if (h) { barH = h + (kp.classList.contains('kp-narrow') ? 4 : 12); kp.style.setProperty('--kp-bar', barH + 'px'); }
+      liftCues();
+    }
+
+    ['play', 'playing', 'pause', 'ended', 'emptied', 'volumechange', 'durationchange', 'progress', 'seeked', 'loadedmetadata'].forEach(function (n) {
+      v.addEventListener(n, sync);
+    });
+    v.addEventListener('timeupdate', function () { if (!kp.classList.contains('kp-hide')) paint(); });
+    v.addEventListener('play', poke);
+    v.addEventListener('pause', poke);
+    aSel.addEventListener('change', sync);
+    sSel.addEventListener('change', sync);
+    if (v.textTracks.addEventListener) v.textTracks.addEventListener('change', sync);
+    // кімнату, «Переходити разом», списки нової серії й «Якість» міняє решта плеєра — дивимось за тими самими вузлами
+    if (window.MutationObserver) {
+      var watch = new MutationObserver(function () { sync(); refill(); });
+      [aSel, sSel].forEach(function (x) { watch.observe(x, { childList: true }); });
+      if (ctl) watch.observe(ctl, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-pressed', 'aria-checked', 'hidden'] });
+    }
+    v.addEventListener('ratechange', function () { setTimeout(refill, 0); });
+    ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (n) {
+      document.addEventListener(n, function () {
+        if (!fsElement()) { try { window.screen.orientation.unlock(); } catch (x) {} }
+        sync(); layout(); poke();
+      });
+    });
+    kp.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch' || (e.clientX === lx && e.clientY === ly)) return;
+      lx = e.clientX; ly = e.clientY;
+      poke();
+    });
+    kp.addEventListener('pointerdown', function (e) { if (e.target !== v) poke(); });
+    ui.addEventListener('focusin', poke);
+    window.addEventListener('keydown', poke, true);
+
+    kp.appendChild(ui);
+    kp.classList.add('k-ui');
+    if (kp.parentNode.classList.contains('kn-pl')) kp.parentNode.classList.add('kp-wide');
+    v.removeAttribute('controls');
+    if (ctl) {
+      ctl.classList.add('kp-off');
+      [rateBtn, aSel, sSel].forEach(function (x) { if (x) x.parentNode.classList.add('kp-dup'); });
+    }
+    v.style.transform = zoom === 1 ? '' : 'scale(' + zoom + ')';
+    if (window.ResizeObserver) new window.ResizeObserver(layout).observe(kp);
+    window.addEventListener('resize', layout);
+    sync();
+    layout();
+    poke();
+  }
+  if (v && !document.documentElement.classList.contains('tv') && window.PointerEvent && window.Event && typeof Event === 'function') {
+    try { buildPanel(); }
+    catch (x) {                                             // щось не так — лишаємо звичайний плеєр з його кнопками
+      v.controls = true;
+      kp.classList.remove('k-ui');
+      kp.parentNode.classList.remove('kp-wide');
+      v.style.transform = '';
+      var ctlx = document.querySelector('.k-ctl');
+      if (ctlx) {
+        ctlx.classList.remove('kp-off');
+        [].forEach.call(ctlx.querySelectorAll('.kp-dup'), function (d) { d.classList.remove('kp-dup'); });
+      }
+      var half = kp.querySelector('.kp-ui');
+      if (half) half.remove();
+      if (window.console) console.error(x);
+    }
+  }
 })();
 
 // Довідка /kino/quality: на ПК усі розділи розгорнуті, а зміст збоку підсвічує поточний; на телефоні — по одному розділу;
