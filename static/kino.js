@@ -29,6 +29,47 @@ function kinoVolume(v, native) {
   });
 }
 
+// Значки й дрібні помічники своєї панелі плеєра (фільм/серія та роздача).
+function kinoPanelKit() {
+  function svg(d, cls) {
+    return '<svg class="kp-ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + d + '</svg>';
+  }
+  function seekIcon(sec, back) {
+    return svg('<g' + (back ? '' : ' transform="matrix(-1,0,0,1,24,0)"') + '><path d="M5 9a8 8 0 11-1 5M5 4v5h5"/></g>' +
+      '<text x="12.5" y="16" text-anchor="middle">' + sec + '</text>');
+  }
+  var IC = {
+    play: svg('<path d="M7 5l12 7-12 7z" class="kp-fill"/>', 'kp-i-play'),
+    pause: svg('<path d="M8 5v14M16 5v14" class="kp-thick"/>', 'kp-i-pause'),
+    vol: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a4 4 0 010 6M19 7a8 8 0 010 10"/>', 'kp-i-vol'),
+    mute: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9.500l5 5M22 9.500l-5 5"/>', 'kp-i-mute'),
+    ear: svg('<path d="M4 15v-3a8 8 0 0116 0v3"/><rect x="3" y="14" width="4" height="6" rx="1.500"/><rect x="17" y="14" width="4" height="6" rx="1.500"/>'),
+    duo: svg('<circle cx="9" cy="8" r="3.200"/><path d="M3 20c0-4 2.500-6 6-6s6 2 6 6"/><path d="M15.500 5a3.200 3.200 0 010 6M17 14.300c2.600.6 4 2.700 4 5.700"/>', 'kp-i-duo'),
+    one: svg('<circle cx="12" cy="8" r="3.500"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/>', 'kp-i-one'),
+    gear: svg('<path d="M19.34 10.03L22.27 10.37V13.63L19.34 13.97L18.58 15.8L20.41 18.11L18.11 20.41L15.8 18.58L13.97 19.34L13.63 22.27H10.37L10.03 19.34L8.2 18.58L5.89 20.41L3.59 18.11L5.42 15.8L4.66 13.97L1.73 13.63V10.37L4.66 10.03L5.42 8.2L3.59 5.89L5.89 3.59L8.2 5.42L10.03 4.66L10.37 1.73H13.63L13.97 4.66L15.8 5.42L18.11 3.59L20.41 5.89L18.58 8.2Z"/><circle cx="12" cy="12" r="3.200"/>'),
+    pip: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="7" height="5" class="kp-fill"/>'),
+    fs: svg('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>', 'kp-i-fs'),
+    fsx: svg('<path d="M9 4v5H4M15 4v5h5M15 20v-5h5M9 20v-5H4"/>', 'kp-i-fsx'),
+    ep: svg('<path d="M4 4h16v16H4zM8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4"/>')
+  };
+  function el(tag, cls, html) {
+    var x = document.createElement(tag);
+    if (cls) x.className = cls;
+    if (html) x.innerHTML = html;
+    return x;
+  }
+  function btn(cls, label, html) {
+    var b = el('button', cls, html);
+    b.type = 'button';
+    if (label) { b.setAttribute('aria-label', label); b.title = label; }
+    return b;
+  }
+  function attr(x, name, value) { if (x.getAttribute(name) !== value) x.setAttribute(name, value); }
+  function text(x, value) { if (x.textContent !== value) x.textContent = value; }
+  function show(x, on) { if (x.hidden === !!on) x.hidden = !on; }
+  return { IC: IC, seekIcon: seekIcon, el: el, btn: btn, attr: attr, text: text, show: show };
+}
+
 (function () {
   // смуга фільму: колір постера (CSP не дає inline-стилів — ставимо змінну з JS)
   var hero = document.getElementById('khero');
@@ -1549,41 +1590,8 @@ function kinoVolume(v, native) {
     var ctl = document.querySelector('.k-ctl');
     function mq(q) { return !!(window.matchMedia && window.matchMedia(q).matches); }
     var coarse = mq('(pointer: coarse)');
-    function svg(d, cls) {
-      return '<svg class="kp-ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + d + '</svg>';
-    }
-    function seekIcon(sec, back) {
-      return svg('<g' + (back ? '' : ' transform="matrix(-1,0,0,1,24,0)"') + '><path d="M5 9a8 8 0 11-1 5M5 4v5h5"/></g>' +
-        '<text x="12.5" y="16" text-anchor="middle">' + sec + '</text>');
-    }
-    var IC = {
-      play: svg('<path d="M7 5l12 7-12 7z" class="kp-fill"/>', 'kp-i-play'),
-      pause: svg('<path d="M8 5v14M16 5v14" class="kp-thick"/>', 'kp-i-pause'),
-      vol: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a4 4 0 010 6M19 7a8 8 0 010 10"/>', 'kp-i-vol'),
-      mute: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9.500l5 5M22 9.500l-5 5"/>', 'kp-i-mute'),
-      ear: svg('<path d="M4 15v-3a8 8 0 0116 0v3"/><rect x="3" y="14" width="4" height="6" rx="1.500"/><rect x="17" y="14" width="4" height="6" rx="1.500"/>'),
-      duo: svg('<circle cx="9" cy="8" r="3.200"/><path d="M3 20c0-4 2.500-6 6-6s6 2 6 6"/><path d="M15.500 5a3.200 3.200 0 010 6M17 14.300c2.600.6 4 2.700 4 5.700"/>', 'kp-i-duo'),
-      one: svg('<circle cx="12" cy="8" r="3.500"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/>', 'kp-i-one'),
-      gear: svg('<path d="M19.34 10.03L22.27 10.37V13.63L19.34 13.97L18.58 15.8L20.41 18.11L18.11 20.41L15.8 18.58L13.97 19.34L13.63 22.27H10.37L10.03 19.34L8.2 18.58L5.89 20.41L3.59 18.11L5.42 15.8L4.66 13.97L1.73 13.63V10.37L4.66 10.03L5.42 8.2L3.59 5.89L5.89 3.59L8.2 5.42L10.03 4.66L10.37 1.73H13.63L13.97 4.66L15.8 5.42L18.11 3.59L20.41 5.89L18.58 8.2Z"/><circle cx="12" cy="12" r="3.200"/>'),
-      pip: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="7" height="5" class="kp-fill"/>'),
-      fs: svg('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>', 'kp-i-fs'),
-      fsx: svg('<path d="M9 4v5H4M15 4v5h5M15 20v-5h5M9 20v-5H4"/>', 'kp-i-fsx')
-    };
-    function el(tag, cls, html) {
-      var x = document.createElement(tag);
-      if (cls) x.className = cls;
-      if (html) x.innerHTML = html;
-      return x;
-    }
-    function btn(cls, label, html) {
-      var b = el('button', cls, html);
-      b.type = 'button';
-      if (label) { b.setAttribute('aria-label', label); b.title = label; }
-      return b;
-    }
-    function attr(x, name, value) { if (x.getAttribute(name) !== value) x.setAttribute(name, value); }
-    function text(x, value) { if (x.textContent !== value) x.textContent = value; }
-    function show(x, on) { if (x.hidden === !!on) x.hidden = !on; }
+    var kit = kinoPanelKit(), IC = kit.IC, seekIcon = kit.seekIcon, el = kit.el, btn = kit.btn;
+    var attr = kit.attr, text = kit.text, show = kit.show;
     function playNow() { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
     function toggle() { if (v.paused) playNow(); else v.pause(); }
     function length() { return isFinite(v.duration) && v.duration > 0 ? v.duration : dur0; }
@@ -2185,6 +2193,7 @@ function kinoVolume(v, native) {
   var loading = false, lastJump = 0, ignoreUntil = 0, dragging = false, waitFrom = 0, lastDiag = 0, skipTo = 0;
   var target = 0, announce = false, loadStart = 0, loadDur = 3;   // перемотка: куди, чи моя, скільки готувалось (с, середнє)
   var FAR = 4, HOLD = 3, cid = Math.random().toString(36).slice(2, 10);
+  var panel = null, blocked = false;   // своя панель (не на ТВ); blocked — браузер не дав пустити звук без кліку
 
   function fmt(t) {
     t = Math.max(0, Math.floor(t || 0));
@@ -2196,6 +2205,7 @@ function kinoVolume(v, native) {
     clearTimeout(toast.t); toast.t = setTimeout(function () { toastEl.hidden = true; }, 3500);
   }
   function say(t) { msg.textContent = t; msg.hidden = !t; ctlH(); }
+  function needClick(e) { if (e && e.name === 'NotAllowedError') { blocked = true; say('Натисни ▶, щоб пустити звук'); } }
   function now() { return performance.now(); }
   var blackSaid = false;
   function vdesc(d) {
@@ -2268,7 +2278,7 @@ function kinoVolume(v, native) {
   function isAct(w) { return w === 'play' || w === 'pause' || w === 'seek'; }
   function play_() {
     var p = v.play();
-    if (p && p.catch) p.catch(function (e) { if (e && e.name === 'NotAllowedError') say('Натисни ▶, щоб пустити звук'); });
+    if (p && p.catch) p.catch(needClick);
   }
   function ignore(ms) { ignoreUntil = now() + ms; }
   function ignoring() { return now() < ignoreUntil; }
@@ -2287,15 +2297,17 @@ function kinoVolume(v, native) {
     loading = true; lastJump = now(); ignore(2500); skipTo = 0; target = t; announce = !!ann; loadStart = now();
     blackAcc = 0; blackT = 0;
     var gen = ++load.gen;
+    if (panel) panel.sync();
     fetch(info.base + '/seek?t=' + t.toFixed(2), {credentials: 'same-origin'}).then(function (r) { return r.json(); })
       .then(function (d) {
         if (gen !== load.gen) return;                   // поки шукали кадр, перемотали ще раз — цей запит застарів
         var kf = typeof d.kf === 'number' ? d.kf : t;
         off = kf; skipTo = Math.max(0, t - kf);
+        v.preload = 'auto';                            // з preload=none перемотка на паузі зависала: Chrome не тягнув потік
         v.src = info.base + '/live.mp4?t=' + kf.toFixed(3) + (aIdx != null ? '&a=' + aIdx : '') + '&c=' + cid;
         v.playbackRate = 1;
         var p = play ? v.play() : null;
-        if (p && p.catch) p.catch(function (e) { if (e && e.name === 'NotAllowedError') say('Натисни ▶, щоб пустити звук'); });
+        if (p && p.catch) p.catch(needClick);
       }).catch(function () { loading = false; say('Сервер не відповів — спробуй ще раз'); });
   }
   load.gen = 0;
@@ -2308,16 +2320,21 @@ function kinoVolume(v, native) {
       if (st && alone() && Math.abs(pos() - expected()) > 1) { st = mk(st.playing, pos(), 0); send({t: 'seek', pos: pos()}); }
     }
     if (pend) { var w = pend; pend = ''; apply(w); }   // стан, що прийшов, поки вантажилось, — тепер застосовуємо
+    if (panel) panel.sync();
   }
   v.addEventListener('loadedmetadata', function () { if (skipTo < 0.3) ready(); });
-  v.addEventListener('progress', function () {        // домотати від ключового кадру, коли вже скачалось
+  function skip() {                                   // домотати від ключового кадру, коли вже скачалось
     if (!loading || skipTo < 0.3 || !v.buffered.length) return;
     if (v.buffered.end(v.buffered.length - 1) >= skipTo + 0.5) {
       v.currentTime = skipTo; skipTo = 0; ready();
     }
-  });
+  }
+  // і по timeupdate: після перемотки на паузі Chrome присипляє завантаження, а «progress» після «грати» вже не приходить
+  v.addEventListener('progress', skip);
+  v.addEventListener('timeupdate', skip);
   v.addEventListener('waiting', function () { if (!loading && !ignoring() && st && st.playing) waitFrom = now(); });
   v.addEventListener('playing', function () {
+    blocked = false;
     if (!blackSaid) say('');
     if (waitFrom) { var w = (now() - waitFrom) / 1000; if (w > 0.3) diag('stall', w, 'seedweb'); }
     waitFrom = 0;
@@ -2362,6 +2379,7 @@ function kinoVolume(v, native) {
   bar.addEventListener('input', function () { dragging = true; tEl.textContent = fmt(bar.value / 1000 * info.dur); });
   bar.addEventListener('change', function () { dragging = false; wake(); seekTo(bar.value / 1000 * info.dur); });
   full.addEventListener('click', function () {        // на весь екран — разом з кнопками (пауза, гучність, серії)
+    if (panel) { panel.full(); return; }
     if (document.fullscreenElement) document.exitFullscreen(); else if (box.requestFullscreen) box.requestFullscreen();
   });
   // гучність: свої кнопки плеєра роздачі (у <video> тут нема стандартних). Запам'ятовується між сторінками.
@@ -2395,6 +2413,7 @@ function kinoVolume(v, native) {
   var idleT = 0, wakeTap = false, isTv = document.documentElement.classList.contains('tv');
   function isIdle() { return box.classList.contains('k-idle'); }
   function ctlH() {                                    // повідомлення — над кнопками, а не під ними
+    if (panel) { panel.sync(); return; }               // своя панель рахує висоту сама
     var hid = ctl.hidden || (isIdle() && getComputedStyle(ctl).position === 'absolute');
     box.style.setProperty('--kswh', hid ? '0px' : ctl.offsetHeight + 'px');
   }
@@ -2406,16 +2425,17 @@ function kinoVolume(v, native) {
   }
   function sleep() {
     idleT = 0;
-    if (!info || v.paused || dragging || focusInCtl()) { idleT = setTimeout(sleep, 3000); return; }
-    box.classList.add('k-idle'); ctlH();
+    if (!info || v.paused || dragging || (panel ? panel.holds() : focusInCtl())) { idleT = setTimeout(sleep, 3000); return; }
+    box.classList.add('k-idle'); if (panel) panel.hide(true); else ctlH();
   }
   function wake() {                                    // true — кнопки були сховані
     var was = isIdle();
-    if (was) { box.classList.remove('k-idle'); ctlH(); }
+    if (was) { box.classList.remove('k-idle'); if (panel) panel.hide(false); else ctlH(); }
     clearTimeout(idleT); idleT = setTimeout(sleep, 3000);
     return was;
   }
   function wakeEv(e) {
+    if (panel && e.type === 'pointerdown') panel.down(e, isIdle());
     // дотик по схованих кнопках лише показує їх, а не ставить на паузу (миша — показала вже рухом)
     if (wake() && e.type !== 'mousemove' && e.pointerType !== 'mouse') {
       wakeTap = true; setTimeout(function () { wakeTap = false; }, 700);
@@ -2433,16 +2453,18 @@ function kinoVolume(v, native) {
   window.addEventListener('resize', ctlH);
   v.addEventListener('pause', wake);
   v.addEventListener('play', wake);
-  v.addEventListener('click', function () {
+  v.addEventListener('click', function (e) {
+    if (panel) { wakeTap = false; panel.videoClick(e); return; }
     if (wakeTap) { wakeTap = false; return; }
     toggle();
   });
   document.addEventListener('keydown', function (e) {
     if (!info || /INPUT|SELECT|TEXTAREA/.test((e.target || {}).tagName || '') || (e.target && e.target.closest && e.target.closest('.k-spd'))) return;
+    if (panel && (e.ctrlKey || e.metaKey || e.altKey || (e.key === ' ' && e.target.tagName === 'BUTTON'))) return;   // пробіл на кнопці панелі тисне її
     if (e.key === ' ' || e.key === 'k') { e.preventDefault(); toggle(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); seekStep(1); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); seekStep(-1); }
-    else if (e.key === 'f') full.click();
+    else if (e.key === 'f' || (panel && e.code === 'KeyF')) full.click();
     else if (e.key === 'm' && mute) mute.click();
     else if (e.key === 'ArrowUp' && vol) { e.preventDefault(); volSet((v.muted ? 0 : v.volume) + 0.1); }
     else if (e.key === 'ArrowDown' && vol) { e.preventDefault(); volSet((v.muted ? 0 : v.volume) - 0.1); }
@@ -2528,7 +2550,7 @@ function kinoVolume(v, native) {
   }
   function apply(why) {
     if (!st) return;
-    if (loading) { if (isAct(why) || !isAct(pend)) pend = why || 'echo'; return; }   // застосуємо в ready()
+    if (loading) { if (isAct(why) || !isAct(pend)) pend = why || 'echo'; if (st && st.playing && v.paused && v.readyState > 1) play_(); return; }   // решту — в ready()
     var act = isAct(why) || !st.playing;
     var d = pos() - expected();
     if (Math.abs(d) > (act ? 1.5 : FAR) && (act || now() - lastJump > 4000)) {
@@ -2570,6 +2592,7 @@ function kinoVolume(v, native) {
     wsGen++; if (ws) ws.close(); ws = null; st = null; first = true; who = {};
     info = null; load.gen++; v.removeAttribute('src'); v.load();   // і недороблену перемотку старої серії — теж
     off = 0; loading = false; target = 0; skipTo = 0; pend = '';     // позиція старої серії не має потрапити в кімнату нової (hello шле pos())
+    blocked = false;
     say('Готую…');
     fetch('/kino/api/seedweb/' + h + '/' + cur, {credentials: 'same-origin'}).then(function (r) {
       if (!r.ok) throw new Error(r.status); return r.json();
@@ -2620,6 +2643,341 @@ function kinoVolume(v, native) {
     go.hidden = true; ctl.hidden = false; say('');
     wake();
     connect();
+  }
+
+  // ── Своя панель, як у плеєрі фільму (ті самі класи .kp-*). Джерело правди — старі кнопки й списки в #kswctl:
+  // панель лише тисне їх і ставить у них значення. На ТВ (html.tv) її нема. ──
+  function buildPanel() {
+    var scr = v.parentNode, kit = kinoPanelKit(), IC = kit.IC, seekIcon = kit.seekIcon, el = kit.el, btn = kit.btn;
+    var attr = kit.attr, text = kit.text, show = kit.show;
+    var coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    var ui = el('div', 'kp-ui');
+    var title = el('div', 'kp-title kp-fade');
+    var mid = el('div', 'kp-mid');
+    var back = btn('kp-b kp-skip', 'Назад на ' + KINO_SEEK_BACK + ' секунд', seekIcon(KINO_SEEK_BACK, true));
+    var big = btn('kp-big', 'Відтворити', IC.play);
+    var fwd = btn('kp-b kp-skip', 'Уперед на ' + KINO_SEEK_FWD + ' секунд', seekIcon(KINO_SEEK_FWD, false));
+    mid.appendChild(back); mid.appendChild(big); mid.appendChild(fwd);
+    var strip = el('div', 'kp-bar kp-fade');
+    var play = btn('kp-b kp-play', 'Відтворити', IC.play + IC.pause);
+    var cont = el('div', 'kp-box');
+    var tlrow = el('div', 'kp-tlrow');
+    var tl = el('div', 'kp-tl', '<div class="kp-track"><i class="kp-buf"></i><i class="kp-pos"></i></div><div class="kp-tip" hidden></div>');
+    tl.tabIndex = 0;
+    tl.setAttribute('role', 'slider');
+    tl.setAttribute('aria-label', 'Перемотка');
+    tl.setAttribute('aria-valuemin', '0');
+    var bufBar = tl.querySelector('.kp-buf'), posBar = tl.querySelector('.kp-pos'), tip = tl.querySelector('.kp-tip');
+    tlrow.appendChild(tl);
+    var pmute = btn('kp-b kp-mute', 'Вимкнути звук', IC.vol + IC.mute);
+    var pvol = el('input', 'kp-vol');
+    pvol.type = 'range'; pvol.min = '0'; pvol.max = '100'; pvol.step = '5';
+    pvol.setAttribute('aria-label', 'Гучність');
+    var time = el('span', 'kp-time');
+    var gap = el('span', 'kp-gap');
+    var ear = btn('kp-b kp-ear', 'Озвучка', IC.ear);
+    var epb = btn('kp-b kp-eps', 'Серія', IC.ep);
+    var pfull = btn('kp-b kp-fs', 'На весь екран', IC.fs + IC.fsx);
+    [ear, epb].forEach(function (b) { b.setAttribute('aria-haspopup', 'true'); b.setAttribute('aria-expanded', 'false'); });
+    [tlrow, pmute, pvol, time, gap, ear, epb, pfull].forEach(function (x) { cont.appendChild(x); });
+    strip.appendChild(play); strip.appendChild(cont);
+    var menu = el('div', 'kp-menu kp-fade');
+    menu.setAttribute('role', 'menu');
+    menu.hidden = true;
+    var spin = el('div', 'kp-spin');
+    spin.setAttribute('aria-hidden', 'true');
+    [title, mid, spin, strip, menu].forEach(function (x) { ui.appendChild(x); });
+
+    var barH = 64, drag = false, dragAt = 0, waiting = false, opener = null;
+    var tapHidden = false, ptr = 'mouse', clickT = 0, closedByClick = false, firstClick = null;
+    function length() { return info ? info.dur : 0; }
+    function isPaused() { return loading ? blocked || !!(st && !st.playing) : v.paused; }
+    function holds() {                                   // коли панель не ховати: меню, тягнуть смугу, фокус з клавіатури
+      var a = document.activeElement;
+      if (!menu.hidden || drag) return true;
+      if (!a || !ui.contains(a)) return false;
+      try { return a.matches(':focus-visible'); } catch (x) { return false; }
+    }
+    function hide(on) {
+      scr.classList.toggle('kp-hide', on);
+      box.style.setProperty('--kswh', ctl.hidden || on ? '0px' : barH + 'px');
+    }
+
+    // ── меню: озвучка й серії ──
+    function closeMenu(refocus) {
+      if (menu.hidden) return;
+      var had = menu.contains(document.activeElement);
+      menu.hidden = true;
+      scr.classList.remove('kp-menuopen');
+      opener.setAttribute('aria-expanded', 'false');
+      if (refocus && had) opener.focus();
+      opener = null;
+      wake();
+    }
+    function fill() {
+      var sel = opener === ear ? aud : epSel;
+      menu.textContent = '';
+      menu.appendChild(el('div', 'kp-mh')).textContent = opener === ear ? 'Озвучка' : 'Серія';
+      [].forEach.call(sel.options, function (o) {
+        var b = btn('kp-item', '', '');
+        b.appendChild(el('span', 'kp-lb')).textContent = o.textContent;
+        b.setAttribute('role', 'menuitemradio');
+        b.setAttribute('aria-checked', o.value === sel.value ? 'true' : 'false');
+        b.addEventListener('click', function () {
+          var same = o.value === sel.value;
+          closeMenu(true);
+          if (same) return;                              // та сама — потік не перезапускаємо
+          sel.value = o.value;
+          sel.dispatchEvent(new Event('change'));
+          sync();
+        });
+        menu.appendChild(b);
+      });
+    }
+    function openMenu(from, e) {
+      if (opener === from) { closeMenu(true); return; }
+      closeMenu(false);
+      opener = from;
+      menu.hidden = false;
+      scr.classList.add('kp-menuopen');
+      from.setAttribute('aria-expanded', 'true');
+      fill();
+      var cur = menu.querySelector('[aria-checked="true"]') || menu.querySelector('.kp-item');
+      menu.scrollTop = 0;
+      if (cur) menu.scrollTop = Math.max(0, cur.offsetTop - menu.clientHeight / 2);   // довгий список серій — вибрана на видноті
+      if (cur && !e.detail) cur.focus();
+      wake();
+    }
+    ear.addEventListener('click', function (e) { openMenu(ear, e); });
+    epb.addEventListener('click', function (e) { openMenu(epb, e); });
+    menu.addEventListener('keydown', function (e) {
+      var k = e.key, items = [].slice.call(menu.querySelectorAll('.kp-item')), at = items.indexOf(document.activeElement);
+      var step = k === 'ArrowDown' || k === 'ArrowRight' ? 1 : k === 'ArrowUp' || k === 'ArrowLeft' ? -1 : 0;
+      if (step && items.length) {
+        e.preventDefault(); e.stopPropagation();
+        items[at < 0 ? 0 : (at + step + items.length) % items.length].focus();
+      } else if (k === 'Tab') closeMenu(true);
+    });
+    document.addEventListener('keydown', function (e) {
+      if (panel && (e.key === 'Escape' || e.key === 'Esc') && !menu.hidden) { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
+    }, true);
+    document.addEventListener('pointerdown', function (e) {
+      closedByClick = false;
+      if (menu.hidden || menu.contains(e.target) || opener.contains(e.target)) return;
+      closeMenu(false);
+      closedByClick = true;                              // цей клік лише закрив меню — паузу не ставить
+    }, true);
+
+    // ── мишка не лишає фокуса: пробіл і стрілки далі керують плеєром ──
+    ui.addEventListener('mousedown', function (e) {
+      if (e.target.closest && e.target.closest('button')) e.preventDefault();
+    });
+    scr.addEventListener('pointerdown', function (e) {
+      var a = document.activeElement;
+      if (a && a !== e.target && ui.contains(a) && !a.contains(e.target)) a.blur();
+    }, true);
+    var volHeld = false;
+    function volDone() { if (volHeld) { volHeld = false; pvol.blur(); } }
+    pvol.addEventListener('pointerdown', function () { volHeld = true; });
+    window.addEventListener('pointerup', volDone);
+    window.addEventListener('pointercancel', volDone);
+
+    // ── кнопки ──
+    play.addEventListener('click', toggle);
+    big.addEventListener('click', function (e) {
+      // другий клік подвійного кліку по відео влучив у велику ▶ — це «на весь екран»
+      if (e.detail && firstClick && now() - firstClick.at < 600) {
+        clearTimeout(clickT);
+        restore(firstClick.paused);
+        firstClick = null;
+        toggleFull();
+        return;
+      }
+      toggle();
+    });
+    back.addEventListener('click', function () { seekStep(-1); });
+    fwd.addEventListener('click', function () { seekStep(1); });
+    pmute.addEventListener('click', function () { mute.click(); });
+    pvol.addEventListener('input', function () { volSet(pvol.value / 100); });
+    function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+    // iPhone на весь екран уміє лише саме відео з рідними кнопками, а з потоком, що перезапускається, вони не працюють
+    var fsCall = scr.requestFullscreen || scr.webkitRequestFullscreen;
+    function toggleFull() {
+      var p;
+      try {
+        if (fsElement()) p = (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        else if (fsCall) p = fsCall.call(scr);
+      } catch (x) { toast('Браузер не дав відкрити на весь екран'); return; }
+      if (p && p.then) p.then(function () {
+        var o = window.screen && window.screen.orientation;
+        if (coarse && fsElement() && o && o.lock) { var l = o.lock('landscape'); if (l && l.catch) l.catch(function () {}); }
+      }, function () { toast('Браузер не дав відкрити на весь екран'); });
+    }
+    show(pfull, !!fsCall);
+    pfull.addEventListener('click', function () { full.click(); });
+
+    // ── клік і дотик по відео ──
+    function restore(paused) { if (v.paused !== paused) toggle(); }   // через toggle — кімната теж дізнається
+    function videoClick(e) {
+      if (!info) return;
+      if (closedByClick) { closedByClick = false; return; }
+      if (ptr === 'touch' || ptr === 'pen') {
+        if (tapHidden || v.paused) wake(); else if (!holds()) { clearTimeout(idleT); box.classList.add('k-idle'); hide(true); }
+        return;
+      }
+      wake();
+      clearTimeout(clickT);
+      if (e.detail > 1) return;                          // подвійний клік — на весь екран, без паузи всій кімнаті
+      firstClick = { at: now(), paused: v.paused };
+      var want = !v.paused;                              // намір на мить кліку: чужа пауза за ці пів секунди його не перевертає
+      clickT = setTimeout(function () { restore(want); }, alone() ? 220 : 500);
+    }
+    v.addEventListener('dblclick', function () {
+      if (!info || ptr === 'touch' || ptr === 'pen') return;
+      clearTimeout(clickT);
+      if (firstClick && now() - firstClick.at < 1500) restore(firstClick.paused);
+      firstClick = null;
+      toggleFull();
+    });
+
+    // ── смуга перемотки: тягнемо лише картинку смуги, а місце міняємо один раз, коли відпустили ──
+    function atX(x) {
+      var r = tl.querySelector('.kp-track').getBoundingClientRect();
+      return Math.max(0, Math.min(1, r.width ? (x - r.left) / r.width : 0));
+    }
+    function paint() {
+      var d = length(), t = !d ? 0 : drag ? dragAt : pos(), end = 0, b = v.buffered;
+      if (d && !loading) {                               // потік почато з off — буфер рахуємо від нього
+        for (var i = 0; i < b.length; i++) if (off + b.start(i) <= t + 0.5 && off + b.end(i) > end) end = off + b.end(i);
+      }
+      posBar.style.width = (d > 0 ? Math.min(100, t / d * 100) : 0) + '%';
+      bufBar.style.width = (d > 0 ? Math.min(100, end / d * 100) : 0) + '%';
+      text(time, fmt(t) + ' / ' + fmt(d));
+      attr(tl, 'aria-valuemax', String(Math.floor(d)));
+      attr(tl, 'aria-valuenow', String(Math.floor(t)));
+      attr(tl, 'aria-valuetext', fmt(t) + ' з ' + fmt(d));
+    }
+    function jump(t) { wake(); seekTo(t); }
+    function hover(x) {
+      var d = length(), k = atX(x), r = tl.getBoundingClientRect();
+      if (!(d > 0)) return;
+      tip.hidden = false;
+      tip.textContent = fmt(k * d);
+      var half = tip.offsetWidth / 2;
+      tip.style.left = Math.max(half, Math.min(r.width - half, x - r.left)) + 'px';
+    }
+    function release() { drag = false; dragging = false; }
+    tl.addEventListener('pointerdown', function (e) {
+      if (e.button > 0 || !(length() > 0)) return;
+      e.preventDefault();
+      drag = dragging = true;                            // dragging — рушій не чіпає повзунок і не ховає кнопки
+      dragAt = atX(e.clientX) * length();
+      try { tl.setPointerCapture(e.pointerId); } catch (x) {}
+      wake(); paint(); hover(e.clientX);
+    });
+    tl.addEventListener('pointermove', function (e) {
+      if (drag) { dragAt = atX(e.clientX) * length(); paint(); wake(); }
+      hover(e.clientX);
+    });
+    tl.addEventListener('pointerup', function (e) {
+      if (!drag) return;
+      release();
+      tip.hidden = e.pointerType !== 'mouse';
+      jump(atX(e.clientX) * length()); paint();
+    });
+    tl.addEventListener('pointercancel', function () { release(); tip.hidden = true; wake(); paint(); });
+    tl.addEventListener('pointerleave', function () { if (!drag) tip.hidden = true; });
+    tl.addEventListener('keydown', function (e) {
+      if (e.key !== 'Home' && e.key !== 'End') return;
+      e.preventDefault();
+      jump(e.key === 'Home' ? 0 : Math.max(0, length() - 5));
+    });
+
+    // ── стан ──
+    function sync() {
+      var paused = isPaused(), silent = v.muted || v.volume === 0;
+      show(ui, !ctl.hidden);
+      if (ctl.hidden) closeMenu(false);
+      scr.classList.toggle('kp-paused', paused);
+      scr.classList.toggle('kp-noinfo', !info);
+      scr.classList.toggle('kp-busy', !!info && ((loading && !blocked) || (waiting && !v.paused)));
+      attr(play, 'aria-label', paused ? 'Відтворити' : 'Пауза');
+      attr(play, 'title', paused ? 'Відтворити' : 'Пауза');
+      scr.classList.toggle('kp-silent', silent);
+      attr(pmute, 'aria-label', silent ? 'Увімкнути звук' : 'Вимкнути звук');
+      attr(pmute, 'title', silent ? 'Увімкнути звук' : 'Вимкнути звук');
+      var shown = String(silent ? 0 : Math.round(v.volume * 100));
+      if (pvol.value !== shown) pvol.value = shown;
+      show(pvol, !vol.hidden);
+      show(ear, aud.options.length > 1);
+      show(epb, !!epSel && epSel.options.length > 1);
+      var ep = eps.length > 1 && eps.filter(function (x) { return x.i === cur; })[0];
+      text(title, ep ? ep.l : '');
+      var fsOn = !!fsElement();
+      scr.classList.toggle('kp-isfs', fsOn);
+      attr(pfull, 'aria-label', fsOn ? 'Вийти з повного екрана' : 'На весь екран');
+      attr(pfull, 'title', fsOn ? 'Вийти з повного екрана' : 'На весь екран');
+      layout();
+      paint();
+    }
+
+    // ── три ширини, як у панелі фільму ──
+    var size = '';
+    function layout() {
+      var w = scr.clientWidth;
+      if (!w) return;
+      var next = w >= 900 ? '' : w >= (coarse ? 560 : 660) ? 'kp-two' : 'kp-two kp-narrow';
+      if (next !== size) {
+        size = next;
+        var narrow = next.indexOf('narrow') >= 0;
+        scr.classList.toggle('kp-two', !!next);
+        scr.classList.toggle('kp-narrow', narrow);
+        if (next) cont.insertBefore(play, cont.children[1]); else strip.insertBefore(play, cont);
+        if (narrow) { tlrow.appendChild(time); ui.insertBefore(pmute, mid); }
+        else { cont.insertBefore(pmute, pvol); cont.insertBefore(time, gap); }
+        pmute.classList.toggle('kp-fade', narrow);
+      }
+      var hgt = strip.offsetHeight;
+      if (hgt) { barH = hgt + (scr.classList.contains('kp-narrow') ? 4 : 12); scr.style.setProperty('--kp-bar', barH + 'px'); }
+      box.style.setProperty('--kswh', ctl.hidden || scr.classList.contains('kp-hide') ? '0px' : barH + 'px');
+    }
+
+    ['play', 'playing', 'pause', 'ended', 'emptied', 'volumechange', 'progress', 'loadedmetadata'].forEach(function (n) {
+      v.addEventListener(n, function () { if (n !== 'progress') waiting = false; sync(); });
+    });
+    ['waiting', 'seeking'].forEach(function (n) { v.addEventListener(n, function () { waiting = true; sync(); }); });
+    ['canplay', 'seeked', 'error'].forEach(function (n) { v.addEventListener(n, function () { waiting = false; sync(); }); });
+    v.addEventListener('timeupdate', function () { if (!scr.classList.contains('kp-hide')) paint(); });
+    aud.addEventListener('change', sync);
+    ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (n) {
+      document.addEventListener(n, function () {
+        if (!fsElement()) { try { window.screen.orientation.unlock(); } catch (x) {} }
+        sync(); wake();
+      });
+    });
+    ui.addEventListener('focusin', function () { wake(); });
+
+    scr.appendChild(ui);
+    scr.classList.add('k-ui');
+    box.classList.add('kp-on');
+    if (box.parentNode.classList.contains('kn-pl')) box.parentNode.classList.add('kp-wide');
+    if (window.ResizeObserver) new window.ResizeObserver(layout).observe(scr);
+    window.addEventListener('resize', layout);
+    return {
+      sync: sync, holds: holds, hide: hide, full: toggleFull, videoClick: videoClick,
+      down: function (e, hidden) { ptr = e.pointerType || 'mouse'; tapHidden = hidden; }
+    };
+  }
+  if (!isTv && window.PointerEvent && window.Event && typeof Event === 'function') {
+    try { panel = buildPanel(); panel.sync(); }
+    catch (x) {                                          // щось не так — лишаються старі кнопки
+      panel = null;
+      v.parentNode.classList.remove('k-ui');
+      box.classList.remove('kp-on');
+      var half = v.parentNode.querySelector('.kp-ui');
+      if (half) half.remove();
+      if (window.console) console.error(x);
+    }
   }
   go.addEventListener('click', start);
 })();

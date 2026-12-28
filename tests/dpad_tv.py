@@ -2102,7 +2102,7 @@ def start(w_: int, h_: int, shots: str | None):
         s.bind(("127.0.0.1", 0))
         dport = s.getsockname()[1]
     prof = os.path.join(TMP, "profile")
-    proc = subprocess.Popen([chrome, "--headless=new", f"--remote-debugging-port={dport}", f"--user-data-dir={prof}",
+    proc = subprocess.Popen([chrome, "--headless=new", "--mute-audio", f"--remote-debugging-port={dport}", f"--user-data-dir={prof}",
                              "--remote-allow-origins=*", "--no-first-run", "--disable-gpu", "--hide-scrollbars",
                              "--no-default-browser-check", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
                              f"--window-size={w_},{h_}", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

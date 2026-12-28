@@ -749,7 +749,18 @@ async def _continue_set(request: Request, hide: bool):
         return RedirectResponse("/kino", status_code=303)
     back = RedirectResponse(_safe_next((form.get("next") or ["/kino"])[0]), status_code=303)
     try:
-        it = K.item(int((form.get("iid") or [""])[0]))
+        iid = int((form.get("iid") or [""])[0])
+        if -(1 << 48) < iid < 0:                        # картка роздачі (_seed_hide_id) — лише своя позначка «сховано»
+            if hide:
+                core.db.x("INSERT OR REPLACE INTO kino_hidden(uid, item_id, ts) VALUES(?,?,?)",
+                          (user["id"], iid, int(time.time())))
+                title = next((K.seed_item(x)[0]["title"] for x in K._seed_cache.get("list") or []
+                              if _seed_hide_id(x["hash"]) == iid), "Роздачу")
+                request.session["kundo"] = {"iid": iid, "title": str(title)[:150]}
+            else:
+                core.db.x("DELETE FROM kino_hidden WHERE uid=? AND item_id=?", (user["id"], iid))
+            return back
+        it = K.item(iid)
     except (ValueError, OverflowError):
         return back
     if not it or it["guild_id"] != W.guild_id():
@@ -774,6 +785,38 @@ async def kino_continue_hide(request: Request):
 @app.post("/kino/continue/show")
 async def kino_continue_show(request: Request):
     return await _continue_set(request, False)
+
+
+def _seed_hide_id(h: str) -> int:
+    """Роздача в kino_hidden: відʼємне число з хешу, щоб не перетнутись з id фільмів залу."""
+    return -int(h[:12], 16) or -1
+
+
+def _seed_continue(uid: int, hidden: dict) -> list[tuple[int, str]]:
+    """Недодивлені роздачі для «Продовжити» — ті, що ще є в нас, з приміткою «Роздача»."""
+    out = []
+    for x in K._seed_cache.get("list") or []:
+        h = x["hash"]
+        w = K.seed_watch(h).get(uid)
+        if not w or (w.get("pos") or 0) <= 60 or not w.get("dur") or K.is_done(w["pos"], w["dur"]):
+            continue
+        ts, hid = int(w.get("ts") or 0), _seed_hide_id(h)
+        if ts <= hidden.get(hid, -1):
+            continue
+        # забрали в кінозал і вже дивились там пізніше — лишається картка залу
+        if x.get("iid") and core.db.q("SELECT 1 FROM kino_watch WHERE uid=? AND item_id=? AND ts>=?", (uid, x["iid"], ts)):
+            continue
+        it, _ = K.seed_item(x)
+        n = int(w.get("n") or 0)
+        v = next((v for v in (K._seed_files.get(h) or (0, []))[1] if v["i"] == n), None)
+        ep = K.seed_ep(v["name"]) if v else ""
+        pct = int(100 * w["pos"] / w["dur"])
+        note = " · ".join(b for b in ("🌱 Роздача", ep) if b)
+        out.append((ts, f'<div class="kn-cw"><a class="kn-cont" href="/kino/seed/{esc(h)}?i={n}#play" data-h="{esc(h)}" '
+                        f'data-i="{n}">{K.poster_html(it, "mini")}<span class="kn-ct"><b>{esc(it["title"])}</b>'
+                        f'<span class="kn-cs">{esc(note)} · продовжити з {K.fmt_time(w["pos"])}</span>'
+                        f'<span class="bar k-thin"><i class="w{pct}"></i></span></span></a>{_hide_form(hid, it["title"])}</div>'))
+    return out
 
 
 def _continue_html(uid: int, *, show_next: bool = False) -> str:
@@ -815,7 +858,8 @@ def _continue_html(uid: int, *, show_next: bool = False) -> str:
                      f'<span class="bar k-thin"><i class="w{pct}"></i></span></span></a>{_hide_form(it["id"], it["title"])}</div>'))
     if show_next or on_tv():
         cards += _next_up(uid, shown, 6 - len(cards), hidden)
-        cards.sort(key=lambda c: -c[0])
+    cards += _seed_continue(uid, hidden)
+    cards = sorted(cards, key=lambda c: -c[0])[:6]
     if not cards:
         return ""
 
@@ -1013,6 +1057,7 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
     if not K.fast_path(request):
         parts.append(K.tailnet_note())
     is_app, is_tv = app_ua(request)
+    lst = await seeds()                                # до «дивляться» й «Продовжити»: обидва беруть роздачі з цього кешу
     parts.append(live_html(uid, tv=is_tv, app=is_app))
     parts.append(_continue_html(uid, show_next=True))
     if groups:                                         # мозаїка: найновіше велике + чотири поруч
@@ -1039,7 +1084,6 @@ async def catalog(request: Request, user: dict) -> HTMLResponse:
         parts.append(f'<section class="kn-sec"><h2>Усе в кінозалі</h2><div class="kn-grid">{cards}</div></section>')
     elif not groups:
         parts.append(W.empty("Поки порожньо. Знайди щось через «Пошук» зліва.", "🍿"))
-    lst = await seeds()
     if lst:
         grs = K.seed_groups(lst)
         cards = "".join(seed_card(g) for g in grs[:6])
