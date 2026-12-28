@@ -1615,7 +1615,7 @@ def check_web_structure(base: str, cookie) -> list[str]:
     c, _, h = get("/kino", DESK_UA)
     need(c == 200 and "Нове в кінозалі" in h and 'class="kn-catall" href="/kino/catalog"' in h, "сайт: Афіша без «Нове в кінозалі» і рядка «Увесь каталог»")
     need("Усе в кінозалі" not in h and 'class="kn-grid"' not in h.split("Роздаємо", 1)[0], "сайт: на Афіші лишилась повна сітка «Усе в кінозалі»")
-    need('href="/kino/manage"' not in h.split('class="kn-main"', 1)[0], "сайт: у меню лишився «Додати фільм»")
+    need('>Додати фільм<' not in h.split('class="kn-main"', 1)[0], "сайт: у меню лишився «Додати фільм»")   # у «Ще» є «Додати й керувати»
     rail = h.split('class="kn-main"', 1)[0]
     need('href="/kino/find"' in rail and "data-kn=search" not in rail.split('href="/kino/find"', 1)[1].split("</a>", 1)[0],
          "сайт: лупа в меню має вести на сторінку /kino/find, а не відкривати спливаючий пошук")
