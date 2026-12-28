@@ -5,6 +5,7 @@
 - перепаковує у HLS для браузера: відео КОПІЮЄТЬСЯ без перестискання, звук → AAC стерео
   (кожна доріжка окремо, щоб у плеєрі можна було вибрати мову), текстові субтитри → WebVTT;
 - шукає заставку серіалу (однаковий звук на початку серій), щоб її можна було пропустити;
+- готує кожен файл на SSD і переносить у бібліотеку вже готовим (HDD не читає й не пише водночас);
 - видаляє готові фільми, рахує місце.
 
 Лише стандартна бібліотека + ffmpeg. Слухає локальну мережу, кожен запит — з токеном (KINO_WORKER_TOKEN).
@@ -34,6 +35,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = os.getenv("KINO_ROOT", "/srv/kino")
 DOWNLOADS = os.path.join(ROOT, "downloads")
 LIBRARY = os.path.join(ROOT, "library")
+SSD = os.getenv("KINO_SSD", "/srv/ssd")     # окремий SSD-том; не змонтований — пишемо одразу в бібліотеку
+STAGE = os.path.join(SSD, "stage")
+STAGE_RESERVE = 5 * 2**30                   # понад найбільший очікуваний вихід на SSD має лишатись стільки
+STAGE_FLOOR = 256 * 2**20                   # після підготовки лишилось менше — SSD закінчився, вихід міг обрізатись
 TOKEN = os.getenv("KINO_WORKER_TOKEN", "")
 BIND = os.getenv("KINO_WORKER_BIND", "0.0.0.0")
 PORT = int(os.getenv("KINO_WORKER_PORT", "8090"))
@@ -47,6 +52,7 @@ jobs: dict[str, dict] = {}          # id → стан
 work: "queue.Queue[tuple[str, list[str] | None, dict | None]]" = queue.Queue()   # (id, файли, стан із jobs)
 CURRENT: list[str] = []            # id, над яким зараз працює потік worker()
 BIG: set[str] = set()              # записи, для яких 4K дозволили свідомо (автороздача → «хочу глянути»)
+MOVING = threading.Event()         # перенесення з SSD: ffmpeg не працює, але перезапуск зіпсував би роботу
 lock = threading.Lock()
 
 
@@ -218,6 +224,7 @@ BROWSER_AUDIO = {"aac", "mp3"}         # грають усі браузери б
 # Вага кроку ≈ його відносний час; 1 = секунда фільму, коли відео копіюється.
 TRANSCODE_W = 8.0                      # перекодування на слабкому процесорі — у рази довше за копіювання
 SUB_W = 0.4                            # одна доріжка субтитрів: ffmpeg читає весь файл
+MOVE_W = 0.4                           # перенесення з SSD: один послідовний прохід по файлу, тепер запис на HDD
 INTRO_W, OUTRO_W = 0.02, 0.04          # пошук заставки й кінцевих титрів
 NO_DUR = 2700.0                        # ffprobe не дав тривалість — рахуємо як типову серію
 
@@ -228,17 +235,25 @@ def weights(info: dict) -> tuple[float, float]:
     return d * (1.0 if info["vcodec"] in ("h264", "hevc") else TRANSCODE_W), d * SUB_W
 
 
+def move_weight(info: dict) -> float:
+    return (info["duration"] or NO_DUR) * MOVE_W
+
+
+def file_weight(info: dict, staged: bool) -> float:
+    """Вага всіх кроків одного файлу."""
+    video, sub = weights(info)
+    return video + sub * sum(1 for x in info["subs"] if x["text"]) + (move_weight(info) if staged else 0)
+
+
 class Overall:
     """st["pct"] росте по всіх файлах і кроках від 0 до 99 (100 — лише «done»). Кроки без власного прогресу
     (субтитри, заставки) набирають свої відсотки за часом — їх дораховує status_view()."""
 
-    def __init__(self, st: dict, infos: list[dict]):
+    def __init__(self, st: dict, infos: list[dict], staged: list[bool] | None = None):
         self.st, self.done = st, 0.0
         self.search = sum(i["duration"] or NO_DUR for i in infos) if len(infos) > 1 else 0.0
         self.total = self.search * (INTRO_W + OUTRO_W)
-        for i in infos:
-            video, sub = weights(i)
-            self.total += video + sub * sum(1 for x in i["subs"] if x["text"])
+        self.total += sum(file_weight(i, s) for i, s in zip(infos, staged or [False] * len(infos)))
         st["t0"] = time.monotonic()
 
     def step(self, weight: float, timed: bool = False) -> tuple[float, float]:
@@ -273,6 +288,186 @@ def status_view(st: dict) -> dict:
     return out
 
 
+def make_hls(item_id: str, n: int, src: str, dst: str, info: dict, st: dict, overall: Overall) -> list[dict]:
+    """HLS одного файлу в теку dst (відео, звук, субтитри) → список субтитрів для meta.json."""
+    video_w, sub_w = weights(info)
+    audio = info["audio"][:6]
+    cmd = ["ffmpeg", "-y", "-i", src, "-map", "0:v:0"]
+    for a in audio:
+        cmd += ["-map", f"0:{a['index']}"]
+    if info["vcodec"] in ("h264", "hevc"):
+        cmd += ["-c:v", "copy"]
+        if info["vcodec"] == "hevc":
+            cmd += ["-tag:v", "hvc1"]
+    else:                                    # XviD/DivX/MPEG-2…: браузер не грає — перестискаємо у H.264
+        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                "-force_key_frames", "expr:gte(t,n_forced*6)"]
+    # Сумісний звук копіюємо, решту переводимо в AAC, зберігаючи порядок доріжок.
+    for i, a in enumerate(audio):
+        if a["codec"] in BROWSER_AUDIO:
+            cmd += [f"-c:a:{i}", "copy"]
+        else:
+            cmd += [f"-c:a:{i}", "aac", f"-ac:a:{i}", "2", f"-b:a:{i}", "160k"]
+    default_a = next((i for i, a in enumerate(audio) if a["lang"] in ("ukr", "uk")), 0)
+    vmap = "v:0" + (",agroup:aud" if audio else "")
+    amap = " ".join(f"a:{i},agroup:aud,language:{a['lang']},name:a{i}" + (",default:yes" if i == default_a else "")
+                    for i, a in enumerate(audio))
+    cmd += ["-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4",
+            "-hls_flags", "independent_segments", "-master_pl_name", "master.m3u8",
+            "-hls_segment_filename", os.path.join(dst, "s%v_%05d.m4s"),
+            "-var_stream_map", (vmap + " " + amap).strip(), os.path.join(dst, "p%v.m3u8")]
+    check_cancel(st)
+    st.update(state="converting", phase="video", file=n + 1)
+    run_ffmpeg(cmd, info["duration"], st, *overall.step(video_w),
+               transcode=info["vcodec"] not in ("h264", "hevc"))
+    fix_master(dst, [a["lang"] for a in audio], info["width"], info["height"], info["duration"])
+    if info["vcodec"] in ("h264", "hevc"):          # копія потоку: дублі PTS після CRA ламають сегмент у Chrome
+        try:
+            import kino_fmp4
+            fixed = kino_fmp4.fix_dir(dst)
+            if fixed:
+                print(f"kino worker: {item_id}/{n}: виправлено дублі PTS у {fixed} сегментах", flush=True)
+        except Exception as e:  # noqa: BLE001 — збій ремонту не повинен провалити нарізку
+            print(f"kino worker: ремонт PTS не вдався: {e}", flush=True)
+    check_cancel(st)
+    st.update(phase="subtitles")
+    subs = []
+    for j, s in enumerate(x for x in info["subs"] if x["text"]):
+        vtt = os.path.join(dst, f"sub{j}.vtt")
+        overall.step(sub_w, timed=True)
+        r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-map", f"0:{s['index']}", vtt], vtt, 600)
+        if r.returncode == 0:
+            subs.append({"file": f"sub{j}.vtt", "lang": s["lang"], "label": label(s, j + 1)})
+    # зовнішні .srt поруч із відео (часто так у роздачах)
+    stem = os.path.splitext(os.path.basename(src))[0]
+    for f in sorted(os.listdir(os.path.dirname(src))):
+        if f.lower().endswith(".srt") and f.startswith(stem[:20]):
+            j = len(subs)
+            vtt = os.path.join(dst, f"sub{j}.vtt")
+            r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.join(os.path.dirname(src), f), vtt], vtt, 300)
+            if r.returncode == 0:
+                lang = "ukr" if re.search(r"ukr|укр|\.uk\.", f, re.I) else "und"
+                subs.append({"file": f"sub{j}.vtt", "lang": lang, "label": sub_label(f[len(stem):-4], lang)})
+    return subs
+
+
+# ─── SSD: готуємо там, у бібліотеку переносимо вже готове ───────────────────
+
+def stage_need(src: str, info: dict) -> int:
+    """Найбільший очікуваний вихід одного файлу, байти. Копія відео й AAC/MP3 не більша за оригінал; кожна
+    перетиснута в AAC доріжка — ще до 160 кбіт/с; перестиснуте відео (XviD, AV1, VP9…) буває в рази більшим."""
+    size = os.path.getsize(src)
+    dur = info["duration"] or 3 * 3600
+    if info["vcodec"] not in ("h264", "hevc"):
+        fps = min(info.get("fps") or 30, 60)
+        size = max(2 * size, (info["width"] or 1920) * (info["height"] or 1080) * fps * 0.25 / 8 * dur)
+    aac = sum(a["codec"] not in BROWSER_AUDIO for a in info["audio"][:6])
+    return int((size + aac * 160_000 / 8 * dur) * 1.05)
+
+
+def fits_stage(src: str, info: dict) -> bool:
+    """SSD справді змонтований (інакше писали б на малий кореневий диск) і файл із запасом на нього влазить."""
+    try:
+        return os.path.ismount(SSD) and shutil.disk_usage(SSD).free >= stage_need(src, info) + STAGE_RESERVE
+    except OSError:
+        return False
+
+
+def stage_full(error: str = "") -> bool:
+    """Чи скінчилось місце на SSD. Дивимось на вільне місце: коли HLS нема куди писати, ffmpeg виходить
+    з кодом 0 і нічого не каже."""
+    try:
+        return "No space left on device" in error or shutil.disk_usage(SSD).free < STAGE_FLOOR
+    except OSError:
+        return True
+
+
+def drop_temps(dst: str) -> None:
+    """Залишки перенесення, яке обірвав перезапуск."""
+    for suffix in (".new", ".old"):
+        shutil.rmtree(dst + suffix, ignore_errors=True)
+
+
+def move_to_library(work_dir: str, dst: str, st: dict, base: float, share: float) -> None:
+    """Копія в тимчасову теку поруч на HDD, тоді rename: читач бачить або стару серію, або вже цілу нову."""
+    check_cancel(st)
+    st.update(phase="moving")                        # бот і сайт показують «Готую до перегляду»
+    new, old = dst + ".new", dst + ".old"
+    MOVING.set()
+    try:
+        drop_temps(dst)
+        os.makedirs(new)
+        sizes = {name: os.path.getsize(os.path.join(work_dir, name)) for name in sorted(os.listdir(work_dir))}
+        total, copied = sum(sizes.values()) or 1, 0
+        for name, size in sizes.items():
+            check_cancel(st)
+            shutil.copyfile(os.path.join(work_dir, name), os.path.join(new, name))
+            copied += size
+            st["pct"] = max(st.get("pct", 0), round(base + share * copied / total, 1))
+        check_cancel(st)
+        had = os.path.isdir(dst)
+        if had:
+            os.rename(dst, old)
+        try:
+            os.rename(new, dst)
+        except OSError:
+            if had:
+                os.rename(old, dst)
+            raise
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        MOVING.clear()
+        shutil.rmtree(new, ignore_errors=True)
+
+
+def via_ssd(item_id: str, n: int, src: str, dst: str, info: dict, st: dict, overall: Overall) -> list[dict] | None:
+    """Файл готуємо на SSD й переносимо в бібліотеку → субтитри для meta.json.
+    None — SSD не годиться (не змонтований, не вмістив): готувати треба одразу в бібліотеці."""
+    if not fits_stage(src, info):
+        return None
+    work_dir = os.path.join(STAGE, item_id, str(n))
+    try:
+        try:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            os.makedirs(work_dir)
+        except OSError as e:
+            print(f"kino worker: тека на SSD недоступна: {e}", flush=True)
+            return None
+        try:
+            subs = make_hls(item_id, n, src, work_dir, info, st, overall)
+            full = stage_full()
+        except Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001 — помилка не через місце йде далі, як і раніше
+            if not stage_full(str(e)):
+                raise
+            full = True
+        if full:
+            print(f"kino worker: {item_id}/{n}: на SSD забракло місця — готую одразу в бібліотеці", flush=True)
+            return None
+        move_to_library(work_dir, dst, st, *overall.step(move_weight(info)))
+        return subs
+    finally:
+        shutil.rmtree(os.path.join(STAGE, item_id), ignore_errors=True)
+
+
+def wipe_stage() -> None:
+    """Раз при старті: прибрати залишки перерваної роботи. Лише вміст теки stage і лише на змонтованому SSD."""
+    if not os.path.ismount(SSD):
+        print(f"kino worker: SSD {SSD} не змонтовано — готую одразу в бібліотеці", flush=True)
+        return
+    try:
+        with os.scandir(STAGE) as entries:
+            for e in list(entries):
+                if e.is_dir(follow_symlinks=False):
+                    shutil.rmtree(e.path, ignore_errors=True)
+                else:
+                    os.remove(e.path)
+        print(f"kino worker: готую на SSD ({STAGE}), вільно {shutil.disk_usage(SSD).free // 2**30} ГБ", flush=True)
+    except OSError as e:
+        print(f"kino worker: тека на SSD недоступна: {e}", flush=True)
+
+
 def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
     st = jobs[item_id] if st is None else st      # свій словник: /delete прибирає запис із jobs, поки ми працюємо
     out_root = os.path.join(LIBRARY, item_id)
@@ -287,74 +482,26 @@ def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
         if item_id not in BIG and (info["width"] > MAX_WIDTH or info["height"] > 1600):
             raise RuntimeError(f"4K: {info['width']}×{info['height']} — беремо до 2K")
         infos.append(info)
-    overall = Overall(st, infos)
+    staged = [fits_stage(safe_join(DOWNLOADS, rel), info) for rel, info in zip(rels, infos)]
+    overall = Overall(st, infos, staged)
     for n, (rel, info) in enumerate(zip(rels, infos)):
         check_cancel(st)
         src = safe_join(DOWNLOADS, rel)
-        video_w, sub_w = weights(info)
         dst = os.path.join(out_root, str(n))
-        shutil.rmtree(dst, ignore_errors=True)
-        os.makedirs(dst)
-        audio = info["audio"][:6]
-        cmd = ["ffmpeg", "-y", "-i", src, "-map", "0:v:0"]
-        for a in audio:
-            cmd += ["-map", f"0:{a['index']}"]
-        if info["vcodec"] in ("h264", "hevc"):
-            cmd += ["-c:v", "copy"]
-            if info["vcodec"] == "hevc":
-                cmd += ["-tag:v", "hvc1"]
-        else:                                    # XviD/DivX/MPEG-2…: браузер не грає — перестискаємо у H.264
-            cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                    "-force_key_frames", "expr:gte(t,n_forced*6)"]
-        # Сумісний звук копіюємо, решту переводимо в AAC, зберігаючи порядок доріжок.
-        for i, a in enumerate(audio):
-            if a["codec"] in BROWSER_AUDIO:
-                cmd += [f"-c:a:{i}", "copy"]
-            else:
-                cmd += [f"-c:a:{i}", "aac", f"-ac:a:{i}", "2", f"-b:a:{i}", "160k"]
-        default_a = next((i for i, a in enumerate(audio) if a["lang"] in ("ukr", "uk")), 0)
-        vmap = "v:0" + (",agroup:aud" if audio else "")
-        amap = " ".join(f"a:{i},agroup:aud,language:{a['lang']},name:a{i}" + (",default:yes" if i == default_a else "")
-                        for i, a in enumerate(audio))
-        cmd += ["-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4",
-                "-hls_flags", "independent_segments", "-master_pl_name", "master.m3u8",
-                "-hls_segment_filename", os.path.join(dst, "s%v_%05d.m4s"),
-                "-var_stream_map", (vmap + " " + amap).strip(), os.path.join(dst, "p%v.m3u8")]
-        check_cancel(st)
-        st.update(state="converting", phase="video", file=n + 1)
-        run_ffmpeg(cmd, info["duration"], st, *overall.step(video_w),
-                   transcode=info["vcodec"] not in ("h264", "hevc"))
-        fix_master(dst, [a["lang"] for a in audio], info["width"], info["height"], info["duration"])
-        if info["vcodec"] in ("h264", "hevc"):          # копія потоку: дублі PTS після CRA ламають сегмент у Chrome
-            try:
-                import kino_fmp4
-                fixed = kino_fmp4.fix_dir(dst)
-                if fixed:
-                    print(f"kino worker: {item_id}/{n}: виправлено дублі PTS у {fixed} сегментах", flush=True)
-            except Exception as e:  # noqa: BLE001 — збій ремонту не повинен провалити нарізку
-                print(f"kino worker: ремонт PTS не вдався: {e}", flush=True)
-        check_cancel(st)
-        st.update(phase="subtitles")
-        subs = []
-        for j, s in enumerate(x for x in info["subs"] if x["text"]):
-            vtt = os.path.join(dst, f"sub{j}.vtt")
-            overall.step(sub_w, timed=True)
-            r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-map", f"0:{s['index']}", vtt], vtt, 600)
-            if r.returncode == 0:
-                subs.append({"file": f"sub{j}.vtt", "lang": s["lang"], "label": label(s, j + 1)})
-        # зовнішні .srt поруч із відео (часто так у роздачах)
-        stem = os.path.splitext(os.path.basename(src))[0]
-        for f in sorted(os.listdir(os.path.dirname(src))):
-            if f.lower().endswith(".srt") and f.startswith(stem[:20]):
-                j = len(subs)
-                vtt = os.path.join(dst, f"sub{j}.vtt")
-                r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.join(os.path.dirname(src), f), vtt], vtt, 300)
-                if r.returncode == 0:
-                    lang = "ukr" if re.search(r"ukr|укр|\.uk\.", f, re.I) else "und"
-                    subs.append({"file": f"sub{j}.vtt", "lang": lang, "label": sub_label(f[len(stem):-4], lang)})
+        start = overall.done
+        subs = via_ssd(item_id, n, src, dst, info, st, overall) if staged[n] else None
+        if subs is None:                      # без SSD — одразу в бібліотеку
+            check_cancel(st)
+            overall.done = start              # після невдалої спроби ті самі кроки йдуть заново
+            shutil.rmtree(dst, ignore_errors=True)
+            drop_temps(dst)
+            os.makedirs(dst)
+            subs = make_hls(item_id, n, src, dst, info, st, overall)
+        overall.done = start + file_weight(info, staged[n])
         files.append({"n": n, "src": rel, "width": info["width"], "height": info["height"], "vcodec": info["vcodec"],
                       "hdr": info["hdr"], "duration": round(info["duration"]),
-                      "audio": [{"i": i, "lang": a["lang"], "label": label(a, i + 1)} for i, a in enumerate(audio)],
+                      "audio": [{"i": i, "lang": a["lang"], "label": label(a, i + 1)}
+                                for i, a in enumerate(info["audio"][:6])],
                       "subs": subs})
     check_cancel(st)
     overall.step(overall.search * INTRO_W, timed=True)
@@ -955,8 +1102,8 @@ STARTED = time.time()
 
 
 def encoding_now() -> bool:
-    """Чи зараз іде перекодування (ffmpeg) — тоді перезапуск зіпсував би роботу."""
-    return subprocess.run(["pgrep", "-x", "ffmpeg"], stdout=subprocess.DEVNULL).returncode == 0
+    """Чи зараз іде перекодування (ffmpeg) або перенесення з SSD — тоді перезапуск зіпсував би роботу."""
+    return MOVING.is_set() or subprocess.run(["pgrep", "-x", "ffmpeg"], stdout=subprocess.DEVNULL).returncode == 0
 
 
 class H(BaseHTTPRequestHandler):
@@ -1084,6 +1231,7 @@ if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("KINO_WORKER_TOKEN не задано")
     os.makedirs(LIBRARY, exist_ok=True)
+    wipe_stage()
     repair_masters()
     intro_scan()
     threading.Thread(target=worker, daemon=True).start()

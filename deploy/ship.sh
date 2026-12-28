@@ -69,8 +69,9 @@ if [ -n "$there" ] && [ "$here" != "$there" ]; then
     $S "$KINO_HOST" "set -e; cd '$KINO_TMP'; python3 -m py_compile kino_worker.py kino_fmp4.py
         install -o kino -g kino -m 644 kino_fmp4.py /opt/kino/kino_fmp4.py
         install -o kino -g kino -m 644 kino_worker.py /opt/kino/kino_worker.py.next" || RC=1
-    if [ "$($S "$KINO_HOST" 'pgrep -xc ffmpeg')" != 0 ]; then
-        echo "▸ воркер кінозалу: зараз перекодовує — нову версію поставить сам, щойно звільниться"
+    # зайнятий = працює ffmpeg або в теці на SSD лежить файл: фільм готується чи переноситься на жорсткий диск
+    if [ "$($S "$KINO_HOST" 'pgrep -x ffmpeg >/dev/null || ls -A /srv/ssd/stage 2>/dev/null | grep -q . && echo 1 || echo 0')" != 0 ]; then
+        echo "▸ воркер кінозалу: зараз готує фільм — нову версію поставить сам, щойно звільниться"
     else
         echo "▸ воркер кінозалу"
         # Позначку пробного запуску воркер знімає за 15 с ПІСЛЯ стартового обходу бібліотеки, а той буває довгим —
