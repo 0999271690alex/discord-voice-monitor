@@ -344,6 +344,22 @@ class FilmPageTests(Web):
         self.assertIn("У моєму списку", form)
         self.assertNotIn("повідомимо", form)
 
+    def test_release_seen_on_the_page_beats_an_old_none(self):
+        kinorecs.save_avail(core.db, "movie:603", "none")                  # кілька годин тому роздачі не було
+        self.post("/kino/later", {"key": "movie:603", "kind": "movie", "tmdb_id": "603", "title": "Дюна", "op": "add",
+                                  "wait": "0"})                            # а сторінка щойно її показала
+        self.assertIsNone(avail("movie:603"))
+        self.assertEqual(later(ME, "movie:603")["wait"], 0)
+
+    def test_form_without_op_toggles_a_film_listed_by_tmdb(self):
+        iid = add_item(603)                                               # так перемикає smoke.py перед викладкою
+        add_later(ME, "movie:603", "Дюна", tmdb=603)
+        fields = {"key": f"k{iid}", "item_id": str(iid), "back": "/kino/fav"}
+        self.post("/kino/later", dict(fields))
+        self.assertEqual(later(ME), [])
+        self.post("/kino/later", dict(fields))
+        self.assertEqual([r["tmdb_id"] for r in later(ME)], [603])
+
     def test_wait_button_rechecks_a_film_that_was_found(self):
         kinorecs.save_avail(core.db, "movie:603", "found")
         self.post("/kino/later", {"key": "movie:603", "kind": "movie", "tmdb_id": "603", "title": "Дюна", "op": "add",
@@ -466,18 +482,32 @@ class CheckerTests(Setup, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.search.await_count, 1)                        # знайдене вдруге не шукаємо
         self.dm.assert_not_awaited()
 
+    async def test_films_that_fail_do_not_block_the_rest(self):
+        for n in (1, 2, 3):
+            add_later(ME, f"movie:{n}", f"Лихий {n}", tmdb=n)
+        add_later(ME, "movie:603", "Дюна", tmdb=603)
+
+        async def search(q):
+            if q.startswith("Лихий"):
+                raise kino.KinoError("сторінка не читається")
+            return []
+        self.search.side_effect = search
+        await kinofun.avail_pass()
+        await kinofun.avail_pass()                                        # невдалі — не раніше ніж за годину
+        self.assertEqual(avail("movie:603")["state"], "none")
+        self.assertEqual(sum(c.args[0].startswith("Лихий") for c in self.search.await_args_list), 3)
+
     async def test_search_error_changes_nothing(self):
         add_later(ME, "movie:603", "Дюна", tmdb=603)
         self.search.side_effect = kino.KinoError("Jackett лежить")
         await kinofun.avail_pass()
-        self.assertIsNone(avail("movie:603"))
+        self.assertIsNone(avail("movie:603")["state"])
         self.assertEqual(later(ME, "movie:603")["wait"], 0)
         kinorecs.save_avail(core.db, "movie:603", "none")
         core.db.x("UPDATE kino_later SET wait=1")
         self.age()
-        before = avail("movie:603")
         await kinofun.avail_pass()
-        self.assertEqual(avail("movie:603"), before)
+        self.assertEqual(avail("movie:603")["state"], "none")
         self.assertEqual(later(ME, "movie:603")["wait"], 1)
         self.dm.assert_not_awaited()
 

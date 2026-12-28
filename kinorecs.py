@@ -243,6 +243,12 @@ def save_avail(db, film: str, state: str) -> None:
          (film, state, now, now if state == "found" else None))
 
 
+def postpone_avail(db, film: str, ts: int) -> None:
+    """Перевірка не вдалась: стан не міняємо, лише відсуваємо наступну спробу (ts — «коли перевіряли»)."""
+    db.x("INSERT INTO kino_avail(key, state, checked_ts) VALUES(?, NULL, ?) "
+         "ON CONFLICT(key) DO UPDATE SET checked_ts=excluded.checked_ts", (film, ts))
+
+
 def library(db, gid: int) -> dict[str, tuple[bool, int, str]]:
     """Що вже в кінозалі: «k{id}» і «movie:603» → (готове?, id запису, стан). Готове важливіше за те, що ще качається."""
     out: dict[str, tuple[bool, int, str]] = {}

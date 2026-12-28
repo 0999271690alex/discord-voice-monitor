@@ -322,7 +322,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     var add = f.querySelector('.kn-face-add'), wait = f.querySelector('.kn-face-wait');
     add.hidden = !ua;
     wait.hidden = ua;
-    f.querySelector('input[name="wait"]').value = ua ? '' : '1';
+    f.querySelector('input[name="wait"]').value = ua ? '0' : '1';
     f.querySelector('button').setAttribute('aria-label', (ua ? add : wait).querySelector('.kn-lt-long').textContent);
   }
 })();

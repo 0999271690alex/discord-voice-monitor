@@ -1638,7 +1638,7 @@ def check_web_structure(base: str, cookie) -> list[str]:
     c, loc, _ = get("/kino/wish?won=1&iid=2", DESK_UA)
     need(c == 303 and "won=1" in loc and "iid=2" in loc, f"сайт: /kino/wish?won=…&iid=… втратив параметри: {loc}")
     c, _, h = get("/kino/fav", DESK_UA)
-    need(c == 200 and all(x in h for x in (">Мій список</a>", ">Що подивитись</a>", ">Мої</a>", ">Усіх</a>", "бачать усі"))
+    need(c == 200 and all(x in h for x in (">Списки</a>", ">Що подивитись</a>", ">Мої</a>", ">Усіх</a>", "бачать усі"))
          and ">Спільне</a>" not in h and "Списки інших" not in h and "✕ Прибрати" in h and "kn-mebtn" not in h,
          "сайт: /kino/fav — «Мій список» із перемикачем «Мої | Усіх», «Прибрати» й «бачать усі», без «Спільного»")
     c, _, h = get("/kino/fav?t=all", DESK_UA)
@@ -1686,7 +1686,7 @@ def check_web_structure(base: str, cookie) -> list[str]:
     need(c == 200 and 'id="knfind"' not in h and "kn-sinf" not in h and 'id="knsg"' not in h and 'data-kbd="search"' in h
          and "У нас і на TMDB одночасно." in h, "ТВ: «Пошук» змінився (має лишитись поле-кнопка з клавіатурою)")
     c, _, h = get("/kino/fav", DESK_UA)
-    need(">Мій список</a>" in h, "сайт: перша вкладка має називатись «Мій список»")
+    need(">Списки</a>" in h, "сайт: перша вкладка має називатись «Списки»")
     c, _, h = get(f"/kino/api/trels?q={q}", DESK_UA)
     need('aria-label="Качати: ' in h.replace('\\"', '"') and "У бажане" not in h, "сайт: кнопки Толоки без aria-label з назвою релізу чи лишилось «У бажане»")
     c, _, h = get("/kino/quality", TV_UA)

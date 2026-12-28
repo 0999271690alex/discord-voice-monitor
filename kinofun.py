@@ -282,6 +282,8 @@ CHECK_FIRST = 180            # с після старту сайту
 CHECK_EVERY = 30 * 60
 CHECK_AGAIN = 6 * 3600       # той самий фільм — не частіше
 CHECK_GAP = 5                # пауза між пошуками, щоб не довбати Толоку
+CHECK_PER_PASS = 10          # фільмів за прохід: Толока вже відповідає 429 на часті запити
+RETRY_FAILED = 3600          # фільм, що не перевірився, — знову не раніше ніж за годину
 CHECKER: dict = {"task": None}
 
 
@@ -322,12 +324,14 @@ async def check_films() -> None:
             await match_tmdb_rows(film, rows)
     films = due()
     errors = 0
-    for film in sorted(films, key=lambda f: (seen[f]["checked_ts"] or 0) if f in seen else 0):   # ще не перевірені — першими
+    queue = sorted(films, key=lambda f: (seen[f]["checked_ts"] or 0) if f in seen else 0)   # ще не перевірені — першими
+    for film in queue[:CHECK_PER_PASS]:
         r = films[film][0]
         try:
             found = await asyncio.wait_for(film_available(r["title"], r["year"], r["kind"]), 90)
         except Exception as e:  # noqa: BLE001 — Толока/Jackett/воркер: нічого не міняємо, спробуємо пізніше
             core.log.warning("kino: «%s» — роздачі не перевірились: %r", r["title"], e)
+            kinorecs.postpone_avail(db, film, int(time.time()) - CHECK_AGAIN + RETRY_FAILED)   # не застрягати на ньому
             errors += 1
             if errors >= 3:                                # пошук лежить — не чекати таймаут на кожному фільмі
                 break
@@ -533,6 +537,8 @@ async def later_post(request: Request):
     uid, db = user["id"], core.db
     row = {"item_id": num("item_id"), "kind": (f.get("kind") or "movie")[:10], "tmdb_id": num("tmdb_id"),
            "title": f.get("title", "")[:200], "year": num("year"), "poster": f.get("poster", "")[:300] or None}
+    if row["item_id"] and not row["tmdb_id"] and (it := K.item(row["item_id"])):   # форма без tmdb_id: той самий фільм
+        row["kind"], row["tmdb_id"] = it["kind"] or "movie", it["tmdb_id"]         # шукаємо і за ним, як кнопка
     op = f.get("op") or ("del" if kinorecs.later_find(db, uid, key, row["kind"], row["tmdb_id"]) else "add")
     if op == "del":
         waiting = any(r["wait"] for r in kinorecs.later_find(db, uid, key, row["kind"], row["tmdb_id"]))
@@ -553,8 +559,9 @@ async def later_post(request: Request):
     film = kinorecs.film_id(key, row["kind"], row["tmdb_id"])
     have = kinorecs.in_library(kinorecs.library(db, W.guild_id()), {"key": key, **row})
     asked = f.get("wait") == "1" and not have            # натиснуто «Повідомити, коли зʼявиться»
-    if asked and kinorecs.avail_state(db, film) == "found":
-        db.x("DELETE FROM kino_avail WHERE key=?", (film,))     # на сторінці роздачі вже нема — перевірити знову
+    stale = "found" if asked else "none" if f.get("wait") == "0" else ""   # сторінка щойно бачила протилежне
+    if stale and kinorecs.avail_state(db, film) == stale:
+        db.x("DELETE FROM kino_avail WHERE key=?", (film,))     # перевірити знову
     wait = asked or (not have and kinorecs.avail_state(db, film) == "none")
     kinorecs.later_add(db, uid, key, row, wait, shared)
     K.flash(request, ("🔔 Додано в «Мій список». Бот напише в Discord, коли зʼявиться роздача." if wait
@@ -627,7 +634,7 @@ def roulette_html(uid: int, tok: str, won_iid: int = 0) -> str:
         return out + ('<section class="card k-roll" id="kroll"><p class="kn-hint">🎰 Рулетка запрацює, коли тут буде '
                       'фільм, на який є роздача.</p></section>')
     return out + (f'<section class="card k-roll" id="kroll"><div class="k-reel" id="kreel" data-names="{names}">'
-                  f'<span>🎰<small>Крути — тут випаде фільм</small></span></div>'   # підпис зникає з першим прокрутом (kino.js)
+                  f'<span>🎰<small>Тут випаде фільм</small></span></div>'   # підпис зникає з першим прокрутом (kino.js)
                   f'<form method="post" action="/kino/wish/roll" id="krollf">{_hidden(tok)}'
                   f'<button type="submit" class="btn">{bico("dice")}Крутити рулетку</button></form>'
                   '<p class="muted small">Випадає фільм чи серіал із роздачею. Фільм качається одразу, а для серіалу '
