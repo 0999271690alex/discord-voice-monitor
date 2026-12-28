@@ -6,7 +6,7 @@ import types
 import unittest
 from pathlib import Path
 
-NAMES = {'_DIAG_KINDS', '_DIAG_NUM', '_DIAG_BUF', '_DIAG_FRAMES', '_DIAG_HLS', '_DIAG_WHY', 'diag_num', 'diag_text',
+NAMES = {'why_text', '_DIAG_KINDS', '_DIAG_NUM', '_DIAG_BUF', '_DIAG_FRAMES', '_DIAG_HLS', '_DIAG_WHY', 'diag_num', 'diag_text',
          'diag_log'}
 
 
@@ -25,7 +25,8 @@ def isolated():
         TZ=dt.timezone.utc,
         log=types.SimpleNamespace(warning=lambda fmt, *a: logs.append(fmt % a)),
         db=types.SimpleNamespace(meta=lambda k: meta.get(k), set_meta=lambda k, v: meta.__setitem__(k, v)))
-    ns = dict(re=re, dt=dt, core=core, W=types.SimpleNamespace(dirs=types.SimpleNamespace(name=lambda uid: 'coco')))
+    netlog = types.SimpleNamespace(diag=lambda *a: None)
+    ns = dict(re=re, dt=dt, core=core, kino_netlog=netlog, primary_id=lambda iid, n: iid, W=types.SimpleNamespace(dirs=types.SimpleNamespace(name=lambda uid: 'coco')))
     exec(compile(ast.fix_missing_locations(tree), 'kinoweb_diag', 'exec'), ns)
     return ns, logs, meta
 
@@ -46,6 +47,15 @@ class DiagTests(unittest.TestCase):
         t = self.ns['diag_text']
         self.assertTrue(t(dict(k='seek', v=2, pos=5, b='0-9', e=0)).startswith('seek 2.0с на 5с буфер 0-9 край=ні'))
         self.assertEqual(t(dict(k='jump', v=-2.26, w='tick', pos=70)), 'jump -2.3с (tick) на 70с')
+
+    def test_app_why_version_and_new_kinds(self):
+        t = self.ns['diag_text']
+        self.assertEqual(t(dict(k='stall', v=4, w='buf x1/7s 420k 3s', pos=9)), 'stall +4.0с (buf x1/7s 420k 3s) на 9с')
+        self.assertEqual(t(dict(k='reconnect', v=4.2, w='380k', pos=9)), 'reconnect буфер 4.2с (380k) на 9с')
+        self.assertEqual(t(dict(k='cant', v=4003, w='ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES', pos=0)),
+                         'cant 4003 (ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES) на 0с')
+        self.assertTrue(self.ns['diag_log'](1, 'k1', 0, 'KinoTV/1 v25', dict(k='reconnect', v=1, pos=1)))
+        self.assertIn(' ТВ v25 reconnect ', self.logs[-1])
 
     def test_rejects_unknown_and_garbage(self):
         t = self.ns['diag_text']

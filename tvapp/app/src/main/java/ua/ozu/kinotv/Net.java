@@ -44,7 +44,7 @@ final class Net {
 
     static Request.Builder req(String path) {
         return new Request.Builder().url(BASE + path).header("Cookie", cookie()).header("Origin", BASE)
-                .header("User-Agent", "KinoTV/1");
+                .header("User-Agent", "KinoTV/1 v" + BuildConfig.VERSION_CODE);   // версія — щоб було видно в журналі сайту
     }
 
     /** GET → JSON на головному потоці; помилка — текстом. */

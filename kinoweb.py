@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 import kino
 import kino_auto_state
 import kino_engine
+import kino_netlog
 import web as W
 from web import app, core, esc
 
@@ -939,7 +940,7 @@ async def kino_seed_m3u(tok: str, h: str):
 
 
 @app.api_route("/kino/sv/{tok}/{h}/{i:int}/{name}", methods=["GET", "HEAD"])
-async def kino_seed_file(tok: str, h: str, i: int, name: str):
+async def kino_seed_file(request: Request, tok: str, h: str, i: int, name: str):
     uid = media_uid(tok, "s" + h) if re.fullmatch(r"[0-9a-f]{40}", h) else None
     if uid is None:
         return Response("Forbidden", status_code=403)
@@ -952,6 +953,8 @@ async def kino_seed_file(tok: str, h: str, i: int, name: str):
     watching_ping()                                   # дивляться — роздачі пригальмовуємо, як і в кінозалі
     ext = os.path.splitext(v["path"])[1].lower()
     mt = {".mkv": "video/x-matroska", ".mp4": "video/mp4", ".avi": "video/x-msvideo", ".ts": "video/mp2t"}.get(ext, "video/octet-stream")
+    kino_netlog.mark(request.scope, uid, "s", h, i,
+                     lambda: (W.dirs.name(uid), os.path.basename(v["name"]), h))
     return FileResponse(v["path"], media_type=mt, headers={"Cache-Control": "private, max-age=3600"})
 
 
@@ -1837,9 +1840,13 @@ except AttributeError:
     app.add_event_handler("startup", _resume_after_restart)
     app.add_event_handler("startup", _start_home_net)
 
+# Журнал з'єднань (швидкість віддачі, підвисання) — окрема база поруч із основною; див. kino_netlog.py
+kino_netlog.install(app, os.getenv("KINO_NETLOG_DB",
+                                   os.path.join(os.path.dirname(os.path.abspath(core.DB_PATH)), "kino-net.db")))
+
 
 @app.get("/kino/m/{tok}/{iid:int}/{n:int}/{name}")
-async def kino_media(tok: str, iid: int, n: int, name: str):
+async def kino_media(request: Request, tok: str, iid: int, n: int, name: str):
     uid = media_uid(tok, iid)
     ext = os.path.splitext(name)[1]
     if uid is None or not RE_FILE.match(name) or ext not in MEDIA_TYPES or n < 0:
@@ -1861,6 +1868,9 @@ async def kino_media(tok: str, iid: int, n: int, name: str):
                 text = master_named(it, f, fh.read(), os.path.dirname(path))
             return Response(text, media_type=MEDIA_TYPES[ext], headers={"Cache-Control": "private, no-cache"})
     cache = "private, max-age=86400" if ext in (".m4s", ".mp4") else "private, no-cache"
+    if ext in (".m4s", ".mp4"):
+        kino_netlog.mark(request.scope, uid, "k", iid, n,
+                         lambda: (W.dirs.name(uid), it["title"], primary_id(iid, n)))
     return FileResponse(path, media_type=MEDIA_TYPES[ext], headers={"Cache-Control": cache})
 
 
@@ -2166,6 +2176,7 @@ async def kino_api_versions(request: Request, iid: int, n: int):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
+    (25, "2.14", ["Якщо шматок відео раптом майже перестає вантажитися, а запас закінчується, програма відкриває нове з'єднання й пробує ще раз. Повільний інтернет це не пришвидшить."]),
     (24, "2.13", ["Фільм підвантажується далі наперед (до 3 хвилин замість 50 секунд; що «важчий» файл, то менше), тож короткі просадки інтернету менше заважають. Для великих 4K-файлів запас майже не змінився.",
                   "У меню ⚙ видно швидкість інтернету, а коли він не встигає за фільмом, програма підкаже."]),
     (23, "2.12", ["Панель і меню в плеєрі стали прозорішими: кадр видно крізь них."]),
@@ -2514,6 +2525,7 @@ async def kino_ws(ws: WebSocket, iid: int, n: int):
         await ws.close(code=4403)
         return
     await ws.accept()
+    kino_netlog.hint(uid, client_ip(ws), ws.headers.get("user-agent", ""))     # програма тут називає свою версію
     # Версії фільму з однаковою тривалістю (4K/1080p) — одна кімната: ключ = найменший id групи.
     await room_session(ws, uid, (primary_id(iid, n), n), live=True, solo=ws.query_params.get("solo") == "1")
 
@@ -2530,6 +2542,7 @@ async def kino_seed_ws(ws: WebSocket, h: str, i: int):
         await ws.close(code=4403)
         return
     await ws.accept()
+    kino_netlog.hint(uid, client_ip(ws), ws.headers.get("user-agent", ""))
     await room_session(ws, uid, ("s" + h, i), live=False, solo=ws.query_params.get("solo") == "1")
 
 
@@ -2557,12 +2570,12 @@ def roomlog(iid: int, n: int, uid: int, t: str, pos: float) -> None:
 _cids = itertools.count(1)
 
 
-_DIAG_KINDS = ("stall", "jump", "nosound", "seek", "hole")
+_DIAG_KINDS = ("stall", "jump", "nosound", "seek", "hole", "cant", "reconnect")
 _DIAG_NUM = r"[0-9]{1,6}(?:\.[0-9])?"
 _DIAG_BUF = re.compile(rf"{_DIAG_NUM}-{_DIAG_NUM}(?:\|{_DIAG_NUM}-{_DIAG_NUM}){{0,5}}")
 _DIAG_FRAMES = re.compile(r"[0-9]{1,9}/[0-9]{1,9}")
 _DIAG_HLS = re.compile(r"[A-Za-z0-9/:.\-]{1,24}")
-_DIAG_WHY = re.compile(r"[A-Za-z0-9_\-]{0,20}")
+_DIAG_WHY = re.compile(r"[A-Za-z0-9_\- /]{0,48}")   # пробіл і / — «buf x1/7s»; 48 — довгі назви помилок
 _diag_last_http: dict[int, float] = {}
 
 
@@ -2576,14 +2589,18 @@ def diag_num(x, lo: float = -99999.0, hi: float = 99999.0) -> float:
         return 0.0
 
 
+def why_text(d) -> str:
+    w = d.get("w")
+    return w if isinstance(w, str) and _DIAG_WHY.fullmatch(w) else ""
+
+
 def diag_text(d) -> str | None:
     """Хвіст рядка журналу «kino diag» з даних плеєра. Усе, що не число чи не з білого списку символів, відкидається
     (ні \\n, ні керівних символів у журнал не потрапить); довжина ≤ 200. None — тип невідомий."""
     if not isinstance(d, dict) or d.get("k") not in _DIAG_KINDS:
         return None
     k = d["k"]
-    w = d.get("w")
-    why = w if isinstance(w, str) and _DIAG_WHY.fullmatch(w) else ""
+    why = why_text(d)
     secs, pos = diag_num(d.get("v")), int(diag_num(d.get("pos"), 0, 86400))
     if k in ("stall", "seek") and "b" in d:           # подія зависання: з буфером і кадрами
         buf = d.get("b")
@@ -2601,6 +2618,10 @@ def diag_text(d) -> str | None:
         if why:
             out += f" ({why})"
         return out[:200]
+    if k == "reconnect":                              # сторож програми кинув повільне з'єднання: v — запас, w — швидкість
+        return f"reconnect буфер {max(0.0, secs):.1f}с ({why}) на {pos}с"[:200]
+    if k == "cant":                                   # пристрій не показує відео: v — код помилки Media3
+        return f"cant {int(secs)} ({why}) на {pos}с"[:200]
     return f"{k} {secs:+.1f}с ({why}) на {pos}с"[:200]
 
 
@@ -2616,7 +2637,11 @@ def diag_log(uid: int, iid, n, ua: str, d) -> bool:
         core.db.set_meta(dkey, int(core.db.meta(dkey) or 0) + 1)
     dev = "ТВ" if "kinotv" in ua.lower() or "okhttp" in ua.lower() else ("телефон" if "Mobile" in ua else "ПК")
     nick = re.sub(r"[\x00-\x1f\x7f\u2028\u2029]", " ", str(W.dirs.name(uid)))[:32]     # нік — теж у журнал: без переносів рядка
+    ver = re.search(r"KinoTV/[0-9]{1,3} v([0-9]{1,4})(?![0-9])", ua)      # версію програми шле з 2.14
+    if ver:
+        dev += f" v{ver.group(1)}"
     core.log.warning("kino diag k%s/%s %s %s %s", iid, n, nick, dev, tail)
+    kino_netlog.diag(uid, iid, n, d["k"], diag_num(d.get("v")), why_text(d), primary_id)
     return True
 
 

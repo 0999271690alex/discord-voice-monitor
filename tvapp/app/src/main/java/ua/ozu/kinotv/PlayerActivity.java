@@ -180,6 +180,7 @@ public class PlayerActivity extends Activity {
     // Звук: спершу вбудований розкодовувач пристрою; не вміє (AC3/E-AC3/DTS на багатьох телефонах) — програмний
     // (FFmpeg) у самій програмі. Рядок «Нема звуку?» в меню ⚙ — коли пристрій каже «вмію», а звуку нема: тоді лише FFmpeg.
     private boolean ffFirst;
+    private final SlowGuard guard = new SlowGuard();
 
     // ── Панель керування й меню ─────────────────────────────────────────────
     // Панель — res/layout/exo_player_control_view.xml (показ, сховання й медіаклавіші — Media3).
@@ -425,7 +426,11 @@ public class PlayerActivity extends Activity {
                 .setEnableDecoderFallback(true);
         ExoPlayer.Builder builder = new ExoPlayer.Builder(this, rf)
                 .setSeekBackIncrementMs(SEEK_BACK_MS)
-                .setSeekForwardIncrementMs(SEEK_FWD_MS);
+                .setSeekForwardIncrementMs(SEEK_FWD_MS)
+                // шматки HLS — через сторожа «завмерлого» з'єднання (SlowGuard), решта — як стандартно
+                .setMediaSourceFactory(new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
+                        .setDataSourceFactory(guard.sources(new androidx.media3.datasource.DefaultDataSource.Factory(this)))
+                        .setLoadErrorHandlingPolicy(guard.errorPolicy()));
         // Запас наперед — до 3 хв замість 50 с, щоб короткі просадки інтернету не зупиняли фільм. Межа памʼяті в байтах
         // стандартна, але тепер і звичайний 1080p доходить до неї, тож памʼяті йде більше, ніж раніше.
         // (4K і так доходив до цієї межі). На слабких пристроях (купа менша за 192 МБ) лишаємо стандартний запас
@@ -863,12 +868,18 @@ public class PlayerActivity extends Activity {
                     && SystemClock.elapsedRealtime() - seekedAt > SEEK_GRACE_MS)
                 stalls.add(SystemClock.elapsedRealtime());
             prevState = state;
-            if (state == Player.STATE_BUFFERING && !jumpedRecently() && !ignoring() && player.getPlayWhenReady())
+            if (state == Player.STATE_BUFFERING && !jumpedRecently() && !ignoring() && player.getPlayWhenReady()) {
                 bufFrom = SystemClock.elapsedRealtime();
+                bufBytes = guard.total();
+            }
             if (state == Player.STATE_READY) {
                 if (bufFrom > 0) {
                     double w = (SystemClock.elapsedRealtime() - bufFrom) / 1000.0;
-                    if (w > 0.3) { stallN++; stallSec += w; }        // у журнал — підсумком, раз на хвилину
+                    if (w > 0.3) {                                   // у журнал — підсумком, раз на хвилину
+                        stallN++;
+                        stallSec += w;
+                        stallBytes += guard.total() - bufBytes;
+                    }
                 }
                 bufFrom = 0;
                 errTries = 0;
@@ -1247,6 +1258,7 @@ public class PlayerActivity extends Activity {
             if (player.isPlaying()) savePos(false);
             flushStalls();
             if (problem) return;                                 // на екрані повідомлення — кімнату не доганяємо
+            checkSlow();
             updateSkip();
             checkHint();
             // Панель керування інколи лишалась на екрані під час перегляду (і закривала «Пропустити заставку») — ховаємо самі
@@ -1539,6 +1551,7 @@ public class PlayerActivity extends Activity {
     private long bufFrom, lastDiag;
     private int stallN;                    // скільки разів чекали довантаження з минулого звіту
     private double stallSec;               // і скільки секунд разом
+    private long bufBytes, stallBytes;     // байти шматків: на початку чекання і за всі чекання
     private long stallFrom = SystemClock.elapsedRealtime();   // з якого моменту рахуємо
 
     private boolean diag(String kind, double val, String why) {
@@ -1550,13 +1563,33 @@ public class PlayerActivity extends Activity {
         return true;
     }
 
-    /** Частота зависань: не більше одного «stall» на хвилину — v = секунд чекали разом, w = «buf xN/Ms». */
+    private int slowKbit = -1;             // кинули повільне з'єднання, а в журнал ще не написали
+    private double slowBuf;
+
+    /** Шматок ледь крапає, а запас тане — сторож кидає з'єднання; у журнал: запас і швидкість тоді. */
+    private void checkSlow() {
+        double ahead = player.getTotalBufferedDuration() / 1000.0;
+        int kbit = guard.check(ahead, filmMbit);
+        if (kbit >= 0) {
+            slowKbit = kbit;
+            slowBuf = ahead;
+            android.util.Log.w("KinoTV", "slow segment dropped: " + kbit + " kbit/s, buffer " + Math.round(ahead) + " s");
+        }
+        if (slowKbit >= 0 && diag("reconnect", slowBuf, slowKbit + "k")) slowKbit = -1;
+    }
+
+    /** Частота зависань: не більше одного «stall» на хвилину — v = секунд чекали разом,
+     *  w = «buf xN/Ms Kk Bs»: K — з якою швидкістю (кбіт/с) ішли шматки, поки чекали; B — запас зараз, с.
+     *  Роздачі (не HLS) — без швидкості. */
     private void flushStalls() {
         long now = SystemClock.elapsedRealtime();
         if (stallN == 0) { stallFrom = now; return; }           // вікно рахуємо від першого зависання, а не від старту
         if (lastStallSent > 0 && now - lastStallSent < 60_000) return;
         long win = Math.max(1, (now - stallFrom) / 1000);
-        if (!diag("stall", stallSec, "buf x" + stallN + "/" + win + "s")) return;   // не пішло — спробуємо в наступному tick
+        String speed = seed != null || stallSec <= 0 ? "" : " " + Math.round(stallBytes * 8 / stallSec / 1000) + "k";
+        if (!diag("stall", stallSec, "buf x" + stallN + "/" + win + "s" + speed
+                + " " + player.getTotalBufferedDuration() / 1000 + "s")) return;   // не пішло — спробуємо в наступному tick
+        stallBytes = 0;
         lastStallSent = now;
         stallFrom = now;
         stallN = 0;

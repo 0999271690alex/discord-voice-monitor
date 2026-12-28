@@ -15,6 +15,7 @@ import time
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+import kino_netlog
 import kinoweb as K
 from web import app, core
 
@@ -182,7 +183,7 @@ def ffmpeg_args(path: str, kf: float, audio: dict | None, vcodec: str) -> list[s
 
 
 @app.get("/kino/sw/{tok}/{h}/{i:int}/live.mp4")
-async def seedweb_stream(tok: str, h: str, i: int, t: float = 0, a: int | None = None, c: str = ""):
+async def seedweb_stream(request: Request, tok: str, h: str, i: int, t: float = 0, a: int | None = None, c: str = ""):
     uid = K.media_uid(tok, "w" + h) if HASH.fullmatch(h) else None
     v = await _video(uid, h, i)
     if not v:
@@ -217,6 +218,8 @@ async def seedweb_stream(tok: str, h: str, i: int, t: float = 0, a: int | None =
             if _live.get(key) is proc:
                 _live.pop(key, None)
 
+    kino_netlog.mark(request.scope, uid, "w", h, i,
+                     lambda: (W.dirs.name(uid), os.path.basename(v["name"]), h))
     # Accept-Ranges: none — щоб браузер не просив «шматок з середини» (потік з нуля щоразу; перемотує наш плеєр)
     return StreamingResponse(body(), media_type="video/mp4",
                              headers={"Accept-Ranges": "none", "Cache-Control": "no-store"})
