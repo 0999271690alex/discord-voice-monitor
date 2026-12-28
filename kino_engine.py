@@ -446,6 +446,7 @@ def watch_handover(db, iid: int) -> None:
         rest = version_cluster(others[0], others)           # група без видаленої (ланцюжок міг розірватись)
         ids = [r["id"] for r in rest]
         watch_sync(db, min(ids), ids + [iid], latest_wins=True)
+        db.x("UPDATE OR IGNORE kino_rate SET item_id=? WHERE item_id=? AND n=-1", (min(ids), iid))   # оцінки фільму — теж
     except Exception:  # noqa: BLE001
         log.exception("kino: watch_handover %s", iid)
 

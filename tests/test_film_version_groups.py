@@ -24,7 +24,8 @@ class Database:
             "CREATE TABLE kino_items (id INTEGER PRIMARY KEY, guild_id INTEGER, kind TEXT, tmdb_id INTEGER, "
             "state TEXT, meta TEXT);"
             "CREATE TABLE kino_watch (uid INTEGER, item_id INTEGER, n INTEGER, pos REAL, dur REAL, ts INTEGER, "
-            "seen TEXT, PRIMARY KEY(uid, item_id, n));")
+            "seen TEXT, PRIMARY KEY(uid, item_id, n));"
+            "CREATE TABLE kino_rate (item_id INTEGER, n INTEGER, uid INTEGER, score INTEGER, ts INTEGER, PRIMARY KEY(item_id, n, uid));")
 
     def q(self, sql, params=()):
         return self.c.execute(sql, params).fetchall()
@@ -316,7 +317,8 @@ class ContinueCardsTests(unittest.TestCase):
         K = SimpleNamespace(
             done_sql=lambda a="w": "0", item=lambda i: (self.db.q("SELECT * FROM kino_items WHERE id=?", (i,)) or [None])[0],
             version_group=self.k.version_group, movie_n=self.k.movie_n, is_done=self.k.is_done,
-            meta_of=self.k.meta_of, ep_label=lambda f, n: "", poster_html=lambda it, c="": "", fmt_time=lambda s: str(int(s)))
+            meta_of=self.k.meta_of, ep_label=lambda f, n: "", poster_html=lambda it, c="": "", fmt_time=lambda s: str(int(s)),
+            for_viewer=lambda it: it)                    # швидкий шлях; повільний — test_slow_version.py
         ns = {"core": SimpleNamespace(db=self.db), "K": K, "esc": str, "on_tv": lambda: False,
               "kino_engine": SimpleNamespace(group_key=lambda it: it["id"]), "_next_up": lambda *a: [],
               "_hide_form": lambda iid, title: ""}

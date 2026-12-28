@@ -68,7 +68,7 @@ class FilmVersionsTests(unittest.TestCase):
         self.db.add(2, 1, "movie", 7, "ready", '<bad "title">',
                     {"files": [{"width": 3840, "height": 1608}]})
         result = self.render(current)
-        self.assertIn('href="/kino/2"', result)
+        self.assertIn('href="/kino/2?exact=1"', result)      # свідомий вибір — повільний шлях не підмінить
         self.assertIn("4K", result)
         self.assertNotIn('<bad', result)
 

@@ -810,7 +810,8 @@ def _continue_html(uid: int, *, show_next: bool = False) -> str:
         ep = K.ep_label(f, w["n"]) + " · " if it["kind"] == "series" else ""
         pct = int(100 * w["pos"] / w["dur"]) if w["dur"] else 0
         shown.add(kino_engine.group_key(it))
-        cards.append((w["ts"], f'<div class="kn-cw"><a class="kn-cont" href="/kino/{it["id"]}?n={w["n"]}" data-iid="{it["id"]}" data-n="{w["n"]}">{K.poster_html(it, "mini")}'
+        go = K.for_viewer(it)["id"]                    # повільний шлях: легша версія замість 4K (прогрес спільний)
+        cards.append((w["ts"], f'<div class="kn-cw"><a class="kn-cont" href="/kino/{go}?n={w["n"]}" data-iid="{go}" data-n="{w["n"]}">{K.poster_html(it, "mini")}'
                      f'<span class="kn-ct"><b>{esc(it["title"])}</b><span class="kn-cs">{esc(ep)}продовжити з {K.fmt_time(w["pos"])}</span>'
                      f'<span class="bar k-thin"><i class="w{pct}"></i></span></span></a>{_hide_form(it["id"], it["title"])}</div>'))
     if show_next or on_tv():
@@ -912,7 +913,8 @@ def live_rooms(uid: int) -> list[dict]:
                 continue
             f = next((x for x in K.meta_of(it).get("files", []) if x["n"] == n), {})
             ws = core.db.q("SELECT MAX(dur) d FROM kino_watch WHERE item_id=? AND n=?", (a, n))
-            d.update(it=it, iid=a, href=f"/kino/{a}?n={n}", dur=f.get("duration") or (ws[0]["d"] if ws else 0) or 0)
+            go = K.for_viewer(it)["id"]                # повільний шлях: легша версія, кімната та сама
+            d.update(it=it, iid=go, href=f"/kino/{go}?n={n}", dur=f.get("duration") or (ws[0]["d"] if ws else 0) or 0)
             if it["kind"] == "series":
                 name = _ep_name(it, f)
                 d["ep"] = (K.ep_label(f, n), f"«{name}»" if name else "")
@@ -2713,7 +2715,8 @@ def film_versions(it) -> str:
             result.append(f'<span class="kn-version kn-version-current" aria-current="page"{title}>'
                           f'{esc(caption)} <small>{status}</small></span>')
         else:
-            href = f'/kino/{row["id"]}' if state == "ready" else f'/kino/manage/{row["id"]}'
+            # ?exact=1 — цю версію вибрали самі: повільному шляху її не підмінятимуть (kinoweb.kino_film)
+            href = f'/kino/{row["id"]}?exact=1' if state == "ready" else f'/kino/manage/{row["id"]}'
             ready = ' class="kn-vready"' if state == "ready" else ""    # на ТВ «Готово» не показуємо — місця в банері мало
             result.append(f'<a class="kn-version kn-btn kn-ghost" href="{href}"{title}>'
                           f'{esc(caption)} <small{ready}>{status}</small></a>')
@@ -3257,7 +3260,7 @@ def _history_tv(rows: list, who_f: str, uid: int, pills: str) -> str:
         g = days.setdefault(day, {}).setdefault((r["item_id"], r["n"]), {"r": r, "who": []})
         g["who"].append(r)
     today = dt.datetime.now(core.TZ).date()
-    full: dict = {}                                    # iid → повний запис (серії для «Далі»)
+    full: dict = {}                                    # iid → повний запис (версії фільму, серії для «Далі»)
     first = True
     ridx = 0
     for day in sorted(days, reverse=True)[:45]:
@@ -3279,7 +3282,10 @@ def _history_tv(rows: list, who_f: str, uid: int, pills: str) -> str:
             if not ready:                              # прибрали з кінозалу: OK → пошук за назвою (можна додати знову)
                 href, play, act, cls = "/kino/find?" + urlencode({"q": r["title"]}), "", "Прибрали", " kn-gone"
             elif mine and not _hdone(mine):
-                play, act, cls = f'data-iid="{iid}" data-n="{n}"', f"з {K.fmt_time(mine['pos'] or 0)}", " kn-go"
+                it = full.get(iid) or full.setdefault(iid, K.item(iid))
+                go = K.for_viewer(it)["id"] if it else iid        # повільний шлях: легша версія замість 4K
+                href, play = f"/kino/{go}?n={n}", f'data-iid="{go}" data-n="{n}"'
+                act, cls = f"з {K.fmt_time(mine['pos'] or 0)}", " kn-go"
                 icon = bico("play")
             elif mine and r["kind"] == "series":
                 it = full.get(iid) or full.setdefault(iid, K.item(iid))

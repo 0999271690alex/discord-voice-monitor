@@ -9,6 +9,26 @@ function kinoSeekSteps(seekBy) {
   return move;
 }
 
+// Гучність і «без звуку» — одні на всі плеєри сайту: kino-vol (0…1) і kino-muted. Зберігаємо лише те, що змінила людина:
+// власне відновлення теж дає volumechange, але стан тоді збігається з тим, що ми щойно виставили.
+// native — плеєр зі стандартними кнопками браузера: на телефоні в них нема повзунка, тож гучність там не занижуємо.
+function kinoVolume(v, native) {
+  function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function put(k, x) { try { localStorage.setItem(k, x); } catch (e) {} }
+  var x = parseFloat(get('kino-vol')), off = get('kino-muted') === '1';
+  x = isFinite(x) ? Math.max(0, Math.min(1, x)) : 1;
+  if (x === 0) {                                      // повзунок у нулі — це «без звуку», а не тиша, яку нема чим повернути
+    x = 1; off = true; put('kino-vol', '1'); put('kino-muted', '1');
+  }
+  if (!(native && window.matchMedia && matchMedia('(pointer: coarse)').matches)) v.volume = x;
+  v.muted = off;
+  var vol = v.volume, muted = v.muted;                // iPhone гучність не міняє: памʼятаємо справжню, а не бажану
+  v.addEventListener('volumechange', function () {
+    if (v.volume !== vol) { vol = v.volume; put('kino-vol', String(vol)); }
+    if (v.muted !== muted) { muted = v.muted; put('kino-muted', muted ? '1' : '0'); }
+  });
+}
+
 (function () {
   // смуга фільму: колір постера (CSP не дає inline-стилів — ставимо змінну з JS)
   var hero = document.getElementById('khero');
@@ -255,6 +275,7 @@ function kinoSeekSteps(seekBy) {
     return;
   }
   var v = document.getElementById('kv');
+  if (v) kinoVolume(v, true);
   var src = kp.dataset.src, iid = +kp.dataset.iid, n = +kp.dataset.n;
   var dur0 = +kp.dataset.dur, resume = +kp.dataset.resume, me = kp.dataset.me, nextN = kp.dataset.next;
   // Автоматичний перехід кімнати починає наступну серію спочатку, а не зі збереженої особистої позиції.
@@ -267,6 +288,22 @@ function kinoSeekSteps(seekBy) {
       history.replaceState(history.state, '', pageUrl.pathname + pageUrl.search + pageUrl.hash);
     }
   } catch (x) {}
+  // Вийшли з повного екрана після зміни серії без переходу — сторінку перезавантажили (див. leftFs): стаємо на те саме місце.
+  var fsBack = null;
+  try {
+    fsBack = JSON.parse(sessionStorage.getItem('kino-fs-back') || 'null');
+    sessionStorage.removeItem('kino-fs-back');
+  } catch (x) {}
+  if (fsBack && (fsBack.u !== location.pathname + location.search || !(Date.now() - fsBack.at < 30000))) fsBack = null;
+  if (fsBack && fsBack.t > 0) resume = fsBack.t;
+  var rejoinPlay = !!(fsBack && fsBack.play);   // сам у кімнаті: сервер її вже забув і створить з нашого hello — «грає», не пауза
+  // Серія без виходу з повного екрана (swapEpisode унизу):
+  var switching = null;               // адреса серії, яку саме вантажимо в той самий <video>
+  var switchHref = '';                // вона ж для звичайного переходу, якщо в плеєрі не вийде
+  var epGen = 0;                      // номер серії в плеєрі: відповіді й таймери попередньої відкидаються
+  var switched = false;               // решта сторінки вже від іншої серії — після повного екрана перезавантажити
+  var shownUrl = location.pathname + location.search;   // адреса серії, що зараз у плеєрі
+  var nextTimer = 0;                  // відлік «Наступна серія за 5 секунд»
   var over = document.getElementById('kover'), overText = document.getElementById('kovertext');
   var goBtn = document.getElementById('kgo'), toastEl = document.getElementById('ktoast');
   var aSel = document.getElementById('kaudio'), sSel = document.getElementById('ksubs');
@@ -431,25 +468,35 @@ function kinoSeekSteps(seekBy) {
       if (d && d.frag && h === hls && typeof d.frag.sn === 'number') lastFrag = 'F' + d.frag.sn;
     });
   }
-  if (window.Hls && window.Hls.isSupported()) {
-    startHls(src, resume);
-  } else if (nativeHls) {
-    v.src = src;
-    v.addEventListener('loadedmetadata', function () { if (resume > 0 && !st) v.currentTime = resume; pickAudio(); }, { once: true });
-  } else {
-    toast('Браузер не вміє HLS — відкрий у VLC');
+  function attach() {                   // джерело поточної серії: і на щойно відкритій сторінці, і після зміни серії в плеєрі
+    if (window.Hls && window.Hls.isSupported()) {
+      startHls(src, resume);
+    } else if (nativeHls) {
+      v.src = src;
+      v.addEventListener('loadedmetadata', function () { if (resume > 0 && !st) v.currentTime = resume; pickAudio(); }, { once: true });
+    } else {
+      toast('Браузер не вміє HLS — відкрий у VLC');
+    }
   }
+  attach();
 
   // озвучка й субтитри (запам'ятовуємо вибір для фільму)
-  var aKey = 'kino-a-' + iid, sKey = 'kino-s3-' + iid;   // s3: порядок доріжок змінено (Forced першим) — старі збережені номери не підходять
-  if (aSel.options.length < 2) aSel.parentNode.hidden = true;
-  if (sSel.options.length < 2) sSel.parentNode.hidden = true;
+  var aKey, sKey, aNameKey, sNameKey;
+  function prefKeys() {
+    aKey = 'kino-a-' + iid; sKey = 'kino-s3-' + iid;     // s3: порядок доріжок змінено (Forced першим) — старі збережені номери не підходять
+    aNameKey = 'kino-a2-' + iid; sNameKey = 'kino-s4-' + iid;
+  }
+  prefKeys();
+  function showSels() {
+    aSel.parentNode.hidden = aSel.options.length < 2;
+    sSel.parentNode.hidden = sSel.options.length < 2;
+  }
+  showSels();
   function setAudio(i) {
     if (hls) { if (hls.audioTracks.length > i) hls.audioTrack = i; }
     else if (v.audioTracks) { for (var k = 0; k < v.audioTracks.length; k++) v.audioTracks[k].enabled = (k === i); }
   }
   // Озвучку теж зберігаємо НАЗВОЮ (kino-a2-), а не номером: порядок доріжок у серіях різний. Запасний підбір не перезаписує збережене.
-  var aNameKey = 'kino-a2-' + iid;
   function audioLabel(i) { var o = aSel.querySelector('option[value="' + i + '"]'); return o ? o.textContent : ''; }
   function audioFind(name) {                     // та сама назва → та сама без «| студія» → та сама мова
     if (!name) return null;
@@ -479,7 +526,7 @@ function kinoSeekSteps(seekBy) {
   });
   // Вибір субтитрів зберігаємо НАЗВОЮ доріжки, а не номером: у серіалу набір і порядок доріжок різний від серії до серії
   // (k8: у с.1 №2 — «English · Forced», в інших — «Українська · Full»), і номер вмикав то повні, то майже порожні «Forced».
-  var sNameKey = 'kino-s4-' + iid, subsWant = -1;
+  var subsWant = -1;
   function subsLabel(i) { var o = sSel.querySelector('option[value="' + i + '"]'); return o ? o.textContent : ''; }
   function subsFind(name) {                      // та сама назва → та сама без «| студія» → та сама мова, повні раніше за Forced
     if (!name) return null;
@@ -499,17 +546,20 @@ function kinoSeekSteps(seekBy) {
     subsWant = i;
     for (var k = 0; k < v.textTracks.length; k++) v.textTracks[k].mode = (k === i) ? 'showing' : 'disabled';
   }
-  var sSaved = null;
-  try {
-    sSaved = localStorage.getItem(sNameKey);
-    if (sSaved === null) {                       // старий запис номером (s3) — переводимо в назву один раз
-      var old = localStorage.getItem(sKey);
-      if (old !== null && sSel.querySelector('option[value="' + old + '"]')) { sSaved = +old >= 0 ? subsLabel(old) : ''; localStorage.setItem(sNameKey, sSaved); }
-    }
-  } catch (x) {}
-  var sPick = sSaved ? subsFind(sSaved) : null;
-  if (sPick !== null) sSel.value = sPick;
-  setSubs(+sSel.value);
+  function pickSubs() {
+    var sSaved = null;
+    try {
+      sSaved = localStorage.getItem(sNameKey);
+      if (sSaved === null) {                       // старий запис номером (s3) — переводимо в назву один раз
+        var old = localStorage.getItem(sKey);
+        if (old !== null && sSel.querySelector('option[value="' + old + '"]')) { sSaved = +old >= 0 ? subsLabel(old) : ''; localStorage.setItem(sNameKey, sSaved); }
+      }
+    } catch (x) {}
+    var sPick = sSaved ? subsFind(sSaved) : null;
+    if (sPick !== null) sSel.value = sPick;
+    setSubs(+sSel.value);
+  }
+  pickSubs();
   v.textTracks.addEventListener && v.textTracks.addEventListener('change', function () {
     var on = -1;
     for (var k = 0; k < v.textTracks.length; k++) if (v.textTracks[k].mode === 'showing' && sSel.querySelector('option[value="' + k + '"]')) on = k;
@@ -554,13 +604,20 @@ function kinoSeekSteps(seekBy) {
   // заставка серіалу: сервер знайшов однаковий звук на початку серій — пропонуємо перескочити
   // (у кімнаті це звичайна перемотка, тож перескакують усі разом)
   var skipBtn = document.getElementById('kskip');
-  var intro = (kp.dataset.intro || '').split(',').map(Number);
-  if (skipBtn && intro.length === 2 && intro[1] > intro[0]) {
+  var intro = null;                     // [звідки, до] заставки поточної серії
+  function readIntro() {
+    var x = (kp.dataset.intro || '').split(',').map(Number);
+    intro = x.length === 2 && x[1] > x[0] ? x : null;
+  }
+  readIntro();
+  if (skipBtn) {
     v.addEventListener('timeupdate', function () {
+      if (!intro) return;
       var t = v.currentTime;
       skipBtn.hidden = !(t >= intro[0] - 1 && t < intro[1] - 1);
     });
     skipBtn.addEventListener('click', function () {
+      if (!intro) return;
       v.currentTime = intro[1];
       skipBtn.hidden = true;
       if (v.paused) v.play();
@@ -596,27 +653,29 @@ function kinoSeekSteps(seekBy) {
   });
 
   // наступна серія: кнопка з'являється на титрах (останні ~40–90 с)
-  var nextBtn = document.getElementById('knext');
-  if (nextBtn) {
-    v.addEventListener('timeupdate', function () {
-      var d = isFinite(v.duration) && v.duration > 0 ? v.duration : dur0;
-      // сервер знайшов титри (однакова музика в кінці серій) — з них; ні — останні ~40–90 с
-      var from = +kp.dataset.outro || d - Math.min(90, Math.max(40, d * 0.025));
-      nextBtn.hidden = !(d > 120 && v.currentTime >= from - 1 && !v.ended);
-    });
-    nextBtn.addEventListener('click', function () { save(true); });
-  }
+  var nextBtn = document.getElementById('knext'), nextEl = nextBtn;   // nextEl — та сама кнопка на всі серії в плеєрі
+  v.addEventListener('timeupdate', function () {
+    if (!nextBtn) return;
+    var d = isFinite(v.duration) && v.duration > 0 ? v.duration : dur0;
+    // сервер знайшов титри (однакова музика в кінці серій) — з них; ні — останні ~40–90 с
+    var from = +kp.dataset.outro || d - Math.min(90, Math.max(40, d * 0.025));
+    nextBtn.hidden = !(d > 120 && v.currentTime >= from - 1 && !v.ended);
+  });
+  if (nextBtn) nextBtn.addEventListener('click', function () { save(true); });
   document.querySelectorAll('.k-nextcard').forEach(function (c) {   // праворуч (ТБ/ПК) і під плеєром (телефон)
     c.addEventListener('click', function () { save(true); });
   });
   // ⏭ системна «наступна»: клавіша на клавіатурі, кнопка в медіапанелі браузера/Windows і на екрані блокування
   // телефону — працює й у браузерному повному екрані, куди сайт своїх кнопок додати не може
-  var nextHref = kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : '');
-  if (nextHref && 'mediaSession' in navigator) {
+  function nextHrefNow() { return kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : ''); }
+  function bindNextTrack() {
+    if (!('mediaSession' in navigator)) return;
+    var href = nextHrefNow();
     try {
-      navigator.mediaSession.setActionHandler('nexttrack', function () { goEpisode(nextHref); });
+      navigator.mediaSession.setActionHandler('nexttrack', href ? function () { goEpisode(href); } : null);
     } catch (e) {}
   }
+  bindNextTrack();
 
   // ⧉ Поверх інших програм (картинка в картинці): Chrome/Edge — requestPictureInPicture, Safari — webkit
   var pipBtn = document.getElementById('kpip');
@@ -668,12 +727,13 @@ function kinoSeekSteps(seekBy) {
       if (v.paused) { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); } else v.pause();
     }
   }, true);
-  if ('mediaSession' in navigator) {                    // назва у віконці, шторці й на екрані блокування
+  function mediaTitle(ttl) {                            // назва у віконці, шторці й на екрані блокування
+    if (!('mediaSession' in navigator)) return;
     try {
-      var ttl = (document.querySelector('.k-hero h1, .k-h1') || {}).textContent || document.title;
       if (window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: ttl.trim(), artist: 'Кінозал' });
     } catch (e) {}
   }
+  mediaTitle((document.querySelector('.k-hero h1, .k-h1') || {}).textContent || document.title);
 
   // наступна серія
   var autoNextRequested = false, autoNextMoving = false, autoNextTimer = 0;
@@ -682,19 +742,21 @@ function kinoSeekSteps(seekBy) {
     send({ t: 'auto_next' });
     if (attempt >= 6) {
       autoNextRequested = false;
-      var fb = kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : '');
+      var fb = nextHrefNow();
       if (fb) {                                          // запасний варіант: сервер відмовив — йдемо самі, як без «разом»
         toast('Не вдалося перейти разом. Наступна серія за 5 секунд…');
-        setTimeout(function () { if (v.ended && !autoNextMoving) location.href = fb; }, 5000);
+        clearTimeout(nextTimer);
+        nextTimer = setTimeout(function () { nextTimer = 0; if (v.ended && !autoNextMoving) moveTo(fb); }, 5000);
       } else toast('Не вдалося перейти разом. Наступну серію можна вибрати вручну.');
       return;
     }
     autoNextTimer = setTimeout(function () { requestAutoNext(attempt + 1); }, 2500);
   }
   v.addEventListener('ended', function () {
+    if (switching) return;
     if (rateEl) { rateEl.classList.add('k-pulse'); rateEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
     save(true);
-    var href = kp.dataset.nextHref || (nextN ? '/kino/' + iid + '?n=' + nextN : '');
+    var href = nextHrefNow();
     if (!href) return;
     if (room && followsEpisodes) {
       if (autoNextRequested) return;
@@ -703,7 +765,8 @@ function kinoSeekSteps(seekBy) {
       return;
     }
     toast('Наступна серія за 5 секунд…');
-    setTimeout(function () { location.href = href; }, 5000);
+    clearTimeout(nextTimer);
+    nextTimer = setTimeout(function () { nextTimer = 0; moveTo(href); }, 5000);
   });
 
   // ── Спільний перегляд ─────────────────────────────────────────────────────
@@ -729,7 +792,7 @@ function kinoSeekSteps(seekBy) {
   // у кімнату не шлемо seek/pause/play, підгонка не женеться за кімнатою, поки нове джерело вантажиться.
   // swUntil — «хвіст» після переходу: запізнілі seeking/seeked/play від самого перемикання теж не людські.
   var swBusy = false, swUntil = 0;
-  function swQuiet() { return swBusy || performance.now() < swUntil; }
+  function swQuiet() { return swBusy || !!switching || performance.now() < swUntil; }
   function jump(t, ahead) {
     if (ahead) {
       lead = performance.now() - lastJump < 15000 ? Math.min(lead * 2, 8) : 1;
@@ -756,16 +819,29 @@ function kinoSeekSteps(seekBy) {
     var target = match && Number(match[1]), ep = dest.searchParams.get('n');
     if (!match || ep === null || !/^\d+$/.test(ep) || (+target === iid && +ep === n)) return;
     save(true);
+    var url = dest.pathname + dest.search + dest.hash;
     if (room && send({ t: 'episode_change', iid: +target, n: +ep })) {
-      setTimeout(function () { location.href = dest.pathname + dest.search + dest.hash; }, 150);
-    } else location.href = dest.pathname + dest.search + dest.hash;
+      setTimeout(function () { moveTo(url); }, 150);
+    } else moveTo(url);
   }
+  // Перехід на іншу серію: на весь екран — у тому самому плеєрі, інакше звичайним переходом (як і було).
+  function moveTo(href) {
+    var u;
+    try { u = new URL(href, location.href); } catch (x) { return; }
+    var m = /^\/kino\/(\d+)$/.exec(u.pathname), ep = u.searchParams.get('n');
+    if (isFs() && window.fetch && window.DOMParser && m && /^\d+$/.test(ep || '')) {
+      if (+m[1] !== iid || +ep !== n) swapEpisode(u, +m[1], +ep);
+    } else leave(u.pathname + u.search + u.hash);
+  }
+  var leaving = false;                  // звичайний перехід уже почався — стару сторінку не перезавантажуємо (leftFs)
+  function leave(href) { leaving = true; location.href = href; }
   document.addEventListener('click', function (ev) {
     if (ev.defaultPrevented || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
     var a = ev.target.closest && ev.target.closest('a.k-ep2, a.kn-eprow, a.k-nextcard, a#knext');
-    if (!a || kp.dataset.series !== '1') return;
-    ev.preventDefault();
-    goEpisode(a.href);
+    if (!a) return;
+    if (kp.dataset.series === '1') { ev.preventDefault(); goEpisode(a.href); return; }
+    // фільм із кількох частин: посилання звичайні, і лише кнопка в плеєрі на весь екран веде далі без переходу
+    if (a.id === 'knext' && isFs()) { ev.preventDefault(); save(true); moveTo(a.href); }
   }, true);
   // для нового вигляду (kino2.js): картка кінця серії шле подію всій кімнаті; false — дивишся сам
   window.knRoomSend = function (o) { if (!room || !ws || ws.readyState !== 1) return false; send(o); return true; };
@@ -939,7 +1015,7 @@ function kinoSeekSteps(seekBy) {
     over.hidden = true; blocked = false;
   });
   v.addEventListener('pause', function () {
-    if (swBusy) return;                                 // пауза від самого перемикання джерела — не людська
+    if (swBusy || switching) return;                    // пауза від самого перемикання джерела (чи серії) — не людська
     save(true);
     if (room && st && st.playing && !v.ended) {
       // Смуга Chrome ставить паузу й перемотує майже разом: подія pause приходить, коли currentTime вже НОВИЙ. Без цього
@@ -1047,7 +1123,7 @@ function kinoSeekSteps(seekBy) {
       autoNextMoving = true;
       clearTimeout(autoNextTimer);
       save(true);
-      location.href = '/kino/' + targetIid + '?n=' + targetN + (d.t === 'auto_next' ? '&next_room=1' : '');
+      moveTo('/kino/' + targetIid + '?n=' + targetN + (d.t === 'auto_next' ? '&next_room=1' : ''));
       return;
     }
     if (d.t === 'end') { document.dispatchEvent(new CustomEvent('kn-end', { detail: d })); return; }
@@ -1088,7 +1164,7 @@ function kinoSeekSteps(seekBy) {
     retryTimer = setTimeout(connect, ms);
   }
   function connect() {
-    if (!room || !window.WebSocket) return;
+    if (!room || !window.WebSocket || switching) return;   // поки міняється серія, ні в стару, ні в нову кімнату
     if (ws && ws.readyState <= 1) return;
     drop();
     var s = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/kino/ws/' + iid + '/' + n);
@@ -1096,8 +1172,9 @@ function kinoSeekSteps(seekBy) {
       retry = 0;
       lastMsg = performance.now();
       if (spd) spd.reset();
-      send({ t: 'hello', pos: v.currentTime > 1 ? v.currentTime : resume, playing: !!(st && st.playing),
+      send({ t: 'hello', pos: v.currentTime > 1 ? v.currentTime : resume, playing: !!(st ? st.playing : rejoinPlay),
         auto_next_v1: true, rate_v1: true, speed_v1: !!spd, follow_episodes: followsEpisodes });
+      rejoinPlay = false;
       send({ t: 'ping', c: performance.now() });
       clearInterval(pingTimer);
       pingTimer = setInterval(function () {
@@ -1142,6 +1219,7 @@ function kinoSeekSteps(seekBy) {
     });
   });
   setRoom(room);
+  if (fsBack && fsBack.play && !room) autoPlay();       // сам: після перезавантаження грати далі (у кімнаті це вирішує вона)
 
   // ── Якість: версії одного фільму (файли однакової тривалості). Кнопка є лише коли їх ≥ 2 ──────────────────
   // Перемикання: запам'ятали місце й «грає/пауза», замінили джерело, повернулись на те саме місце. У кімнату нічого не шлемо.
@@ -1179,14 +1257,15 @@ function kinoSeekSteps(seekBy) {
   }
   // Завантажити джерело й дочекатись, що воно стоїть на потрібному місці. cb(true/false)
   function loadAt(url, pos, wantPlay, cb) {
-    var done = false, t0 = performance.now(), poll = 0;
+    var done = false, t0 = performance.now(), poll = 0, gen = epGen;
     function onNativeErr() { end(false); }
     function end(ok) {
       if (done) return;
       done = true;
       clearInterval(poll);
-      swFail = null;
       v.removeEventListener('error', onNativeErr);
+      if (gen !== epGen) return;                          // уже інша серія — це перемикання ні до чого
+      swFail = null;
       cb(ok);
     }
     swFail = function () { end(false); };
@@ -1194,10 +1273,11 @@ function kinoSeekSteps(seekBy) {
     else {
       v.addEventListener('error', onNativeErr);
       v.src = url;
-      v.addEventListener('loadedmetadata', function () { try { if (pos > 0) v.currentTime = pos; } catch (x) {} }, { once: true });
+      v.addEventListener('loadedmetadata', function () { try { if (gen === epGen && pos > 0) v.currentTime = pos; } catch (x) {} }, { once: true });
     }
     if (wantPlay) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
     poll = setInterval(function () {
+      if (gen !== epGen) return end(false);
       if (v.readyState >= (wantPlay ? 3 : 2) && !v.seeking && Math.abs(v.currentTime - pos) < 3) end(true);
       else if (performance.now() - t0 > 25000) end(false);
     }, 150);
@@ -1210,8 +1290,9 @@ function kinoSeekSteps(seekBy) {
     swBusy = true;
     toast('Перемикаю: ' + (verShort(x) || x.label) + '…');
     function finish(play) {
+      var gen = epGen;
       if (play && v.paused) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
-      setTimeout(function () { swBusy = false; swUntil = performance.now() + 1200; }, play ? 500 : 0);
+      setTimeout(function () { if (gen !== epGen) return; swBusy = false; swUntil = performance.now() + 1200; }, play ? 500 : 0);
     }
     loadAt(x.src, pos, wasPlaying, function (ok) {
       if (ok) {
@@ -1232,7 +1313,7 @@ function kinoSeekSteps(seekBy) {
       });
     });
   }
-  function verBuild(list) {
+  function verBuild(list, slow) {       // slow — дивляться не з дому: запамʼятоване 4K тоді саме не вмикаємо
     var ctl = document.querySelector('.k-ctl');
     if (!ctl || verBox) return;
     vers = list;
@@ -1277,7 +1358,6 @@ function kinoSeekSteps(seekBy) {
       verBtn.focus();
       switchTo(verPick(+b.dataset.iid), true);
     });
-    document.addEventListener('click', function (ev) { if (!verMenu.hidden && !verBox.contains(ev.target)) verOpen(false); });
     verBox.addEventListener('keydown', function (ev) {
       var k = ev.key, items = verMenu.querySelectorAll('.k-veritem'), at = Array.prototype.indexOf.call(items, document.activeElement);
       if (k === 'Escape' || k === 'Esc') {
@@ -1298,23 +1378,166 @@ function kinoSeekSteps(seekBy) {
     var saved = null;
     try { saved = localStorage.getItem('kino-ver-' + verPrimary); } catch (e) {}
     var want = saved !== null ? verPick(+saved) : null;
-    if (want && want.iid !== iid) {
+    if (want && want.iid !== iid && !(slow && want.quality === '4K')) {
       switchTo(want, false);
-      setTimeout(function () { if (iid !== want.iid) { try { localStorage.removeItem('kino-ver-' + verPrimary); } catch (e) {} } }, 60000);   // не вдалось — не повторювати щоразу
+      var gen = epGen;
+      setTimeout(function () { if (gen === epGen && iid !== want.iid) { try { localStorage.removeItem('kino-ver-' + verPrimary); } catch (e) {} } }, 60000);   // не вдалось — не повторювати щоразу
     }
   }
-  if (window.fetch) {
+  document.addEventListener('click', function (ev) { if (verMenu && !verMenu.hidden && !verBox.contains(ev.target)) verOpen(false); });
+  function loadVersions() {
+    if (!window.fetch) return;
+    var gen = epGen;
     fetch('/kino/api/versions/' + iid + '/' + n, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
-        if (!d || !d.versions || d.versions.length < 2) return;
+        if (gen !== epGen || !d || !d.versions || d.versions.length < 2) return;
         var list = d.versions.filter(function (x) { return x && typeof x.iid === 'number' && typeof x.src === 'string' && x.src.charAt(0) === '/'; });
         if (list.length < 2) return;
         verPrimary = +d.primary || list[0].iid;
-        verBuild(list);
+        verBuild(list, !!d.slow);
       })
       .catch(function () {});
   }
+  loadVersions();
+  function dropVersions() {             // кнопка «Якість» і перемикання, що могло йти, — від старої серії
+    if (verBox) verBox.remove();
+    verBox = verBtn = verMenu = null; vers = []; verPrimary = 0;
+    swBusy = false; swUntil = 0; swFail = null;
+  }
+
+  // ── Серія без виходу з повного екрана ─────────────────────────────────────────────────────────────
+  // Перехід на нову сторінку браузер завжди закінчує виходом з повного екрана, а назад без кліку не пустить. Тому на весь
+  // екран (наш #kp чи саме відео — кнопкою Chrome, на iPhone — рідний програвач) наступну серію вантажимо в той самий
+  // <video>: дані беремо зі сторінки серії, адресу міняємо через history, кімнату перепідключаємо. Решта сторінки (назва,
+  // опис, список серій, оцінка) лишається від старої, тож після виходу з повного екрана перезавантажуємо її з того самого
+  // місця. Не вдалося — звичайний перехід, як і було.
+  function isFs() {
+    var f = document.fullscreenElement || document.webkitFullscreenElement;
+    return f === kp || f === v || !!v.webkitDisplayingFullscreen;
+  }
+  function autoPlay() {
+    var p = v.play();
+    if (p && p.catch) p.catch(function (e) { if (e && e.name === 'NotAllowedError') toast('Натисни ▶, щоб пустити відео'); });
+  }
+  function swapEpisode(u, toIid, toN) {
+    var url = '/kino/' + toIid + '?n=' + toN;
+    if (switching === url) return;
+    var gen = ++epGen, fromStart = u.searchParams.get('next_room') === '1';
+    save(true);                                           // місце старої серії — поки в плеєрі ще вона
+    switching = url;
+    // стара серія: таймери, кімната (виходимо одразу, щоб не лишити там «привида»), перемикання якості, відео
+    clearTimeout(nextTimer); nextTimer = 0;
+    clearTimeout(autoNextTimer); autoNextRequested = false; autoNextMoving = true;
+    clearTimeout(retryTimer); drop(); st = null; who = [];
+    dropVersions();
+    v.pause();
+    over.hidden = true; blocked = false;
+    if (nextBtn) nextBtn.hidden = true;
+    if (skipBtn) skipBtn.hidden = true;
+    switchHref = u.pathname + u.search + u.hash;
+    var full = function () { if (gen === epGen) { epGen++; leave(switchHref); } };
+    var slow = setTimeout(full, 12000);
+    fetch(url, { credentials: 'same-origin' })
+      .then(function (r) {
+        if (!r.ok || new URL(r.url).pathname !== '/kino/' + toIid) throw new Error('page');
+        return r.text();
+      })
+      .then(function (html) {
+        clearTimeout(slow);
+        if (gen !== epGen) return;
+        var doc = new DOMParser().parseFromString(html, 'text/html'), np = doc.getElementById('kp');
+        // нема плеєра, віддали іншу серію (цієї вже нема) чи H.265, який тут не грає, — звичайний перехід
+        if (!np || np.dataset.iid !== String(toIid) || np.dataset.n !== String(toN) || (np.dataset.hevc === '1' && !hevcOk())) return full();
+        takeEpisode(doc, np, url, fromStart);
+      })
+      .catch(function () { clearTimeout(slow); full(); });
+  }
+  function takeOptions(sel, from) {
+    sel.textContent = '';
+    if (from) [].slice.call(from.options).forEach(function (o) { sel.appendChild(document.importNode(o, true)); });
+  }
+  function takeNext(doc) {              // кнопка «Наступна серія» на плеєрі: ті самі вузли, нові дані
+    var nb = doc.getElementById('knext');
+    if (!nb) { if (nextEl) nextEl.remove(); nextBtn = null; return; }
+    if (!nextEl) {                      // відкрита спершу серія була останньою — кнопки на сторінці ще не було
+      nextEl = document.importNode(nb, true);
+      nextEl.classList.add('kn-nextbtn');                 // те саме, що kino2.js робить із кнопкою сторінки
+      nextEl.textContent = 'Дивитись наступну серію ➜';
+      nextEl.addEventListener('click', function () { save(true); });
+      v.addEventListener('ended', function () { if (nextBtn) nextBtn.hidden = false; });
+    }
+    nextEl.setAttribute('href', nb.getAttribute('href'));
+    nextEl.title = nb.dataset.label ? nb.dataset.label + (nb.dataset.name ? ' · ' + nb.dataset.name : '') : '';
+    nextEl.hidden = true;
+    if (!nextEl.parentNode) kp.insertBefore(nextEl, flies);
+    nextBtn = nextEl;
+  }
+  function takeEpisode(doc, np, url, fromStart) {
+    var nv = doc.getElementById('kv');
+    if (hls) { try { hls.destroy(); } catch (x) {} hls = null; }     // спершу геть старе відео, потім міняємо доріжки
+    history.replaceState(history.state, '', location.pathname + '?n=' + n);       // «Назад» — саме на попередню серію
+    history.pushState(null, '', url);
+    switched = true; shownUrl = url;
+    ['src', 'iid', 'n', 'resume', 'dur', 'hevc', 'next', 'nextHref', 'series', 'intro', 'outro'].forEach(function (k) {
+      if (np.dataset[k] === undefined) delete kp.dataset[k]; else kp.dataset[k] = np.dataset[k];
+    });
+    src = np.dataset.src; iid = +np.dataset.iid; n = +np.dataset.n;
+    dur0 = +np.dataset.dur; nextN = np.dataset.next; resume = fromStart ? 0 : +np.dataset.resume;
+    // субтитри (<track> у відео) і списки озвучки та субтитрів під плеєром — нової серії
+    [].slice.call(v.querySelectorAll('track')).forEach(function (t) { t.remove(); });
+    [].slice.call(nv.querySelectorAll('track')).forEach(function (t) { v.appendChild(document.importNode(t, false)); });
+    takeOptions(aSel, doc.getElementById('kaudio'));
+    takeOptions(sSel, doc.getElementById('ksubs'));
+    prefKeys(); showSels();
+    // лічильники, прапорці й швидкість — як на щойно відкритій сторінці (гучність лишається на тому ж <video>)
+    segAcc = {}; segDone = []; lastT = null; lastSave = 0;
+    jumping = false; lastJump = 0; lead = 1; jumpTo = 0; seekingAt = -1e9; startSeek = resume > 0; mine = resume;
+    stFrom = 0; stSeek = false; stSnap = null; stSent = 0; stLast = -1e9; started = false; lastFrag = ''; lastDiag = 0; retry = 0;
+    v.defaultPlaybackRate = 1; setPR(1);
+    readIntro();
+    takeNext(doc);
+    peersEl.textContent = ''; showHist([]);
+    document.title = doc.title;
+    mediaTitle((doc.querySelector('.k-hero h1, .k-h1') || {}).textContent || doc.title);
+    bindNextTrack();
+    switching = null; autoNextMoving = false;
+    attach();
+    pickSubs();
+    rateShow();
+    if (room) connect();                 // кімната сама скаже, грати чи стояти (і з якого місця)
+    else autoPlay();
+    loadVersions();
+    leftFs();                            // поки вантажилось, із повного екрана могли вже вийти
+  }
+  var leftT = 0;
+  function leftFs() {
+    if (leaving || (!switched && !switching)) return;
+    clearTimeout(leftT);
+    leftT = setTimeout(function () {     // трохи чекаємо: вихід у віконце «Поверх» чи швидке повернення на весь екран
+      if (leaving || (!switched && !switching) || isFs() || document.hidden || pipOn()) return;
+      if (switching) { epGen++; leave(switchHref); return; }          // наступна ще вантажиться — звичайний перехід
+      if (nextTimer || autoNextRequested) return leftFs();            // ось-ось перейдемо далі — зачекаємо
+      switched = false;
+      save(true);
+      try {
+        sessionStorage.setItem('kino-fs-back', JSON.stringify({ u: location.pathname + location.search,
+          t: v.ended ? 0 : v.currentTime, play: !v.paused && !v.ended, at: Date.now() }));
+        history.scrollRestoration = 'manual';
+      } catch (x) {}
+      location.reload();
+    }, 400);
+  }
+  ['fullscreenchange', 'webkitfullscreenchange', 'visibilitychange'].forEach(function (e) { document.addEventListener(e, leftFs); });
+  ['webkitendfullscreen', 'leavepictureinpicture', 'webkitpresentationmodechanged'].forEach(function (e) { v.addEventListener(e, leftFs); });
+  window.addEventListener('popstate', function () {      // «Назад»/«Вперед» на іншу серію (не просто #якір)
+    if ((switched || switching) && location.pathname + location.search !== shownUrl) location.reload();
+  });
+  window.addEventListener('pageshow', function (e) {     // сторінку повернули з кешу браузера
+    if (!e.persisted) return;
+    leaving = false;
+    if (switched || switching) location.reload();         // плеєр лишився посеред іншої серії — беремо сторінку наново
+  });
 })();
 
 // Довідка /kino/quality: на ПК усі розділи розгорнуті, а зміст збоку підсвічує поточний; на телефоні — по одному розділу;
@@ -1588,15 +1811,13 @@ function kinoSeekSteps(seekBy) {
   }
   function volSet(x) {
     x = Math.max(0, Math.min(1, x));
-    v.volume = x; v.muted = x === 0;
-    try { localStorage.setItem('kino-vol', String(x)); } catch (e) {}
+    v.volume = x; v.muted = x === 0;                   // запамʼятає kinoVolume
     volShow();
   }
   if (mute && vol) {
-    var saved = parseFloat(localStorage.getItem('kino-vol') || '1');
     v.volume = 0.5;
     if (v.volume !== 0.5) vol.hidden = true;           // iPhone: гучність лише кнопками телефона — лишаємо кнопку звуку
-    v.volume = isFinite(saved) ? saved : 1;
+    kinoVolume(v);
     volShow();
     vol.addEventListener('input', function () { volSet(vol.value / 100); });
     mute.addEventListener('click', function () {

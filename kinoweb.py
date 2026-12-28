@@ -167,6 +167,38 @@ def fast_path(request: Request | WebSocket) -> bool:
     return bool(request.scope.get("lan_client")) or via_tailnet(request)
 
 
+HOME_NETS: set[str] = set()          # публічна адреса дому (IPv4, для IPv6 — префікс /64); оновлює _home_net_loop
+
+
+def _net_key(ip: str) -> str:
+    a = ipaddress.ip_address(ip)
+    return str(ipaddress.ip_network(f"{a}/64", strict=False)) if a.version == 6 else str(a)
+
+
+def netcheck_keys(report: bytes | str) -> set[str]:
+    """Адреси дому зі звіту `tailscale netcheck --format=json`: GlobalV4 «a.b.c.d:порт», GlobalV6 «[…]:порт»."""
+    data, keys = json.loads(report), set()
+    for name in ("GlobalV4", "GlobalV6"):
+        try:
+            keys.add(_net_key(str(data.get(name) or "").rsplit(":", 1)[0].strip("[]")))
+        except ValueError:
+            pass
+    return keys
+
+
+def slow_path(request: Request) -> bool:
+    """Чи піде відео вузьким публічним каналом. Програма вдома може відкривати сторінки й через Funnel, а відео брати
+    з локальної мережі (Net.lanize у програмі), тому з домашньої адреси 4K їй не міняємо."""
+    if fast_path(request):
+        return False
+    if "KinoTV/" not in request.headers.get("user-agent", ""):
+        return True
+    try:
+        return _net_key(client_ip(request)) not in HOME_NETS
+    except ValueError:
+        return True
+
+
 async def kgate(request: Request):
     """→ (user, None) або (None, відповідь). user["id"] — Discord id; user["denied"] — нема доступу до статистики."""
     uid = request.session.get("uid")
@@ -1199,6 +1231,15 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
                     f'<span class="bar"><i class="w{pct}"></i></span><p><a class="btn" href="/kino">До кінозалу</a></p></div>')
         return kpage(name, body, user)
 
+    # Повільний шлях і 4K, а є легша версія → ведемо на неї. Свідомий вибір (?exact=1 з перемикача «Версія фільму») і
+    # повернення з цієї ж сторінки («Подивитись пізніше», «‹ Назад») лишаємо: тоді 4K з приміткою нижче.
+    light = lighter_version(it) if slow_path(request) else None
+    if light and "exact" not in request.query_params:
+        came = urlsplit(request.headers.get("referer", "")).path
+        if came != f"/kino/{iid}" and not came.startswith(f"/kino/{iid}/"):
+            query = f"?{request.url.query}" if request.url.query else ""
+            return RedirectResponse(f"/kino/{light['id']}{query}", status_code=302, headers={"Cache-Control": "no-store"})
+
     it = await sync_intro(it)
     files = meta_of(it).get("files", [])
     if not files:
@@ -1222,7 +1263,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     sk = ", ".join(f'{x["label"]} ({(x.get("codec") or "?").upper()})' for x in f.get("skipped_audio") or [])
     skipped_note = (f'<p class="muted small k-skip">🔇 Не додано: {esc(sk)} — щоб браузер це грав, звук треба '
                     'перестиснути, а українська доріжка й так у порядку.</p>') if sk else ""
-    if kino_engine.allow_4k(core.db, iid):
+    if kino_engine.allow_4k(core.db, iid) and not light:      # light: замість цієї — одна примітка вгорі сторінки
         skipped_note = ('<p class="k-note k-4k">⚠️ Це 4K: у браузері й на слабкому телевізорі може гальмувати або не '
                         'піти зовсім. Якщо відео гальмує — натисни «VLC» вище.</p>') + skipped_note
     nx = next_episode(it, n)
@@ -1343,6 +1384,9 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         # на телефоні бокова колонка опиняється в самому низу — копія одразу під плеєром
         player += '<div class="k-nextm">' + card.replace("@ID@", "") + '</div>'
     note = "" if fast_path(request) else tailnet_note()
+    if light:
+        note += (f'<div class="k-note">⚠️ А це ще й 4K — найпевніше, гальмуватиме. '
+                 f'<a href="/kino/{light["id"]}">Дивитись&nbsp;у&nbsp;{version_quality(light)}</a></div>')
     extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
     qual = await item_quality(it, f, n)
     hold = (it["hash"] and core.db.meta(f"seedhold:{it['hash']}") == "1")
@@ -1755,10 +1799,42 @@ async def _throttle_loop() -> None:
         await asyncio.sleep(20)
 
 
+_home_task: dict = {}
+
+
+async def _home_net_loop():
+    """Раз на 10 хв дізнаємось публічну адресу дому (для slow_path). Не вийшло — лишається попередня."""
+    while True:
+        try:
+            p = await asyncio.create_subprocess_exec("tailscale", "netcheck", "--format=json",
+                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                out, _ = await asyncio.wait_for(p.communicate(), 30)
+            finally:
+                if p.returncode is None:
+                    p.kill()
+                    await p.wait()
+            keys = netcheck_keys(out)
+            if keys:
+                HOME_NETS.clear()
+                HOME_NETS.update(keys)
+        except FileNotFoundError:
+            return                                    # без Tailscale (тести, інший сервер) — як раніше
+        except Exception as e:  # noqa: BLE001
+            core.log.warning("kino: адреса дому невідома: %s", type(e).__name__)
+        await asyncio.sleep(600)
+
+
+async def _start_home_net():
+    _home_task["t"] = asyncio.get_running_loop().create_task(_home_net_loop())
+
+
 try:                                                  # сумісно зі старим і новим FastAPI/Starlette
     app.router.on_startup.append(_resume_after_restart)
+    app.router.on_startup.append(_start_home_net)
 except AttributeError:
     app.add_event_handler("startup", _resume_after_restart)
+    app.add_event_handler("startup", _start_home_net)
 
 
 @app.get("/kino/m/{tok}/{iid:int}/{n:int}/{name}")
@@ -2041,6 +2117,26 @@ def version_quality(row) -> str:
     return "4K" if parsed["too_big_res"] else (f'{parsed["res"]}p' if parsed["res"] else "Якість невідома")
 
 
+def lighter_version(it):
+    """Чим замінити 4K на повільному шляху (публічний Funnel): не-4K версія тієї ж групи — спершу 1080p, з кількох
+    найменша. Кімната «Разом» і прогрес у групі спільні. None — це не 4K або легшої версії нема."""
+    try:
+        if not it or version_quality(it) != "4K":
+            return None
+        rest = [r for r in version_group(it) if version_quality(r) not in ("4K", "Якість невідома")
+                and not (it["size"] and r["size"] and r["size"] > it["size"])]   # 1080p-remux, важчий за 4K, не поможе
+        return min(rest, key=lambda r: (version_quality(r) != "1080p", r["size"] or float("inf")), default=None)
+    except Exception:  # noqa: BLE001 — збій групування не має ламати перегляд (як у group_ids)
+        core.log.exception("kino: lighter_version %s", it["id"])
+        return None
+
+
+def for_viewer(it):
+    """Запис, на який вести саме цього глядача. Для карток із data-iid: програма грає їх одразу, без сторінки фільму."""
+    req = REQ.get()
+    return it if req is None or not slow_path(req) else lighter_version(it) or it
+
+
 @app.get("/kino/api/versions/{iid:int}/{n:int}")
 async def kino_api_versions(request: Request, iid: int, n: int):
     """Версії одного перегляду (однакова тривалість ±2 с): перемикач якості посеред фільму.
@@ -2060,8 +2156,8 @@ async def kino_api_versions(request: Request, iid: int, n: int):
             out.append({"iid": r["id"], "label": " · ".join(x for x in (q, size) if x), "quality": q, "size": size,
                         "bytes": r["size"] or 0, "dur": movie_dur(r), "base": base, "src": base + "master.m3u8",
                         "current": r["id"] == iid})
-    return JSONResponse({"primary": group[0]["id"], "current": iid, "n": n, "versions": out},
-                        headers={"Cache-Control": "no-store"})
+    return JSONResponse({"primary": group[0]["id"], "current": iid, "n": n, "versions": out,
+                         "slow": slow_path(request)}, headers={"Cache-Control": "no-store"})
 
 
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
@@ -3183,7 +3279,7 @@ async def kino_manage(request: Request, q: str = ""):
         pt = f' title="{esc(PAUSE_TEXT[pk][1])}"' if pk else ""
         act = f'<a class="k-btn" href="/kino/manage/{it["id"]}">Відкрити</a>'
         if it["state"] == "ready":
-            act = f'<a class="k-btn" href="/kino/{it["id"]}">{kinonew.bico("play")}Дивитись</a>'
+            act = f'<a class="k-btn" href="/kino/{it["id"]}?exact=1">{kinonew.bico("play")}Дивитись</a>'   # рядок = конкретна версія
         bar = bar_html(it, pct, " k-pbar", not show)
         rows.append(f'<li class="k-item" data-id="{it["id"]}" data-state="{esc(it["state"])}"><div><b>{esc(it["title"])}</b>'
                     f'<span class="muted small"><span class="k-st"{pt}>{esc(st)}</span> · {kino.gb(it["size"] or 0)} · '
@@ -3698,7 +3794,7 @@ async def kino_manage_item(request: Request, iid: int):
                 f'<p class="muted small">{esc(note)}</p></section>')
         refresh = 60 if pk else 10                        # на паузі нічого не змінюється щохвилини — не смикаємо сторінку
     elif st == "ready":
-        body = f'<section class="card"><p>✅ Готово!</p><p><a class="btn" href="/kino/{iid}">{kinonew.bico("play")}Дивитись</a></p></section>'
+        body = f'<section class="card"><p>✅ Готово!</p><p><a class="btn" href="/kino/{iid}?exact=1">{kinonew.bico("play")}Дивитись</a></p></section>'
     elif st == "error":
         body = f'<section class="card"><p class="k-err">❌ {esc(it["error"] or "невідома помилка")}</p></section>'
     else:
@@ -3801,7 +3897,7 @@ async def kino_space(request: Request):
         if it["kind"] == "series" and not kino_limited(user["id"]):
             acts.append(f'<a class="k-btn" href="/kino/{it["id"]}" title="Видалити окремі сезони">{kinonew.bico("series")}Сезони</a>')
         acts.append(del_form(it, tok, "/kino/space", "k-x", kinonew.bico("trash") + "Видалити"))
-        rows.append(f'<li class="k-item"><div><b><a href="/kino/{it["id"]}">{esc(it["title"])}</a></b>'
+        rows.append(f'<li class="k-item"><div><b><a href="/kino/{it["id"]}?exact=1">{esc(it["title"])}</a></b>'
                     f'<span class="muted small">~{kino.gb(size * (2 if it["seeding"] else 1))} · {seen}'
                     f'{" · 🌱 роздається" if it["seeding"] else ""}</span></div><div class="k-acts">{"".join(acts)}</div></li>')
     body = (f'<section class="card">{head}</section>{take_flash(request)}<section class="card"><h2>Що можна прибрати</h2>'

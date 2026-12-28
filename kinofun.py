@@ -59,6 +59,17 @@ def rate_key(it, n: int) -> int:
     return n if it["kind"] == "series" else -1
 
 
+def rate_rows(it, k: int) -> list[tuple[int, int]]:
+    """(людина, бал), вищі спершу. Фільм оцінюють один раз на всі версії (у них спільні й прогрес, і кімната):
+    читаємо по всіх, на людину — найновіший бал. Серія — завжди лише свого запису."""
+    ids = K.group_ids(it["id"])
+    last: dict[int, tuple[int, int]] = {}
+    for r in core.db.q("SELECT uid, score, ts FROM kino_rate WHERE n=? AND item_id IN (%s) ORDER BY ts DESC"
+                       % ",".join("?" * len(ids)), (k, *ids)):
+        last.setdefault(r["uid"], (r["score"], r["ts"]))
+    return [(u, s) for u, (s, _) in sorted(last.items(), key=lambda x: (-x[1][0], x[1][1]))]
+
+
 def num(x: float) -> str:
     return f"{x:.1f}".replace(".", ",")
 
@@ -66,11 +77,11 @@ def num(x: float) -> str:
 def rate_card(it, n: int, uid: int, tmdb: float | None = None) -> str:
     """Вміст картки «⭐ Наша оцінка» (без обгортки — JS підміняє його після голосу)."""
     k = rate_key(it, n)
-    rows = core.db.q("SELECT uid, score FROM kino_rate WHERE item_id=? AND n=? ORDER BY score DESC, ts", (it["id"], k))
-    mine = next((r["score"] for r in rows if r["uid"] == uid), None)
+    rows = rate_rows(it, k)
+    mine = next((s for u, s in rows if u == uid), None)
     what = "серія" if it["kind"] == "series" else "фільм"
     if rows:
-        avg = sum(r["score"] for r in rows) / len(rows)
+        avg = sum(s for _, s in rows) / len(rows)
         cnt = len(rows)
         word = "оцінка" if cnt % 10 == 1 and cnt % 100 != 11 else (
             "оцінки" if 2 <= cnt % 10 <= 4 and not 12 <= cnt % 100 <= 14 else "оцінок")
@@ -82,7 +93,7 @@ def rate_card(it, n: int, uid: int, tmdb: float | None = None) -> str:
     btns = "".join(f'<button type="button" data-s="{i}" aria-pressed="{"true" if mine == i else "false"}"'
                    f' class="{"on" if mine and i <= mine else ""}">{i}</button>' for i in range(1, 11))
     hint = (f'Твоя: <b>{mine}</b> · натисни ще раз, щоб прибрати' if mine else f'Як тобі {what}? Тисни від 1 до 10')
-    lst = "".join(f'<li>{W.who(r["uid"], link=False)}<b class="k-rs s{r["score"]}">{r["score"]}</b></li>' for r in rows)
+    lst = "".join(f'<li>{W.who(u, link=False)}<b class="k-rs s{s}">{s}</b></li>' for u, s in rows)
     return (f'<h2>Наша оцінка</h2>{big}<div class="k-rbtns" role="group" aria-label="Твоя оцінка від 1 до 10">{btns}</div>'
             f'<p class="muted small">{hint}</p>' + (f'<ul class="k-rlist">{lst}</ul>' if rows else ""))
 
@@ -107,12 +118,13 @@ async def kino_rate(request: Request):
     if not it or not 0 <= score <= 10 or n < 0:
         return JSONResponse({"ok": False}, status_code=400)
     k = rate_key(it, n)
-    old = core.db.q("SELECT score FROM kino_rate WHERE item_id=? AND n=? AND uid=?", (iid, k, int(uid)))
-    if score == 0 or (old and old[0]["score"] == score):      # той самий бал ще раз — прибрати
-        core.db.x("DELETE FROM kino_rate WHERE item_id=? AND n=? AND uid=?", (iid, k, int(uid)))
-    else:
+    ids = K.group_ids(iid)
+    old = next((s for u, s in rate_rows(it, k) if u == int(uid)), None)
+    core.db.x("DELETE FROM kino_rate WHERE n=? AND uid=? AND item_id IN (%s)" % ",".join("?" * len(ids)),
+              (k, int(uid), *ids))
+    if score and score != old:                                # той самий бал ще раз — прибрати
         core.db.x("INSERT OR REPLACE INTO kino_rate(item_id, n, uid, score, ts) VALUES(?,?,?,?,?)",
-                  (iid, k, int(uid), score, int(time.time())))
+                  (min(ids), k, int(uid), score, int(time.time())))
     return JSONResponse({"ok": True, "html": rate_card(it, n, int(uid), tmdb)})
 
 
