@@ -18,6 +18,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -31,11 +32,13 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 
 import org.json.JSONArray;
@@ -82,10 +85,8 @@ public class PlayerActivity extends Activity {
     private boolean closed, firstState;
     private boolean open;                  // з'єднання відкрилось і «hello» вже пішов — можна пінгувати
     private boolean followEpisodes, isSeries;
-    private Button followButton;
     private boolean solo;                  // «Сам(-а)»: своя окрема кімната (?solo=1) — інші тебе не бачать і не чіпають
     private boolean keepPlay;              // зайшли наново кнопкою: пауза лишається паузою, а не стартує сама
-    private Button roomButton;
     private Room st;                       // останній відомий стан кімнати
     private long rttMs, ignoreUntil, lastSave;
     private final Set<String> who = new HashSet<>();
@@ -133,10 +134,10 @@ public class PlayerActivity extends Activity {
 
         view = new PlayerView(this);
         view.setKeepContentOnPlayerReset(true);
-        view.setShowSubtitleButton(true);
         view.setShowNextButton(false);
         view.setShowPreviousButton(false);
-        view.setControllerShowTimeoutMs(4000);
+        view.setControllerShowTimeoutMs(PANEL_TIMEOUT_MS);
+        view.setControllerAnimationEnabled(false);               // панель з'являється й зникає цілою, без «лише смуга»
         // Чорне тло всюди: на деяких ТВ (TCL, Android 8) тема світла, і над/під широким кадром світились смуги
         view.setShutterBackgroundColor(Color.BLACK);
         view.setBackgroundColor(Color.BLACK);
@@ -144,68 +145,18 @@ public class PlayerActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         root.addView(view, new FrameLayout.LayoutParams(-1, -1));
-        skip = overlayButton();
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
-        int m = dp(48);
-        lp.setMargins(m, m, m, dp(96));
-        root.addView(skip, lp);
+        skip = skipButton();
+        root.addView(skip, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START));
         setContentView(root);
         hideBars();
-
-        mute = overlayButton();
-        mute.setText("🔇 Нема звуку?");
-        mute.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        mute.setOnClickListener(v -> noSound());
-        FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
-        mp.setMargins(m, dp(24), dp(24), m);
-        root.addView(mute, mp);
-        roomButton = overlayButton();
-        roomButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        updateRoomButton();
-        roomButton.setOnClickListener(v -> toggleSolo());
-        followButton = overlayButton();
-        followButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        followButton.setContentDescription("Переходити разом");
-        updateFollowButton();
-        followButton.setOnClickListener(v -> {
-            followEpisodes = !followEpisodes;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("follow_episodes", followEpisodes).apply();
-            updateFollowButton();
-            // ще з'єднуємось — не шлемо: вибір піде в «hello», а раніше за нього сервер прийняв би це за привітання
-            if (open) send(obj("t", "follow_episodes", "enabled", followEpisodes));
-        });
-        // Зліва вгорі стовпчиком: «Разом», під нею «Переходити разом» (у рядок вони наїхали б на «⚡» посередині)
-        LinearLayout corner = new LinearLayout(this);
-        corner.setOrientation(LinearLayout.VERTICAL);
-        corner.addView(roomButton, new LinearLayout.LayoutParams(-2, -2));
-        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-2, -2);
-        fp.topMargin = dp(12);
-        corner.addView(followButton, fp);
-        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
-        cp.setMargins(dp(24), dp(24), m, m);
-        root.addView(corner, cp);
-        speedButton = overlayButton();
-        speedButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        speedButton.setContentDescription("Швидкість перегляду");
-        updateSpeedButton();
-        speedButton.setOnClickListener(v -> showSpeedMenu());
-        speedButton.setVisibility(View.GONE);
-        FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        sp.setMargins(0, dp(24), 0, 0);
-        root.addView(speedButton, sp);
-        // ↑ із ⏪ ⏯ ⏩ — на «⚡», а ↓ з «⚡» — на паузу, як і було: інакше «Переходити разом» (вона ближча) перехоплює фокус
-        speedButton.setId(View.generateViewId());
-        speedButton.setNextFocusDownId(androidx.media3.ui.R.id.exo_play_pause);
-        for (int id : new int[]{androidx.media3.ui.R.id.exo_play_pause, androidx.media3.ui.R.id.exo_rew_with_amount,
-                androidx.media3.ui.R.id.exo_ffwd_with_amount}) {
-            View c = view.findViewById(id);
-            if (c != null) c.setNextFocusUpId(speedButton.getId());
-        }
+        setupPanel();
+        menu = new PlayerMenu(this, this::closeMenu);
+        root.addView(menu.layer, new FrameLayout.LayoutParams(-1, -1));
+        setupInsets(root);
         view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) vis -> {
-            mute.setVisibility(vis == View.VISIBLE && !ffFirst ? View.VISIBLE : View.GONE);
-            roomButton.setVisibility(vis == View.VISIBLE ? View.VISIBLE : View.GONE);
-            showFollow(vis == View.VISIBLE);
-            speedButton.setVisibility(vis == View.VISIBLE && seed == null ? View.VISIBLE : View.GONE);
+            if (vis != View.VISIBLE) closeMenu();
+            placeSkip(vis == View.VISIBLE);
+            view.post(this::liftSubtitles);
             if (vis == View.VISIBLE) shownAt = SystemClock.elapsedRealtime();
             else focusSkip();                                    // панель сховалась — фокус на кнопку поверх відео
         });
@@ -222,21 +173,219 @@ public class PlayerActivity extends Activity {
 
     // ── Програвач і звук ────────────────────────────────────────────────────
     // Звук: спершу вбудований розкодовувач пристрою; не вміє (AC3/E-AC3/DTS на багатьох телефонах) — програмний
-    // (FFmpeg) у самій програмі. Кнопка «🔇 Нема звуку?» — коли пристрій каже «вмію», а звуку нема: тоді лише FFmpeg.
-    private Button mute;
+    // (FFmpeg) у самій програмі. Рядок «Нема звуку?» в меню ⚙ — коли пристрій каже «вмію», а звуку нема: тоді лише FFmpeg.
     private boolean ffFirst;
 
-    private void updateFollowButton() {
-        followButton.setText("Переходити разом: " + (followEpisodes ? "увімкнено" : "вимкнено"));
+    // ── Панель керування й меню ─────────────────────────────────────────────
+    // Панель — res/layout/exo_player_control_view.xml (показ, сховання й медіаклавіші — Media3).
+    // Меню ⚙, субтитрів і озвучки — наші (PlayerMenu), поки відкрите — панель не ховається.
+
+    private static final int PANEL_TIMEOUT_MS = 4000;
+    private static final int PANEL_DP = 124;                     // висота нижньої панелі разом з відступом
+
+    private PlayerMenu menu;
+    private int menuKind;                  // 0 — закрите, 1 — ⚙, 2 — субтитри, 3 — озвучка
+    private View menuOpener;
+    private ImageButton playSmall, ccButton, audioButton, gearButton;
+    private TextView together, alone, titleView;
+    private View thumb;
+    private int insetL, insetT, insetR, insetB;                  // вирізи камери
+
+    private void setupPanel() {
+        playSmall = view.findViewById(R.id.kino_play);
+        ccButton = view.findViewById(R.id.kino_cc);
+        audioButton = view.findViewById(R.id.kino_audio);
+        gearButton = view.findViewById(R.id.kino_gear);
+        together = view.findViewById(R.id.kino_together);
+        alone = view.findViewById(R.id.kino_solo);
+        titleView = view.findViewById(R.id.kino_title);
+        thumb = view.findViewById(R.id.kino_thumb);
+        playSmall.setOnClickListener(v -> androidx.media3.common.util.Util.handlePlayPauseButtonAction(player));
+        ccButton.setOnClickListener(v -> openMenu(2, v));
+        audioButton.setOnClickListener(v -> openMenu(3, v));
+        gearButton.setOnClickListener(v -> openMenu(1, v));
+        together.setOnClickListener(v -> { if (solo) toggleSolo(); });
+        alone.setOnClickListener(v -> { if (!solo) toggleSolo(); });
+        updateRoomToggle(false);
     }
 
-    /** Показувати «Переходити разом» лише з панеллю, для серіалу й коли дивимось разом. */
-    private void showFollow(boolean panel) {
-        followButton.setVisibility(panel && seed == null && isSeries && !solo ? View.VISIBLE : View.GONE);
+    private void updateRoomToggle(boolean animate) {
+        together.setSelected(!solo);
+        alone.setSelected(solo);
+        together.setTextColor(solo ? Color.WHITE : 0xFF111111);
+        alone.setTextColor(solo ? 0xFF111111 : Color.WHITE);
+        float x = solo ? dp(84) : 0;                             // ширина сегмента з layout
+        thumb.animate().cancel();
+        if (animate) thumb.animate().translationX(x).setDuration(160).start();
+        else thumb.setTranslationX(x);
     }
 
-    private void updateRoomButton() {
-        roomButton.setText(solo ? "👤 Сам(-а)" : "👥 Разом");     // ті самі підписи, що на сайті
+    private void updatePlayButton() {
+        boolean play = androidx.media3.common.util.Util.shouldShowPlayButton(player);
+        playSmall.setImageResource(play ? R.drawable.ic_kino_play : R.drawable.ic_kino_pause);
+        playSmall.setContentDescription(play ? "Відтворити" : "Пауза");
+    }
+
+    private void openMenu(int kind, View opener) {
+        if (closed || problem) return;
+        menuKind = kind;
+        menuOpener = opener;
+        view.setControllerShowTimeoutMs(0);                      // поки меню відкрите, панель не ховається
+        applySkip();
+        fillMenu(-1);
+    }
+
+    /** Закрити меню; фокус — назад на кнопку, що його відкрила. */
+    private void closeMenu() {
+        if (menuKind == 0) return;
+        menuKind = 0;
+        boolean had = menu.focused() >= 0;
+        menu.close();
+        view.setControllerShowTimeoutMs(PANEL_TIMEOUT_MS);
+        shownAt = SystemClock.elapsedRealtime();
+        applySkip();
+        if (had && view.isControllerFullyVisible()) menuOpener.requestFocus();
+    }
+
+    /** focus — рядок із фокусом; -1 — обраний (або перший). */
+    private void fillMenu(int focus) {
+        List<PlayerMenu.Row> rows = new ArrayList<>();
+        if (menuKind == 1) settingsRows(rows);
+        else trackRows(rows, menuKind == 2 ? C.TRACK_TYPE_TEXT : C.TRACK_TYPE_AUDIO);
+        if (focus < 0) {
+            focus = 0;
+            for (int i = 0; i < rows.size(); i++) if (rows.get(i).checked) focus = i;
+        }
+        menu.show(rows, focus);
+    }
+
+    /** Значення в меню ⚙ змінилось (швидкість із кімнати тощо) — перемалювати, фокус на місці. */
+    private void refreshSettings() {
+        if (menuKind == 1) fillMenu(Math.max(0, menu.focused()));
+    }
+
+    private void settingsRows(List<PlayerMenu.Row> rows) {
+        if (seed == null && isSeries) {
+            String hint = "Хтось перемкне серію — перемкнеться й у тебе"
+                    + (solo ? "\nДіє в режимі «Разом»" : "");
+            rows.add(new PlayerMenu.Row("Переходити разом", hint, followEpisodes ? "Увімкнено" : "Вимкнено", false,
+                    this::toggleFollow));
+        }
+        if (seed == null)
+            rows.add(new PlayerMenu.Row(st != null && !solo ? "Швидкість (для всіх)" : "Швидкість", null, rateText(base()) + " ›", false, () -> {
+                closeMenu();
+                showSpeedMenu();
+            }));
+        boolean zoom = view.getResizeMode() == AspectRatioFrameLayout.RESIZE_MODE_ZOOM;
+        rows.add(new PlayerMenu.Row("Масштаб", "Без чорних смуг краї кадру обрізаються", zoom ? "Без чорних смуг" : "Увесь кадр", false, () -> {
+            view.setResizeMode(zoom ? AspectRatioFrameLayout.RESIZE_MODE_FIT : AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
+            view.post(this::liftSubtitles);
+            refreshSettings();
+        }));
+        if (!ffFirst)
+            rows.add(new PlayerMenu.Row("Нема звуку?", "Спробувати інший спосіб відтворення звуку", null, false, () -> {
+                closeMenu();
+                noSound();
+            }));
+    }
+
+    private void toggleFollow() {
+        followEpisodes = !followEpisodes;
+        getPreferences(MODE_PRIVATE).edit().putBoolean("follow_episodes", followEpisodes).apply();
+        refreshSettings();
+        // ще з'єднуємось — не шлемо: вибір піде в «hello», а раніше за нього сервер прийняв би це за привітання
+        if (open) send(obj("t", "follow_episodes", "enabled", followEpisodes));
+    }
+
+    /** Доріжки субтитрів чи озвучки; вибір — так само, як у меню Media3. */
+    private void trackRows(List<PlayerMenu.Row> rows, int type) {
+        androidx.media3.ui.TrackNameProvider names = new androidx.media3.ui.DefaultTrackNameProvider(getResources());
+        boolean any = false;
+        for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
+            if (g.getType() != type) continue;
+            for (int i = 0; i < g.length; i++) {
+                if (!g.isTrackSupported(i)) continue;
+                Format f = g.getTrackFormat(i);
+                if ((f.selectionFlags & C.SELECTION_FLAG_FORCED) != 0 && type == C.TRACK_TYPE_TEXT) continue;
+                boolean sel = g.isTrackSelected(i);
+                any |= sel;
+                final int index = i;
+                // назва з сервера («Дубляж…») корисніша за саму мову: кілька озвучок однією мовою інакше не відрізнити
+                String name = f.label != null && !f.label.isEmpty() ? f.label : names.getTrackName(f);
+                rows.add(new PlayerMenu.Row(name, null, null, sel, () -> {
+                    player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                            .setOverrideForType(new TrackSelectionOverride(g.getMediaTrackGroup(), index))
+                            .setTrackTypeDisabled(type, false)
+                            .build());
+                    closeMenu();
+                }));
+            }
+        }
+        if (type == C.TRACK_TYPE_TEXT) {
+            rows.add(0, new PlayerMenu.Row("Без субтитрів", null, null, !any, () -> {
+                player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setIgnoredTextSelectionFlags(~C.SELECTION_FLAG_FORCED)
+                        .setPreferredTextLanguage(null)
+                        .setPreferredTextRoleFlags(0)
+                        .build());
+                closeMenu();
+            }));
+        } else if (rows.isEmpty()) {
+            rows.add(new PlayerMenu.Row("Озвучка ще вантажиться…", null, null, false, this::closeMenu));
+        }
+    }
+
+    /** Субтитри лишаються на екрані: вище відкритої панелі, а в «Заповнити» — ще й вище обрізаного краю кадру. */
+    private void liftSubtitles() {
+        View frame = view.findViewById(androidx.media3.ui.R.id.exo_content_frame);
+        androidx.media3.ui.SubtitleView sub = view.getSubtitleView();
+        if (frame == null || sub == null || frame.getHeight() == 0) return;
+        int cut = Math.max(0, (frame.getHeight() - view.getHeight()) / 2);       // скільки кадру за нижнім краєм
+        int gap = Math.max(0, (view.getHeight() - frame.getHeight()) / 2);       // чорна смуга під кадром уже віднімає своє
+        int panel = view.isControllerFullyVisible() ? Math.max(0, dp(PANEL_DP) + insetB - gap) : 0;
+        // відступом самого шару: рядки з VTT мають власну позицію, і bottomPaddingFraction на них не діє
+        sub.setPadding(0, 0, 0, cut + panel);
+    }
+
+    /** Панель, меню й кнопка поверх відео — подалі від вирізу камери; саме відео — на весь екран. */
+    private void setupInsets(FrameLayout root) {
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            if (android.os.Build.VERSION.SDK_INT >= 28 && in.getDisplayCutout() != null) {
+                android.view.DisplayCutout c = in.getDisplayCutout();
+                insetL = c.getSafeInsetLeft();
+                insetT = c.getSafeInsetTop();
+                insetR = c.getSafeInsetRight();
+                insetB = c.getSafeInsetBottom();
+            } else insetL = insetT = insetR = insetB = 0;
+            applyInsets();
+            return in;
+        });
+        applyInsets();
+    }
+
+    private void applyInsets() {
+        View controller = view.findViewById(androidx.media3.ui.R.id.exo_controller);
+        if (controller != null) controller.setPadding(insetL, insetT, insetR, insetB);
+        menu.margins(dp(8) + insetT, dp(12) + insetR, dp(PANEL_DP + 4) + insetB);
+        placeSkip(view.isControllerFullyVisible());
+    }
+
+    /** Кнопка поверх відео — внизу зліва: з панеллю — над нею. */
+    private void placeSkip(boolean panel) {
+        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) skip.getLayoutParams();
+        p.setMargins(dp(19) + insetL, 0, 0, dp(panel ? PANEL_DP + 2 : 32) + insetB);
+        skip.setLayoutParams(p);
+    }
+
+    /** Видимість кнопки поверх відео (під меню — схована) і куди з неї та на неї ходить пульт. */
+    private void applySkip() {
+        boolean show = skipMode != 0 && menuKind == 0 && !inPip();
+        skip.setVisibility(show ? View.VISIBLE : View.GONE);
+        view.findViewById(androidx.media3.ui.R.id.exo_progress)
+                .setNextFocusUpId(show ? skip.getId() : androidx.media3.ui.R.id.exo_play_pause);
+        view.findViewById(androidx.media3.ui.R.id.exo_rew_with_amount)
+                .setNextFocusDownId(show ? skip.getId() : androidx.media3.ui.R.id.exo_progress);
     }
 
     /**
@@ -247,8 +396,7 @@ public class PlayerActivity extends Activity {
         flushSeek();                                             // щойно перемотане — ще в стару кімнату
         solo = !solo;
         getPreferences(MODE_PRIVATE).edit().putBoolean("solo", solo).apply();
-        updateRoomButton();
-        showFollow(view.isControllerFullyVisible());
+        updateRoomToggle(true);
         toast(solo ? "👤 Тепер пауза й перемотка лише твої" : "👥 Пауза й перемотка знову спільні");
         // ще вантажиться (перший запуск, інша серія, свіже посилання) — start() зайде вже з новим вибором
         if (switching || reloading || player.getMediaItemCount() == 0) return;
@@ -274,6 +422,7 @@ public class PlayerActivity extends Activity {
                 .setPreferredAudioLanguages("uk", "en")
                 .build());
         player.addListener(listener);
+        updatePlayButton();
         ownPlays = ownPauses = ownSeeks = 0;                     // подій старого програвача вже не буде
         speedSet = 1f;
         if (base() != 1f) speed(base());                         // новий програвач (після «Нема звуку?») — та сама швидкість
@@ -331,7 +480,7 @@ public class PlayerActivity extends Activity {
         long p = player.getCurrentPosition();
         boolean play = player.getPlayWhenReady();
         ffFirst = true;
-        mute.setVisibility(View.GONE);
+        closeMenu();
         session.release();
         player.release();
         makePlayer();
@@ -339,7 +488,7 @@ public class PlayerActivity extends Activity {
         player.setMediaItem(item, p);
         player.prepare();
         setPlaying(play);
-        toast("🔊 Тепер звук розкодовує сама програма");
+        toast("🔊 Увімкнено інший спосіб відтворення звуку");
         diag("nosound", 1, seed != null ? "seed" : "kino");
     }
 
@@ -353,6 +502,25 @@ public class PlayerActivity extends Activity {
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private Button skipButton() {
+        Button b = new Button(this);
+        b.setId(View.generateViewId());
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        b.setTextColor(0xFF111111);
+        b.setBackgroundResource(R.drawable.bg_kino_skip);
+        b.setStateListAnimator(null);
+        b.setMinHeight(dp(58));
+        b.setPadding(dp(25), dp(10), dp(25), dp(10));
+        b.setFocusable(true);
+        b.setVisibility(View.GONE);
+        b.setNextFocusUpId(androidx.media3.ui.R.id.exo_play_pause);
+        b.setNextFocusDownId(androidx.media3.ui.R.id.exo_progress);
+        b.setOnClickListener(v -> onSkip());
+        return b;
     }
 
     private Button overlayButton() {
@@ -375,7 +543,6 @@ public class PlayerActivity extends Activity {
         b.setOnFocusChangeListener((v, f) -> b.setTextColor(f ? 0xFF111111 : Color.WHITE));
         b.setFocusable(true);
         b.setVisibility(View.GONE);
-        b.setOnClickListener(v -> onSkip());
         return b;
     }
 
@@ -408,6 +575,7 @@ public class PlayerActivity extends Activity {
         if (switching || closed || (seed == null && targetIid <= 0) || targetN < 0) return;
         savePos(true);                                           // до switching: savePos при switching виходить і не зберігає
         switching = true;
+        closeMenu();
         sharedNext = together;
         showSkip(0);
         closeWs();
@@ -444,11 +612,11 @@ public class PlayerActivity extends Activity {
         skipMode = mode;
         if (mode == 0) {
             if (skip.hasFocus()) view.requestFocus();
-            skip.setVisibility(View.GONE);
+            applySkip();
             return;
         }
-        skip.setText(mode == 1 ? "⏭  Пропустити заставку" : "Наступна серія  ➜");
-        skip.setVisibility(View.VISIBLE);
+        skip.setText(mode == 1 ? "Пропустити заставку" : "Наступна серія");
+        applySkip();
         if (!view.isControllerFullyVisible()) focusSkip();
         else if (controllerStuck()) {                            // панель лишилась сама по собі — сховати, щоб OK тиснув кнопку
             view.hideController();
@@ -458,7 +626,7 @@ public class PlayerActivity extends Activity {
 
     /** Фокус на кнопку поверх відео — лише коли вона є і нічого іншого на екрані нема. Єдине місце з цією перевіркою. */
     private void focusSkip() {
-        if (skipMode == 0 || problem || closed || inPip() || isFinishing()) return;
+        if (skipMode == 0 || menuKind != 0 || problem || closed || inPip() || isFinishing()) return;
         skip.requestFocus();
     }
 
@@ -466,13 +634,12 @@ public class PlayerActivity extends Activity {
     private long lastKeyAt, shownAt;
 
     /**
-     * Панель застрягла на екрані під час перегляду. Відкрите меню налаштувань/субтитрів Media3 — це PopupWindow
-     * з фокусом: наше вікно тоді без фокуса (і натискання в меню сюди не доходять) — не чіпаємо.
+     * Панель застрягла на екрані під час перегляду. Поки відкрите наше меню чи діалог швидкості — не чіпаємо.
      * Після показу панелі нічого не тиснули — ховаємо через 5 с (над заставкою — 2 с); тиснули — ховає сама
      * Media3 (4 с), а над заставкою підстраховуємо через 5 с тиші.
      */
     private boolean controllerStuck() {
-        if (!view.isControllerFullyVisible() || !hasWindowFocus() || !player.getPlayWhenReady()
+        if (menuKind != 0 || !view.isControllerFullyVisible() || !hasWindowFocus() || !player.getPlayWhenReady()
                 || player.getPlaybackState() != Player.STATE_READY) return false;
         long now = SystemClock.elapsedRealtime();
         if (lastKeyAt < shownAt) return now - shownAt > (skipMode == 1 ? 2000 : 5000);
@@ -560,7 +727,8 @@ public class PlayerActivity extends Activity {
             String title = j.getString("title");
             String ep = j.optString("episode", "");
             isSeries = nextN != null || !ep.isEmpty();
-            showFollow(view.isControllerFullyVisible());
+            closeMenu();
+            titleView.setText(ep.isEmpty() ? title : title + " · " + ep);
 
             List<MediaItem.SubtitleConfiguration> subs = new ArrayList<>();
             JSONArray sa = j.optJSONArray("subs");
@@ -621,8 +789,14 @@ public class PlayerActivity extends Activity {
         }
 
         @Override
+        public void onEvents(Player p, Player.Events events) {
+            if (!closed && events.containsAny(Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED,
+                    Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) updatePlayButton();
+        }
+
+        @Override
         public void onPlaybackParametersChanged(androidx.media3.common.PlaybackParameters pp) {
-            // швидкість змінила людина (меню ⚙ Media3, кнопка ⚡, віконце/блокування), а не наша підгонка
+            // швидкість змінила людина (віконце/блокування), а не наша підгонка
             if (closed || Math.abs(pp.speed - speedSet) < 1e-3 || ignoring() || switching || problem) return;
             long nowMs = SystemClock.elapsedRealtime();
             if (nowMs - lastChosen < 1000) { h.post(() -> { if (!closed) speed(base()); }); return; }   // не частіше разу на секунду
@@ -681,6 +855,7 @@ public class PlayerActivity extends Activity {
         @Override
         public void onTracksChanged(Tracks tracks) {
             if (!closed) checkVideo(tracks);
+            if (!closed) view.post(PlayerActivity.this::liftSubtitles);   // нове відео — інші розміри кадру
         }
     };
 
@@ -695,7 +870,6 @@ public class PlayerActivity extends Activity {
     private float speedSet = 1f, localRate = 1f;
     private double prevRate = 1;
     private long lastChosen;
-    private Button speedButton;
     private android.app.AlertDialog speedDialog;
 
     private float base() {
@@ -706,7 +880,7 @@ public class PlayerActivity extends Activity {
     private void speed(float x) {
         speedSet = x;
         if (Math.abs(player.getPlaybackParameters().speed - x) > 1e-3) player.setPlaybackSpeed(x);
-        updateSpeedButton();
+        updateSpeedRow();
     }
 
     private static String rateText(double r) {
@@ -714,8 +888,13 @@ public class PlayerActivity extends Activity {
         return "×" + t.replace('.', ',');
     }
 
-    private void updateSpeedButton() {
-        if (speedButton != null) speedButton.setText("⚡ " + rateText(base()));
+    private float shownRate = 1f;
+
+    /** speed() кличе tick щосекунди — меню перемальовуємо лише коли база справді інша. */
+    private void updateSpeedRow() {
+        if (shownRate == base()) return;
+        shownRate = base();
+        refreshSettings();
     }
 
     /** Людина обрала швидкість: у кімнаті — для всіх, інакше лише в себе. */
@@ -735,7 +914,7 @@ public class PlayerActivity extends Activity {
         }
         final float fr = base();
         h.post(() -> { if (!closed) speed(fr); });               // не всередині виклику плеєра
-        updateSpeedButton();
+        updateSpeedRow();
     }
 
     private void showSpeedMenu() {
@@ -755,7 +934,13 @@ public class PlayerActivity extends Activity {
                     if (Math.abs(RATES[which] - base()) > 1e-6) chosen(RATES[which]);
                 })
                 .create();
-        speedDialog.setOnDismissListener(d -> { speedDialog = null; hideBars(); });
+        speedDialog.setOnDismissListener(d -> {
+            speedDialog = null;
+            lastKeyAt = SystemClock.elapsedRealtime();           // кнопки діалогу сюди не доходять: людина щойно тут
+            if (!closed) view.setControllerShowTimeoutMs(PANEL_TIMEOUT_MS);
+            hideBars();
+        });
+        view.setControllerShowTimeoutMs(0);                      // панель чекає під діалогом: «Назад» повертає на неї
         speedDialog.show();
     }
 
@@ -1208,8 +1393,11 @@ public class PlayerActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration c) {
         super.onPictureInPictureModeChanged(inPip, c);
         swallowUp = 0;
+        if (inPip) closeMenu();
         view.setUseController(!inPip && !problem);               // у віконці — лише відео й субтитри
+        view.post(this::liftSubtitles);
         if (inPip) { view.hideController(); showSkip(0); return; }
+        applySkip();
         // віконце закрили хрестиком (а не розгорнули): Android зупиняє програвач — виходимо, як раніше
         leftPipAt = SystemClock.elapsedRealtime();
         if (!started && !closed) { shutdown(); finish(); }
@@ -1241,13 +1429,16 @@ public class PlayerActivity extends Activity {
             return true;
         }
         if (problem) return super.dispatchKeyEvent(e);          // повідомлення: стрілки й OK — по його кнопках
+        if (menuKind != 0) {                                     // меню: стрілки по рядках, OK і «Назад» — як звичайно
+            if (menu.arrows(e)) return true;
+            return view.dispatchMediaKeyEvent(e) || super.dispatchKeyEvent(e);   // перше — лише медіаклавіші
+        }
         if (k == KeyEvent.KEYCODE_DPAD_DOWN && e.getAction() == KeyEvent.ACTION_DOWN && skipMode != 0
-                && view.isControllerFullyVisible() && !skip.hasFocus()) {
-            // ↓ з нижнього ряду панелі — на кнопку поверх відео (нижче в панелі нікуди)
+                && view.isControllerFullyVisible()) {
+            // ↓ з нижнього ряду панелі — сховати панель, фокус на кнопку поверх відео (нижче нікуди)
             View f = getCurrentFocus();
-            View nx = f != null ? f.focusSearch(View.FOCUS_DOWN) : null;
-            // з «Разом» униз — звичайним кроком на «Переходити разом» під нею
-            if (nx == null || nx == f || nx == skip || (nx != followButton && !inside(nx, view))) {
+            View row = view.findViewById(R.id.kino_row);
+            if (f != null && inside(f, row)) {
                 view.hideController();
                 focusSkip();
                 swallowUp = k;                                   // інакше відпускання знову показало б панель
@@ -1303,11 +1494,13 @@ public class PlayerActivity extends Activity {
     }
 
     /**
-     * «Назад», коли є кнопка поверх відео: відкрита панель — сховати панель (фокус перейде на кнопку),
-     * інакше — сховати кнопку до кінця серії. Кнопки нема — вийти з програвача, як у 2.0.
+     * «Назад»: спершу закрити меню, тоді сховати панель (фокус перейде на кнопку поверх відео, якщо вона є),
+     * тоді сховати кнопку до кінця серії, і лише потім — вийти з програвача.
      */
     private void goBack() {
-        if (skipMode != 0 && view.isControllerFullyVisible()) {
+        if (menuKind != 0) {
+            closeMenu();
+        } else if (view.isControllerFullyVisible()) {
             view.hideController();
         } else if (skipMode != 0) {
             if (skipMode == 1) introDismissed = true; else nextDismissed = true;
@@ -1555,6 +1748,7 @@ public class PlayerActivity extends Activity {
         ignore(1000);
         setPlaying(false);                                       // пауза лише в себе — у кімнату не шлемо
         speed(base());
+        closeMenu();
         view.hideController();
         view.setUseController(false);
         problemText.setText(msg);

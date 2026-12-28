@@ -1,0 +1,241 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Замінює панель керування Media3 (та сама назва файлу). Без exo_bottom_bar / exo_center_controls:
+     інакше Media3 сама переставляє й ховає їх. Значки великої кнопки — drawable/exo_styled_controls_*. -->
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <!-- Центр — над нижньою панеллю, а не посередині екрана -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_marginBottom="@dimen/kino_center_lift"
+        android:gravity="center_vertical"
+        android:layoutDirection="ltr"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@id/exo_rew_with_amount"
+            android:layout_width="60dp"
+            android:layout_height="60dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:paddingTop="3dp"
+            android:background="@drawable/bg_kino_back"
+            android:nextFocusDown="@id/exo_progress"
+            android:stateListAnimator="@null"
+            android:textColor="#FFFFFF"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@id/exo_play_pause"
+            android:layout_width="92dp"
+            android:layout_height="92dp"
+            android:layout_marginStart="32dp"
+            android:layout_marginEnd="32dp"
+            android:background="@drawable/bg_kino_play"
+            android:nextFocusDown="@id/exo_progress"
+            android:scaleType="center" />
+
+        <Button
+            android:id="@id/exo_ffwd_with_amount"
+            android:layout_width="60dp"
+            android:layout_height="60dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:paddingTop="3dp"
+            android:background="@drawable/bg_kino_fwd"
+            android:nextFocusDown="@id/exo_progress"
+            android:stateListAnimator="@null"
+            android:textColor="#FFFFFF"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/kino_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_margin="12dp"
+        android:background="@drawable/bg_kino_panel"
+        android:clickable="true"
+        android:layoutDirection="ltr"
+        android:orientation="vertical"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="6dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <androidx.media3.ui.DefaultTimeBar
+                android:id="@id/exo_progress"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_kino_seek"
+                android:nextFocusDown="@+id/kino_play"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                app:bar_height="5dp"
+                app:buffered_color="#80FFFFFF"
+                app:played_color="#C6F062"
+                app:scrubber_color="#C6F062"
+                app:scrubber_enabled_size="16dp"
+                app:scrubber_dragged_size="22dp"
+                app:touch_target_height="40dp"
+                app:unplayed_color="#40FFFFFF" />
+
+            <TextView
+                android:id="@id/exo_position"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:fontFeatureSettings="tnum"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text=" / "
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@id/exo_duration"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="4dp"
+                android:fontFeatureSettings="tnum"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/kino_row"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/kino_play"
+            android:layout_width="52dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/bg_kino_button"
+            android:contentDescription="Пауза"
+            android:nextFocusUp="@id/exo_progress"
+            android:nextFocusLeft="@id/kino_play"
+            android:scaleType="center"
+            android:src="@drawable/ic_kino_pause" />
+
+            <TextView
+                android:id="@+id/kino_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/kino_cc"
+            android:layout_width="52dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/bg_kino_button"
+            android:contentDescription="Субтитри"
+            android:nextFocusUp="@id/exo_progress"
+            android:scaleType="center"
+            android:src="@drawable/ic_kino_cc" />
+
+        <ImageButton
+            android:id="@+id/kino_audio"
+            android:layout_width="52dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/bg_kino_button"
+            android:contentDescription="Озвучка"
+            android:nextFocusUp="@id/exo_progress"
+            android:scaleType="center"
+            android:src="@drawable/ic_kino_audio" />
+
+            <FrameLayout
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="10dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_kino_track">
+
+                <View
+                    android:id="@+id/kino_thumb"
+                    android:layout_width="84dp"
+                    android:layout_height="match_parent"
+                    android:layout_margin="0dp"
+                    android:background="@drawable/bg_kino_thumb" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/kino_together"
+                    android:layout_width="84dp"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_kino_segment"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:nextFocusUp="@id/exo_progress"
+                    android:text="Разом"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/kino_solo"
+                    android:layout_width="84dp"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_kino_segment"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:nextFocusUp="@id/exo_progress"
+                    android:text="Сам(-а)"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+                </LinearLayout>
+            </FrameLayout>
+
+        <ImageButton
+            android:id="@+id/kino_gear"
+            android:layout_width="52dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/bg_kino_button"
+            android:contentDescription="Налаштування"
+            android:nextFocusUp="@id/exo_progress"
+            android:nextFocusRight="@id/kino_gear"
+            android:scaleType="center"
+            android:src="@drawable/ic_kino_gear" />
+        </LinearLayout>
+    </LinearLayout>
+</merge>
