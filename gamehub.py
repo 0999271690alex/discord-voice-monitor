@@ -197,14 +197,19 @@ def profile(gid, uid, p, appid, request=None):
     stats = (kpi("Гравців", str(len(totals))) + kpi("Сума часу гравців", core.fmt_dur(sum(totals.values())))
              + kpi("Двоє або більше одночасно", core.fmt_dur(sum(e["shared"] for e in evenings)))
              + kpi("З них в одному голосовому", core.fmt_dur(sum(e["voice"] for e in evenings))))
-    servers = ""
+    rust = ""
+    extra = ""
     if appid == 252490:
+        import ruststatsview
         import rustview
-        servers = rustview.render(gid, uid, p, since, now, request)
+        if request and request.query_params.get("metric") in ruststatsview.METRICS:
+            extra = "&amp;metric=" + request.query_params["metric"]
+        rust = (ruststatsview.render(gid, p, since, now, request)
+                + rustview.render(gid, uid, p, since, now, request))
     return (f'<a class="gh-game" href="/games?p={p}">← Усі ігри</a>'
-            + head(esc(name), game_img(appid, name), periods(p, f"/games/{appid}"))
+            + head(esc(name), game_img(appid, name), periods(p, f"/games/{appid}", extra))
             + '<div class="stats-overview gh-hub"><div class="grid kpis">' + stats + '</div>'
-            + servers
+            + rust
             + overview_pair(_live(games, voice, p, True), _card("Час у грі", players or "За цей період немає запусків."))
             + overview_pair(_history(evenings, {}, p, True),
                             _card("Відкриті досягнення Steam", unlocked or "Немає записаних досягнень за цей період."))

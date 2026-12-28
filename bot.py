@@ -43,6 +43,7 @@ import pubgdata
 import statham
 import steam
 import rustnames
+import ruststats
 import wot
 
 log = logging.getLogger("voicemon")
@@ -233,6 +234,7 @@ class DB:
 
 db = DB(DB_PATH)
 steam.migrate(db.c)
+db.c.executescript(ruststats.SCHEMA)
 db.c.executescript(wot.SCHEMA)
 db.c.executescript(pubg.SCHEMA)
 db.c.executescript(cs.SCHEMA)
@@ -451,6 +453,7 @@ class MonitorBot(commands.Bot):
         weekly_summary.start()
         progress_loop.start()
         steam_poll.start()
+        rust_poll.start()
         wot_poll.start()
         free_poll.start()
         pubg_poll.start()
@@ -3647,6 +3650,18 @@ async def steam_poll():
 
 @steam_poll.before_loop
 async def _steam_wait():
+    await bot.wait_until_ready()
+
+
+@tasks.loop(minutes=30)
+async def rust_poll():
+    if steam.KEY:
+        async with httpx.AsyncClient() as client:
+            await ruststats.sync(db.c, client, now_ts())
+
+
+@rust_poll.before_loop
+async def _rust_wait():
     await bot.wait_until_ready()
 
 
