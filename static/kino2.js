@@ -308,7 +308,8 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
   // ── варіанти з Толоки на сторінці з TMDB ──
   var rels = document.getElementById('knrels');
   if (rels) {
-    var u = '/kino/api/trels?q=' + encodeURIComponent(rels.dataset.q) + (rels.dataset.y ? '&y=' + rels.dataset.y : '') + '&s=1';
+    var u = '/kino/api/trels?q=' + encodeURIComponent(rels.dataset.q) + (rels.dataset.y ? '&y=' + rels.dataset.y : '') + '&s=1'
+      + (document.querySelector('form[data-knlist="add"]') ? '&l=1' : '');
     fetch(u, { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
       .then(function (j) { rels.innerHTML = j.html || ''; if (typeof j.ua === 'boolean') listButton(j.ua); })

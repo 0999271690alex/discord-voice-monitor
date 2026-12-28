@@ -201,7 +201,7 @@ class AllListTests(Web):
         back = self.post("/kino/later", {"key": "movie:2", "op": "add", "back": "/kino/fav?t=all"})
         self.assertEqual(back, "/kino/fav?t=all")
         row = later(ME, "movie:2")
-        self.assertEqual((row["title"], row["tmdb_id"], row["kind"], row["shared"]), ("Олин фільм", 2, "movie", 0))
+        self.assertEqual((row["title"], row["tmdb_id"], row["kind"], row["shared"]), ("Олин фільм", 2, "movie", 1))      # «+ мені теж» видно всім
         self.post("/kino/later", {"key": "w:9", "op": "add"})
         self.assertEqual(later(ME, "w:9")["title"], "Спільний фільм")
 
@@ -234,9 +234,9 @@ class StatusTests(Web):
             self.assertEqual(cards["Качається"], (f"/kino/manage/{busy}", "качається"))
             self.assertEqual(cards["Є роздача"], ("/kino/t/movie/13", "є роздача"))
             self.assertEqual(cards["Чекаємо"], ("/kino/t/movie/14", "чекаємо роздачу"))
-            self.assertEqual(cards["Новий"], ("/kino/t/movie/15", "перевіряємо"))
+            self.assertEqual(cards["Новий"], ("/kino/t/movie/15", "перевіримо згодом"))
         # ТВ: «Прибрати» під карткою — лише де нема сторінки з кнопкою списку (поки качається, обидві ведуть у стан)
-        shown = re.findall(r'class="kn-favx kn-favx-tv" data-tvconfirm="Прибрати «([^»]+)»', self.get("/kino/fav", tv=True))
+        shown = re.findall(r'class="kn-favx kn-favx-tv" data-tvconfirm="«([^»]+)» зникне', self.get("/kino/fav", tv=True))
         self.assertEqual(shown, ["Качається"])
 
     def test_film_without_tmdb_links_to_search(self):
@@ -268,9 +268,10 @@ class TrelsTests(Web):
         self.search([rel("Інший (1999) Ukr", topic=3)])                    # не той рік
         self.assertFalse(self.trels()["ua"])
         self.search([])
-        data = self.trels()
+        data = self.trels(l=1)                                             # на сторінці є кнопка «Повідомити»
         self.assertFalse(data["ua"])
         self.assertIn("бот напише, коли зʼявиться", data["html"])
+        self.assertNotIn("бот напише", self.trels()["html"])               # кнопки нема (пошук, фільм уже в списку)
 
     def test_voices_from_toloka_page_count(self):
         self.search([rel(ukr=0, title="Film (2024) 1080p")])

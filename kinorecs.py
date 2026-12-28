@@ -199,18 +199,19 @@ def later_find(db, uid: int, key: str, kind: str | None = None, tmdb_id: int | N
     return db.q("SELECT * FROM kino_later WHERE uid=? AND key=?", (uid, key))
 
 
-def later_add(db, uid: int, key: str, row: dict, wait: bool = False) -> bool:
-    """Додати у список, якщо фільму там ще нема; wait — написати в ЛС, коли зʼявиться. → чи додано тепер."""
+def later_add(db, uid: int, key: str, row: dict, wait: bool = False, shared: bool = False) -> bool:
+    """Додати у список, якщо фільму там ще нема; wait — написати в ЛС, коли зʼявиться; shared — видно в «Усіх», навіть
+    якщо список закритий («+ мені теж»: як голос у колишньому «Бажаному»). → чи додано тепер."""
     mine = later_find(db, uid, key, row.get("kind"), row.get("tmdb_id"))
     if mine:
         if wait:
             for r in mine:
                 db.x("UPDATE kino_later SET wait=1, notified=0 WHERE uid=? AND key=?", (uid, r["key"]))
         return False
-    db.x("INSERT OR REPLACE INTO kino_later(uid, key, item_id, kind, tmdb_id, title, year, poster, ts, wait)"
-         " VALUES(?,?,?,?,?,?,?,?,?,?)", (uid, key, row.get("item_id"), row.get("kind"), row.get("tmdb_id"),
-                                          row.get("title"), row.get("year"), row.get("poster"), int(time.time()),
-                                          int(wait)))
+    db.x("INSERT OR REPLACE INTO kino_later(uid, key, item_id, kind, tmdb_id, title, year, poster, ts, wait, shared)"
+         " VALUES(?,?,?,?,?,?,?,?,?,?,?)", (uid, key, row.get("item_id"), row.get("kind"), row.get("tmdb_id"),
+                                            row.get("title"), row.get("year"), row.get("poster"), int(time.time()),
+                                            int(wait), int(shared)))
     return True
 
 
@@ -242,20 +243,20 @@ def save_avail(db, film: str, state: str) -> None:
          (film, state, now, now if state == "found" else None))
 
 
-def library(db, gid: int) -> dict[str, tuple[bool, int]]:
-    """Що вже в кінозалі: «k{id}» і «movie:603» → (готове?, id запису). Готове важливіше за те, що ще качається."""
-    out: dict[str, tuple[bool, int]] = {}
+def library(db, gid: int) -> dict[str, tuple[bool, int, str]]:
+    """Що вже в кінозалі: «k{id}» і «movie:603» → (готове?, id запису, стан). Готове важливіше за те, що ще качається."""
+    out: dict[str, tuple[bool, int, str]] = {}
     for r in db.q("SELECT id, kind, tmdb_id, state FROM kino_items WHERE guild_id=? AND state IN "
                   "('meta','choosing','downloading','processing','ready') ORDER BY state='ready', id", (gid,)):
-        hit = (r["state"] == "ready", r["id"])
+        hit = (r["state"] == "ready", r["id"], r["state"])
         out[f"k{r['id']}"] = hit
         if r["tmdb_id"]:
             out[film_id("", r["kind"], r["tmdb_id"])] = hit
     return out
 
 
-def in_library(lib: dict, r) -> tuple[bool, int] | None:
-    """Запис списку → (готове?, id) у кінозалі або None."""
+def in_library(lib: dict, r) -> tuple[bool, int, str] | None:
+    """Запис списку → (готове?, id, стан) у кінозалі або None."""
     hits = [h for h in (lib.get(f"k{r['item_id']}") if r["item_id"] else None,
                         lib.get(film_id(r["key"], r["kind"], r["tmdb_id"]))) if h]
     return max(hits) if hits else None
@@ -271,6 +272,7 @@ def decorate(db, gid: int, rows: list[dict]) -> list[dict]:
         hit = in_library(lib, d)
         d["iid"] = hit[1] if hit and hit[0] else None
         d["busy"] = hit[1] if hit and not hit[0] else None
+        d["busy_state"] = hit[2] if d["busy"] else ""
         d["status"] = ("ready" if d["iid"] else "loading" if d["busy"]
                        else av.get(d["film"]) or ("none" if d.get("wait") else ""))
     return rows

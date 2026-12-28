@@ -1122,15 +1122,15 @@ def check_film_ui(R: Run, ids: dict) -> list[str]:
     menu = R.c.ev("Array.prototype.map.call(document.querySelectorAll('details.kn-dots[open] .kn-menu a, details.kn-dots[open] .kn-menu button'), function(e){return e.textContent.trim()})")
     if any("VLC" in m for m in menu):
         P.append(f"у меню ⋯ є VLC: {menu}")
-    if not any("Прибрати з Улюбленого" in m for m in menu):
-        P.append(f"у меню ⋯ нема «Прибрати з Улюбленого» (Шерлок у списку): {menu}")
+    if not any("Прибрати з мого списку" in m for m in menu):
+        P.append(f"у меню ⋯ нема «Прибрати з мого списку» (Шерлок у списку): {menu}")
     if R.c.ev("!!document.querySelector('.kn-menu .k-del') && document.querySelector('.kn-menu .k-del').getClientRects().length"):
         P.append("«Видалити з кінозалу» видно на ТВ (kino.css ховає .tv .k-del — пультом видаляти не можна)")
     c = R.cur()
     if not c or not R.c.ev("!!document.activeElement.closest('.kn-menu')"):
         P.append(f"після відкриття ⋯ фокус не в меню: {fmt(c)}")
     R.shot("film-menu")
-    # «Прибрати з Улюбленого»: OK відправляє форму одразу (зворотна дія — без діалогу)
+    # «Прибрати з мого списку»: OK відправляє форму одразу (зворотна дія — без діалогу)
     if R.c.ev("!!document.querySelector('details.kn-dots[open]')"):
         R.back()
     c = R.cur()
@@ -1571,7 +1571,7 @@ def check_list_tv(R: Run) -> list[str]:
         R.press("Enter")
         time.sleep(0.4)
         dlg = R.c.ev("(function(){var d=document.querySelector('dialog[open]'); return d ? d.innerText : ''})()")
-        if "Прибрати «" not in dlg:
+        if "зникне з твого списку" not in dlg:
             P.append(f"«Прибрати» без підтвердження: {dlg!r}")
         else:
             R.shot("fav-confirm")
@@ -1624,7 +1624,7 @@ def check_web_structure(base: str, cookie) -> list[str]:
     need("data-kn=search" in htv, "ТВ: лупа в меню має відкривати пошук, як і було")
     f = fly(h)
     need("Довідка" in f and "Якість і стиснення" not in f, "сайт: «Ще» — пункт має називатись «Довідка»")
-    need("Рулетка</b>" not in f and "Що подивитись</b>" not in f and "мій список, усі, що подивитись, рулетка" in f, "сайт: «Ще» — окремі «Рулетка»/«Що подивитись» мали зникнути")
+    need("Рулетка</b>" not in f and "Що подивитись</b>" not in f and "списки, що подивитись і рулетка" in f, "сайт: «Ще» — окремі «Рулетка»/«Що подивитись» мали зникнути")
     c, _, h = get("/kino/catalog", DESK_UA)
     need(c == 200 and "<h2>Продовжити</h2>" not in h and 'class="kn-grid"' in h, "сайт: Каталог без «Продовжити», із сіткою")
     for ua in (DESK_UA, TV_UA):
@@ -1692,7 +1692,7 @@ def check_web_structure(base: str, cookie) -> list[str]:
     c, _, h = get("/kino/quality", TV_UA)
     need("Що означає якість" in h, "ТВ: заголовок довідки змінився")
     c, _, h = get("/kino/fav", TV_UA)
-    need(">Моє</a>" in h and ">Усіх</a>" in h and ">Мій список</a>" not in h.split("<h1>", 1)[0], "ТВ: вкладки «Улюбленого» — «Моє | Усіх»")
+    need(">Мої</a>" in h and ">Усіх</a>" in h and ">Мій список</a>" not in h.split("<h1>", 1)[0], "ТВ: вкладки «Улюбленого» — «Мої | Усіх»")
     # ── ТВ: без змін ──
     c, _, h = get("/kino", TV_UA)
     need("Усе в кінозалі" in h and "kn-catall" not in h and "Нове в кінозалі" not in h and 'href="/kino/manage"' in h, "ТВ: Афіша змінилась (має бути повна сітка, «+»)")

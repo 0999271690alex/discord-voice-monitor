@@ -397,7 +397,7 @@ def dm_text(d: dict) -> str:
     if d["status"] == "ready":
         line, path = "уже можна дивитись.", f"/kino/{d['iid']}"
     else:
-        line = "на Толоці зʼявилась роздача з українською."
+        line = "на Толоці зʼявилась роздача з українською. Відкрий і тисни «Качати»."
         path = f"/kino/t/{kind}/{d['tmdb_id']}" if d["tmdb_id"] else "/kino/find?" + urlencode({"q": d["title"] or ""})
     year = f" ({d['year']})" if d["year"] else ""
     what = "серіал" if kind == "series" else "фільм"
@@ -497,10 +497,10 @@ def hero_list_form(tok: str, key: str, back: str, *, on: bool, waiting: bool, mi
     if on:
         faces = (look("kn-face-in", "check", "У списку · повідомимо", "Повідомимо") if waiting
                  else look("kn-face-in", "check", "У моєму списку", "У списку"))
-        label = "У списку, повідомимо — прибрати" if waiting else "У списку — прибрати"
+        label = "У списку, повідомимо — прибрати" if waiting else "У моєму списку — прибрати"
         extra, form_attr = "", ""
     else:
-        faces = (look("kn-face-add", "hist", "У мій список", "У список", missing)
+        faces = (look("kn-face-add", "hist", "У мій список", "У мій список", missing)
                  + look("kn-face-wait", "bell", "Повідомити, коли зʼявиться", "Повідомити", not missing))
         label = "Повідомити, коли зʼявиться" if missing else "У мій список"
         extra = f'<input type="hidden" name="wait" value="{1 if missing else ""}">'
@@ -535,16 +535,19 @@ async def later_post(request: Request):
            "title": f.get("title", "")[:200], "year": num("year"), "poster": f.get("poster", "")[:300] or None}
     op = f.get("op") or ("del" if kinorecs.later_find(db, uid, key, row["kind"], row["tmdb_id"]) else "add")
     if op == "del":
+        waiting = any(r["wait"] for r in kinorecs.later_find(db, uid, key, row["kind"], row["tmdb_id"]))
         kinorecs.later_remove(db, uid, key, row["kind"], row["tmdb_id"])
-        K.flash(request, "Прибрано з «Мого списку».")
+        K.flash(request, "Прибрано з «Мого списку»" + (" — бот про нього більше не напише." if waiting else "."))
         return RedirectResponse(back, status_code=303)
+    shared = False
     if not row["title"]:                                 # «+ мені теж»: поля — з видимого мені запису
         src = kinorecs.visible_row(db, uid, key, public_uids())
+        shared = src is not None
         if src is None and row["item_id"] and (it := K.item(row["item_id"])):
             src = {"item_id": it["id"], "kind": it["kind"] or "movie", "tmdb_id": it["tmdb_id"],
                    "title": it["title"], "year": it["year"], "poster": it["poster"]}
         if src is None:
-            K.flash(request, "Цього фільму вже нема в списках.")
+            K.flash(request, "Цього фільму вже нема в списках. Знайди його в «Пошуку» й натисни «У мій список».")
             return RedirectResponse(back, status_code=303)
         row = {k: src[k] for k in row}
     film = kinorecs.film_id(key, row["kind"], row["tmdb_id"])
@@ -553,9 +556,9 @@ async def later_post(request: Request):
     if asked and kinorecs.avail_state(db, film) == "found":
         db.x("DELETE FROM kino_avail WHERE key=?", (film,))     # на сторінці роздачі вже нема — перевірити знову
     wait = asked or (not have and kinorecs.avail_state(db, film) == "none")
-    kinorecs.later_add(db, uid, key, row, wait)
-    K.flash(request, "🔔 Додано в «Мій список». Бот напише в Discord, коли зʼявиться роздача." if wait
-            else "🕓 Додано в «Мій список».")
+    kinorecs.later_add(db, uid, key, row, wait, shared)
+    K.flash(request, ("🔔 Додано в «Мій список». Бот напише в Discord, коли зʼявиться роздача." if wait
+                      else "🕓 Додано в «Мій список».") + (" Інші бачитимуть, що тобі теж цікаво." if shared else ""))
     return RedirectResponse(back, status_code=303)
 
 
@@ -590,7 +593,8 @@ async def wish_gone(request: Request):
     user, deny = await K.kgate(request)
     if deny:
         return deny
-    K.flash(request, "«Бажане» тепер у «Моєму списку»: відкрий фільм і натисни «У мій список».")
+    K.flash(request, "«Бажане» тепер у «Моєму списку», тож стара кнопка не спрацювала. Відкрий потрібний фільм — "
+                     "там його можна качати чи додати собі.")
     return RedirectResponse("/kino/fav?t=all", status_code=303)
 
 
@@ -612,9 +616,11 @@ def roulette_html(uid: int, tok: str, won_iid: int = 0) -> str:
     names = esc(json.dumps([f["title"] for f in pool] or ([won["title"]] if won else []), ensure_ascii=False))
     out = ""
     if won:
+        pick = won["kind"] == "series" and won["state"] in ("meta", "choosing")     # серіал качається після вибору серій
         out = (f'<section class="card k-won" id="kwon" data-title="{esc(won["title"] or "")}"><h2>🎰 Випало:</h2>'
                f'<p class="k-wontitle">{esc(won["title"] or "")}{yr(won)}</p>'
-               f'<p><a class="btn" href="/kino/manage/{won_iid}">{bico("dl")}Вже качається — подивитись</a></p></section>')
+               f'<p><a class="btn" href="/kino/manage/{won_iid}">{bico("dl")}'
+               f'{"Вибрати серії" if pick else "Вже качається — подивитись"}</a></p></section>')
     if not pool:
         if won:
             out += f'<div class="k-reel" id="kreel" data-names="{names}" hidden></div>'
@@ -624,8 +630,8 @@ def roulette_html(uid: int, tok: str, won_iid: int = 0) -> str:
                   f'<span>🎰<small>Крути — тут випаде фільм</small></span></div>'   # підпис зникає з першим прокрутом (kino.js)
                   f'<form method="post" action="/kino/wish/roll" id="krollf">{_hidden(tok)}'
                   f'<button type="submit" class="btn">{bico("dice")}Крутити рулетку</button></form>'
-                  '<p class="muted small">Випадає фільм, на який є роздача, і одразу качається. Чим більше людей його '
-                  'хочуть — тим більший шанс.</p></section>')
+                  '<p class="muted small">Випадає фільм чи серіал із роздачею. Фільм качається одразу, а для серіалу '
+                  'спершу вибери серії. Чим більше людей хочуть — тим більший шанс.</p></section>')
 
 
 async def start_film(film: dict, uid: int) -> int | None:
@@ -688,10 +694,11 @@ async def roll(request: Request):
     except Exception as e:  # noqa: BLE001 — Толока, Jackett, qBittorrent, зіпсований торент
         core.log.warning("kino roulette «%s»: %r", name, e)
         why = str(e) if isinstance(e, kino.KinoError) else "сервер чи Толока зараз не відповідають"
-        K.flash(request, f"🎰 Випало «{name}», але поставити не вийшло: {why}")
+        K.flash(request, f"🎰 Випало «{name}», але почати качати не вийшло: {why}. Спробуй пізніше.")
         return RedirectResponse(back, status_code=303)
     if not iid:
-        K.flash(request, f"🎰 Випало «{name}», але підхожої роздачі зараз нема. Крути ще раз.")
+        K.flash(request, f"🎰 Випало «{name}», але підхожої роздачі зараз нема. "
+                         + ("Крути ще раз." if len(pool) > 1 else "Спробуй пізніше."))
         return RedirectResponse(back, status_code=303)
     it = K.item(iid)
     if it and (warn := kino.warn_2k(it["release"] or "")):

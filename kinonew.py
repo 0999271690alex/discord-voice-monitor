@@ -183,7 +183,7 @@ MORE = [("/kino/rating", "rating", "Статистика роздач", "скі�
 RAIL_WEB = [r_ for r_ in RAIL if r_[0] != "/kino/manage"]
 MORE_WEB = [("/kino/manage", "add", "Додати й керувати", "пошук і стан завантажень"),
             ("/kino/rating", "rating", "Статистика роздач", "скільки роздали, технічні деталі"),
-            ("/kino/fav", "fav", "Улюблене", "мій список, усі, що подивитись, рулетка"),
+            ("/kino/fav", "fav", "Улюблене", "списки, що подивитись і рулетка"),
             ("/kino/quality", "quality", "Довідка", "якість, роздачі, на чому дивитись"),
             ("/kino/speed", "speed", "Тест швидкості", "чи вистачить інтернету на кіно"),
             ("/kino/app", "app", "Програма для ТВ і телефону", "завантажити й оновити")]
@@ -1094,12 +1094,13 @@ def _rank_row(i: int, h: str, r: dict, adopted: dict, peak: float) -> str:
 
 # ─── Улюблене: «Мій список» (Мої · Усіх) і «Що подивитись» ──────────────────
 
-# ТВ: вкладки «Моє | Усіх» — це і є перемикач. Сайт: вкладки «Мій список» і «Що подивитись», а «Мої | Усіх» — під шапкою.
-FAV_TABS = [("mine", "Моє", "/kino/fav"), ("all", "Усіх", "/kino/fav?t=all")]
+# ТВ: вкладки «Мої | Усіх» — це і є перемикач. Сайт: вкладки «Мій список» і «Що подивитись», а «Мої | Усіх» — під шапкою.
+FAV_TABS = [("mine", "Мої", "/kino/fav"), ("all", "Усіх", "/kino/fav?t=all")]
 FAV_TABS_WEB = [("mine", "Мій список", "/kino/fav"), ("recs", "Що подивитись", "/kino/fav?t=recs")]
-# Стан фільму в списку (kinorecs.decorate)
+# Стан фільму в списку (kinorecs.decorate). Поки він не готовий, підпис залежить від стану запису в кінозалі.
 LIST_STATUS = {"ready": "можна дивитись", "loading": "качається", "found": "є роздача", "none": "чекаємо роздачу",
-               "": "перевіряємо"}
+               "": "перевіримо згодом"}
+BUSY_STATUS = {"choosing": "чекає вибору серій", "processing": "готується"}
 
 
 def fav_tabs(cur: str) -> str:
@@ -1134,7 +1135,8 @@ def _fav_card(r: dict, n: int, who: str = "") -> str:
     it = {"id": r["iid"] or n, "title": r["title"], "year": r["year"], "poster": r["poster"]}
     sub = " · ".join(b for b in (str(r["year"] or ""), "серіал" if r.get("kind") == "series" else "") if b)
     st = r["status"]
-    return card(href, it, sub=sub, foot=f'<span class="kn-fst{" " + st if st else ""}">{LIST_STATUS[st]}</span>' + who)
+    label = BUSY_STATUS.get(r.get("busy_state"), LIST_STATUS[st]) if st == "loading" else LIST_STATUS[st]
+    return card(href, it, sub=sub, foot=f'<span class="kn-fst{" " + st if st else ""}">{label}</span>' + who)
 
 
 def _list_cell(r: dict, n: int, tok: str, back: str, *, who: str = "", mine: bool = True, tv_remove: bool = False) -> str:
@@ -1145,10 +1147,12 @@ def _list_cell(r: dict, n: int, tok: str, back: str, *, who: str = "", mine: boo
     title = esc(r["title"])
     if mine:
         no_page = bool(r["busy"]) or not (r["iid"] or r.get("tmdb_id"))   # поки качається, обидві сторінки ведуть у стан
+        ask = f"«{title}» зникне з твого списку." + (" Бот про нього більше не напише." if r.get("wait") else "")
+        word = "З мого списку" if tv_remove else "Прибрати"   # в «Усіх» прибирається лише своє: інші лишаються
         form = (f'<form method="post" action="/kino/later" class="kn-favx{" kn-favx-tv" if tv_remove or no_page else ""}" '
-                f'data-tvconfirm="Прибрати «{title}» з мого списку?" data-tvok="Прибрати">{hid}'
+                f'data-tvconfirm="{ask}" data-tvok="Прибрати">{hid}'
                 f'<input type="hidden" name="op" value="del"><button type="submit" class="kn-mini" '
-                f'aria-label="Прибрати {title} з мого списку">✕ Прибрати</button></form>')
+                f'aria-label="Прибрати {title} з мого списку">✕ {word}</button></form>')
     else:
         form = (f'<form method="post" action="/kino/later" class="kn-metoo">{hid}<input type="hidden" name="op" value="add">'
                 f'<button type="submit" class="kn-mini kn-mebtn" aria-label="+ мені теж: {title}">+ мені теж</button></form>')
@@ -1184,10 +1188,10 @@ async def kino_fav(request: Request, t: str = "mine"):
         body = (fav_tabs("all") + _head("Усі списки", plural(len(rows), "фільм", "фільми", "фільмів") if rows else "")
                 + switch + K.take_flash(request)
                 + '<p class="kn-hint">Що хочуть подивитись: твій список і списки тих, хто їх відкрив. '
-                  'Теж хочеш — тисни «+ мені теж».</p>'
+                  'Теж хочеш — тисни «+ мені теж»: це побачать усі.</p>'
                 + kinofun.roulette_html(uid, tok, won_iid)
                 + (f'<div class="kn-grid">{cells}</div>' if cells else
-                   '<p class="muted">Поки порожньо. Відкрий фільм і натисни «У мій список» — він зʼявиться тут.</p>'))
+                   '<p class="muted">Поки порожньо. Знайди фільм у «Пошуку» й натисни «У мій список» — він зʼявиться тут.</p>'))
         return K.kpage("Улюблене", body, user)
     rows = kinorecs.later_list(core.db, gid, uid)
     cells = "".join(_list_cell(r, i, tok, "/kino/fav") for i, r in enumerate(rows))
@@ -1195,16 +1199,18 @@ async def kino_fav(request: Request, t: str = "mine"):
     toggle = _form("pub", "Мій список бачать усі" if pub else "Бачу лише я", "kn-btn kn-ghost", "/kino/fav",
                    bico("eye" if pub else "lock"))
     if pub:
-        seen = "Інші бачать цей список у «Усіх»."
+        seen = "Інші бачать ці фільми в «Усіх»."
+    elif any(r["shared"] for r in rows):
+        seen = ("Зараз список бачиш лише ти, крім фільмів із «+ мені теж» і колишнього «Бажаного»: їх бачать усі. "
+                "Кнопка «Бачу лише я» вгорі відкриє весь список.")
     else:
-        seen = "Зараз список бачиш лише ти — перемикач угорі відкриє його для всіх."
-        if any(r["shared"] for r in rows):
-            seen += " Фільми з колишнього «Спільного» видно всім."
+        seen = "Зараз список бачиш лише ти — кнопка «Бачу лише я» вгорі відкриє його для всіх."
     body = (fav_tabs("mine") + _head("Мій список", plural(len(rows), "фільм", "фільми", "фільмів") if rows else "", toggle)
             + switch + K.take_flash(request)
             + f'<p class="kn-hint">Коли на щось зі списку зʼявиться роздача з українською, бот напише в Discord. {seen}</p>'
             + (f'<div class="kn-grid">{cells}</div>' if cells else
-               '<p class="muted">Поки порожньо. Відкрий фільм і натисни «У мій список».</p>'))
+               '<p class="muted">Поки порожньо. Знайди фільм у «Пошуку» й натисни «У мій список». У фільмів із кінозалу '
+               'ця кнопка в меню ⋯.</p>'))
     return K.kpage("Улюблене", body, user)
 
 
@@ -2199,7 +2205,7 @@ async def manage_tv(request: Request, user: dict, q: str) -> HTMLResponse:
                         f'<span class="kn-hrt"><b>{esc(r.title)}</b><span class="kn-hrs">{bico("wish") + "найкраще · " if i == 0 else ""}{esc(sub)}</span></span>'
                         f'<span class="kn-hra">Додати</span></button></form>')
         if not rows and not msg:
-            msg = "На Толоці нічого підходящого. Спробуй англійську назву."
+            msg = "На Толоці нічого підхожого. Спробуй англійську назву."
     fld = (f'<p><button type="button" class="kn-fld" data-kbd="submit" data-action="/kino/manage" data-label="Шукати" '
            f'data-q="{esc(q)}"{"" if rows else " data-start"}>{ico(I["search"])}<span>{esc(q) or "Назва фільму чи серіалу"}</span></button></p>')
     parts.append(fld)
@@ -2561,7 +2567,7 @@ def _seeds_ua(n: int) -> str:
 
 
 @app.get("/kino/api/trels")
-async def kino_api_trels(request: Request, q: str = "", y: int | None = None, s: int = 0):
+async def kino_api_trels(request: Request, q: str = "", y: int | None = None, s: int = 0, l: int = 0):
     """Варіанти з Толоки для сторінки з TMDB — ті самі кнопки, що на «Додати фільм» (pick → /kino/manage/add).
     s=1 — спокійний вигляд сторінки з TMDB: список із тонкими лініями, технічні мітки одним тихим рядком; без s — як було."""
     user, deny = await K.kgate(request)
@@ -2630,11 +2636,13 @@ async def kino_api_trels(request: Request, q: str = "", y: int | None = None, s:
                     + f'<span class="muted small">{kino.gb(r.size)} · {seed_t}</span></div><div class="k-acts">'
                     f'<form method="post" action="/kino/manage/add" class="k-get"><input type="hidden" name="csrf" value="{esc(tok)}">'
                     f'<input type="hidden" name="pick" value="{k}">{qh}<button type="submit"{lab("Качати")}>{bico("dl")}Качати</button></form></div></li>')
-    keep = " Кнопка вгорі збереже фільм у «Мій список» — бот напише, коли зʼявиться." if s and not found else ""  # found, а рядків нема — усе завелике для Кінолоха: бот про це не напише
+    # l=1 — на сторінці є кнопка «Повідомити» (фільму ще нема в списку). found, а рядків нема — усе завелике для
+    # Кінолоха: бот про це не напише
+    keep = " Натисни «Повідомити» вгорі — бот напише, коли зʼявиться." if l and not found else ""
     html = (f'<ul class="k-rels{" kn-rlist" if s and web else ""}">{"".join(rows)}</ul>' if rows else
-            ('<p class="kn-hint">На Толоці поки нічого підходящого. Спробуй іншу назву (англійську чи оригінальну) або встав посилання '
+            ('<p class="kn-hint">На Толоці поки нічого підхожого. Спробуй іншу назву (англійську чи оригінальну) або встав посилання '
              f'на роздачу в поле пошуку вгорі.{keep}</p>' if not on_tv() else
-             f'<p class="kn-hint">На Толоці поки нічого підходящого. Можна <a href="/kino/manage?q={quote_plus(q)}">пошукати вручну</a> '
+             f'<p class="kn-hint">На Толоці поки нічого підхожого. Можна <a href="/kino/manage?q={quote_plus(q)}">пошукати вручну</a> '
              f'або вставити посилання на роздачу там же.{keep}</p>'))
     out = {"html": html}
     if q:                                              # «є роздача» (те саме визначення, що у фоновій перевірці)
@@ -3104,11 +3112,11 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
                 f'<input type="hidden" name="on" value="{0 if on else 1}"><button type="submit" class="kn-mi" aria-pressed="{"true" if on else "false"}">'
                 f'{bico("boxon" if on else "box")}Нові серії — качати самі</button></form>')
     later = kinofun.later_button(uid, it, tok).replace('class="card k-latercard"', 'class="kn-later"')
-    if tv:                                             # ТВ: «Прибрати з Улюбленого», коли вже там; без «Мій список →» і без VLC
+    if tv:                                             # ТВ: «Прибрати з мого списку», коли вже там; без «Мій список →» і без VLC
         in_fav = bool(kinorecs.later_find(core.db, uid, kinorecs.later_key(iid, None, None), it["kind"], it["tmdb_id"]))
         later = re.sub(r'<a class="muted small" href="/kino/fav">[^<]*</a>', "", later)
         if in_fav:
-            later = later.replace(bico("check") + "<span>У моєму списку</span>", bico("x") + "<span>Прибрати з Улюбленого</span>")
+            later = later.replace(bico("check") + "<span>У моєму списку</span>", bico("x") + "<span>Прибрати з мого списку</span>")
     menu = ((f'<a class="kn-mi" href="/kino/vlc/{iid}/{n}.m3u" download="{esc(K.safe_name(name))}.m3u">{bico("app")}Відкрити у VLC</a>' if not tv else "")
             + later
             + auto
