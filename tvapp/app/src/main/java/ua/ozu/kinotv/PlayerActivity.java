@@ -63,6 +63,7 @@ import okhttp3.WebSocketListener;
 public class PlayerActivity extends Activity {
     static final String EXTRA_IID = "iid", EXTRA_N = "n", EXTRA_SEED = "seed";
     private static final long SEEK_BACK_MS = 5_000, SEEK_FWD_MS = 15_000;   // крок перемотки: назад і вперед
+    private static final int BUFFER_AHEAD_MS = 180_000;
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private ExoPlayer player;
@@ -147,6 +148,9 @@ public class PlayerActivity extends Activity {
         root.addView(view, new FrameLayout.LayoutParams(-1, -1));
         skip = skipButton();
         root.addView(skip, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START));
+        card = new SpeedCard(this);
+        root.addView(card.box, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START));
+        androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(this).addEventListener(h, meter);
         setContentView(root);
         hideBars();
         setupPanel();
@@ -158,6 +162,7 @@ public class PlayerActivity extends Activity {
             placeSkip(vis == View.VISIBLE);
             view.post(this::liftSubtitles);
             if (vis == View.VISIBLE) shownAt = SystemClock.elapsedRealtime();
+            else if (card.shown()) card.focus();
             else focusSkip();                                    // панель сховалась — фокус на кнопку поверх відео
         });
         root.addView(problemPanel(), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
@@ -282,6 +287,7 @@ public class PlayerActivity extends Activity {
             view.post(this::liftSubtitles);
             refreshSettings();
         }));
+        if (seed == null) rows.add(speedRow());
         if (!ffFirst)
             rows.add(new PlayerMenu.Row("Нема звуку?", "Спробувати інший спосіб відтворення звуку", null, false, () -> {
                 closeMenu();
@@ -376,14 +382,17 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) skip.getLayoutParams();
         p.setMargins(dp(19) + insetL, 0, 0, dp(panel ? PANEL_DP + 2 : 32) + insetB);
         skip.setLayoutParams(p);
+        FrameLayout.LayoutParams c = (FrameLayout.LayoutParams) card.box.getLayoutParams();
+        c.setMargins(dp(19) + insetL, 0, dp(19) + insetR, dp(panel ? PANEL_DP + 2 : 32) + insetB);
+        card.box.setLayoutParams(c);
     }
 
     /** Видимість кнопки поверх відео (під меню — схована) і куди з неї та на неї ходить пульт. */
     private void applySkip() {
-        boolean show = skipMode != 0 && menuKind == 0 && !inPip();
+        boolean show = skipMode != 0 && menuKind == 0 && !inPip() && !card.shown();
         skip.setVisibility(show ? View.VISIBLE : View.GONE);
         view.findViewById(androidx.media3.ui.R.id.exo_progress)
-                .setNextFocusUpId(show ? skip.getId() : androidx.media3.ui.R.id.exo_play_pause);
+                .setNextFocusUpId(show ? skip.getId() : card.shown() ? card.keepId() : androidx.media3.ui.R.id.exo_play_pause);
         view.findViewById(androidx.media3.ui.R.id.exo_rew_with_amount)
                 .setNextFocusDownId(show ? skip.getId() : androidx.media3.ui.R.id.exo_progress);
     }
@@ -414,14 +423,24 @@ public class PlayerActivity extends Activity {
                         : androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 // вбудований розкодовувач не запустився (слабкий ТВ, HEVC/HDR) — пробувати наступний, а не падати
                 .setEnableDecoderFallback(true);
-        player = new ExoPlayer.Builder(this, rf)
+        ExoPlayer.Builder builder = new ExoPlayer.Builder(this, rf)
                 .setSeekBackIncrementMs(SEEK_BACK_MS)
-                .setSeekForwardIncrementMs(SEEK_FWD_MS)
-                .build();
+                .setSeekForwardIncrementMs(SEEK_FWD_MS);
+        // Запас наперед — до 3 хв замість 50 с, щоб короткі просадки інтернету не зупиняли фільм. Межа памʼяті в байтах
+        // стандартна, але тепер і звичайний 1080p доходить до неї, тож памʼяті йде більше, ніж раніше.
+        // (4K і так доходив до цієї межі). На слабких пристроях (купа менша за 192 МБ) лишаємо стандартний запас
+        if (Runtime.getRuntime().maxMemory() >= 192L * 1024 * 1024)
+            builder.setLoadControl(new androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(BUFFER_AHEAD_MS, BUFFER_AHEAD_MS,
+                            androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                            androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
+                    .build());
+        player = builder.build();
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                 .setPreferredAudioLanguages("uk", "en")
                 .build());
         player.addListener(listener);
+        prevState = Player.STATE_IDLE;
         updatePlayButton();
         ownPlays = ownPauses = ownSeeks = 0;                     // подій старого програвача вже не буде
         speedSet = 1f;
@@ -575,6 +594,8 @@ public class PlayerActivity extends Activity {
         if (switching || closed || (seed == null && targetIid <= 0) || targetN < 0) return;
         savePos(true);                                           // до switching: savePos при switching виходить і не зберігає
         switching = true;
+        swapping = false;
+        hideHint();
         closeMenu();
         sharedNext = together;
         showSkip(0);
@@ -626,7 +647,7 @@ public class PlayerActivity extends Activity {
 
     /** Фокус на кнопку поверх відео — лише коли вона є і нічого іншого на екрані нема. Єдине місце з цією перевіркою. */
     private void focusSkip() {
-        if (skipMode == 0 || menuKind != 0 || problem || closed || inPip() || isFinishing()) return;
+        if (skipMode == 0 || menuKind != 0 || card.shown() || problem || closed || inPip() || isFinishing()) return;
         skip.requestFocus();
     }
 
@@ -689,6 +710,13 @@ public class PlayerActivity extends Activity {
         Net.getJson(apiPath(which), jj -> Net.lanize(jj, () -> { if (seq == loadSeq) start(jj); }), err -> {
             if (closed || seq != loadSeq) return;
             if ("login".equals(err)) { expired(); return; }
+            if (swapping) {                                      // легша версія не відкрилась — дивимось далі цю
+                swapping = false;
+                loadIid = 0;
+                toast("Не вдалося перемкнути. Лишаю як було.");
+                if (player.getPlaybackState() == Player.STATE_IDLE) player.prepare();
+                return;
+            }
             if (reloading) { backoff(err); return; }             // оновлювали посилання, а мережа впала — пробуємо ще
             android.util.Log.w("KinoTV", "load failed: " + err);   // технічна причина — лише в журнал
             if (sharedNext) {                                    // перехід почав інший глядач — не викидаємо з плеєра
@@ -705,6 +733,16 @@ public class PlayerActivity extends Activity {
     private void start(JSONObject j) {
         if (closed) return;
         try {
+            boolean swapPaused = false;
+            if (swapping) {                                      // інша версія того ж фільму: місце й пауза — свої
+                swapping = false;
+                flushSeek();
+                keepAt = pos();
+                swapPaused = !player.getPlayWhenReady();
+            }
+            filmMbit = seed == null ? j.optDouble("mbit", 0) : 0;
+            stalls.clear();
+            hideHint();
             n = j.getInt("n");
             if (loadIid != 0) { iid = loadIid; loadIid = 0; }
             me = j.optString("me", "");
@@ -758,7 +796,7 @@ public class PlayerActivity extends Activity {
             // «Сам(-а)» пам'ятається, а кнопка ховається з панеллю — тож кажемо про це одразу, першим словом
             toast((solo ? "👤 Сам(-а) · " : "") + (ep.isEmpty() ? title : title + " · " + ep));
 
-            keepPlay = false;                                    // нове відео: сам(-а) в кімнаті — стартує саме
+            keepPlay = swapPaused;                               // нове відео: сам(-а) в кімнаті — стартує саме
             joinRoom();
         } catch (Exception e) {
             android.util.Log.w("KinoTV", "bad play json", e);
@@ -807,6 +845,7 @@ public class PlayerActivity extends Activity {
         @Override
         public void onPositionDiscontinuity(Player.PositionInfo o, Player.PositionInfo nw, int reason) {
             if (reason != Player.DISCONTINUITY_REASON_SEEK) return;
+            seekedAt = SystemClock.elapsedRealtime();
             if (ownSeeks > 0) { ownSeeks--; return; }
             // Крок назад на 5 с: пристрій, що трохи випередив кімнату, після нього все ще «поруч» з нею —
             // тому шлемо перемотку й за довжиною самого стрибка
@@ -814,7 +853,16 @@ public class PlayerActivity extends Activity {
         }
 
         @Override
+        public void onMediaItemTransition(MediaItem item, int reason) {
+            prevState = Player.STATE_IDLE;                       // нове відео: перше вантаження — не зависання
+        }
+
+        @Override
         public void onPlaybackStateChanged(int state) {
+            if (state == Player.STATE_BUFFERING && prevState == Player.STATE_READY && player.getPlayWhenReady() && !bg
+                    && SystemClock.elapsedRealtime() - seekedAt > SEEK_GRACE_MS)
+                stalls.add(SystemClock.elapsedRealtime());
+            prevState = state;
             if (state == Player.STATE_BUFFERING && !jumpedRecently() && !ignoring() && player.getPlayWhenReady())
                 bufFrom = SystemClock.elapsedRealtime();
             if (state == Player.STATE_READY) {
@@ -861,6 +909,159 @@ public class PlayerActivity extends Activity {
 
     private double pos() {
         return player.getCurrentPosition() / 1000.0;
+    }
+
+    // ── Швидкість інтернету ─────────────────────────────────────────────────
+    // Рядок «Інтернет» у ⚙ і підказка, коли фільм кілька разів зупинявся, а швидкості менше, ніж треба.
+    // Роздачі — без цього: там один довгий запит, заміри зʼявляються лише після перемотки чи паузи.
+    private static final long STALL_WINDOW_MS = 180_000, SEEK_GRACE_MS = 10_000, HINT_OK_GUARD_MS = 800;
+    private static final int ORANGE = 0xFFFFB454;
+    private static final Set<Integer> hintKept = new HashSet<>();   // «Лишити»: про ці фільми вже не нагадуємо
+    private final NetSpeed netSpeed = new NetSpeed();
+    private final java.util.ArrayDeque<Long> stalls = new java.util.ArrayDeque<>();
+    private SpeedCard card;
+    private double filmMbit;               // середній бітрейт відео з сервера, Мбіт/с; 0 — невідомо
+    private long seekedAt, hintShownAt;
+    private int prevState = Player.STATE_IDLE;
+    private boolean hintLoading, swapping;
+    private String shownSpeed = "";
+
+    private final androidx.media3.exoplayer.upstream.BandwidthMeter.EventListener meter = (elapsedMs, got, estimate) -> {
+        netSpeed.sample(elapsedMs, got);
+        if (menuKind == 1 && !speedText().equals(shownSpeed)) refreshSettings();
+    };
+
+    /** Скільки треба на цій швидкості перегляду; 0 — невідомо. */
+    private double needMbit() {
+        return filmMbit * Math.max(1, base());
+    }
+
+    // Наявну швидкість округлюємо вниз, потрібну вгору: «зараз 5, а треба 5» не вийде
+    private static int down(double v) {
+        return (int) Math.floor(v);
+    }
+
+    private static int up(double v) {
+        return (int) Math.ceil(v);
+    }
+
+    private String speedText() {
+        double have = netSpeed.mbit();
+        return have <= 0 ? "ще міряю" : have < 1 ? "менше 1 Мбіт/с" : down(have) + " Мбіт/с";
+    }
+
+    private PlayerMenu.Row speedRow() {
+        double have = netSpeed.mbit(), need = needMbit();
+        boolean low = have > 0 && need > 0 && have < need * 1.3;
+        String hint = need > 0 ? "Фільму треба близько " + up(need) + (low ? " — запасу мало" : "") : null;
+        shownSpeed = speedText();
+        PlayerMenu.Row r = new PlayerMenu.Row("Інтернет", hint, shownSpeed, false, () -> { });
+        if (low) r.valueColor = ORANGE;
+        else if (have <= 0) r.valueColor = 0xFFD3D7DE;
+        return r;
+    }
+
+    /** Чи можна зараз показати підказку і чи є про що. */
+    private boolean hintWanted() {
+        long now = SystemClock.elapsedRealtime();
+        while (!stalls.isEmpty() && now - stalls.peek() > STALL_WINDOW_MS) stalls.poll();
+        double have = netSpeed.mbit(), need = needMbit();
+        return stalls.size() >= 2 && seed == null && have > 0 && need > 0 && have < need && !hintKept.contains(iid)
+                && !closed && !problem && !bg && !switching && !swapping && menuKind == 0 && speedDialog == null
+                && skipMode == 0 && !inPip() && player.getPlayWhenReady();
+    }
+
+    private void checkHint() {
+        if (card.shown() || hintLoading || !hintWanted()) return;
+        hintLoading = true;
+        final int wasIid = iid, wasN = n;
+        Net.getJson("/kino/api/versions/" + wasIid + "/" + wasN, j -> {
+            hintLoading = false;
+            if (iid == wasIid && n == wasN && !card.shown() && hintWanted()) showHint(j);
+        }, err -> {
+            hintLoading = false;
+            if (iid == wasIid && n == wasN && !card.shown() && hintWanted()) showHint(null);
+        });
+    }
+
+    /** Легша версія цього ж фільму (як lighter_version на сервері): спершу 1080p, з кількох найменша. */
+    private static JSONObject lighter(JSONObject j, int current) {
+        JSONArray a = j == null ? null : j.optJSONArray("versions");
+        if (a == null) return null;
+        long mine = 0;
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject v = a.optJSONObject(i);
+            if (v != null && v.optInt("iid") == current) mine = v.optLong("bytes");
+        }
+        JSONObject best = null;
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject v = a.optJSONObject(i);
+            if (v == null || v.optInt("iid") <= 0 || v.optInt("iid") == current) continue;
+            String q = v.optString("quality");
+            long size = v.optLong("bytes");
+            if (!q.endsWith("p") || size <= 0 || size >= mine) continue;   // лише відома, не 4K і справді менша
+            boolean full = "1080p".equals(q), bestFull = best != null && "1080p".equals(best.optString("quality"));
+            if (best == null || full && !bestFull || full == bestFull && size < best.optLong("bytes")) best = v;
+        }
+        return best;
+    }
+
+    private void showHint(JSONObject versions) {
+        Format f = player.getVideoFormat();
+        boolean uhd = f != null && (f.width > 3000 || f.height > 1600);
+        JSONObject v = lighter(versions, iid);
+        String swap = null;
+        if (v != null) {
+            String q = v.optString("quality");
+            boolean same = !uhd && f != null && q.equals("1080p") && f.width > 1700;
+            swap = same ? "Перемкнути на легшу версію" : "Перемкнути на " + q;
+        }
+        final int target = v == null ? 0 : v.optInt("iid");
+        double have = netSpeed.mbit();
+        card.show("Інтернет не встигає за " + (uhd ? "4K" : "цією якістю"),
+                "Зараз " + (have < 1 ? "менше 1" : String.valueOf(down(have))) + " Мбіт/с, а треба близько " + up(needMbit()) + ".",
+                swap, () -> switchVersion(target), this::keepVersion);
+        hintShownAt = SystemClock.elapsedRealtime();
+        h.removeCallbacks(hintTimeout);
+        h.postDelayed(hintTimeout, HINT_SHOW_MS);
+        applySkip();
+        if (view.isControllerFullyVisible()) view.hideController();   // фокус на картку поставить слухач панелі
+        card.focus();
+    }
+
+    private static final long HINT_SHOW_MS = 25_000;
+    /** Без відповіді картка не висить до кінця серії (ховала б «Пропустити» й забирала стрілки пульта). */
+    private final Runnable hintTimeout = () -> {
+        stalls.clear();                                          // знову — лише після нових зависань
+        hideHint();
+        focusSkip();
+    };
+
+    private void hideHint() {
+        h.removeCallbacks(hintTimeout);
+        if (!card.shown()) return;
+        boolean had = card.hasFocus();
+        card.hide();
+        if (had) view.requestFocus();
+        applySkip();
+    }
+
+    private void keepVersion() {
+        hintKept.add(iid);
+        hideHint();
+        focusSkip();
+    }
+
+    /** Та сама кімната й прогрес (у версій вони спільні); відео перемкнеться, коли прийдуть нові посилання. */
+    private void switchVersion(int target) {
+        if (closed || switching || swapping || target <= 0) return;
+        hideHint();
+        stalls.clear();                                          // не вдасться перемкнути — не показувати картку одразу знову
+        savePos(true);
+        swapping = true;
+        loadIid = target;
+        toast("Перемикаю…");
+        load(n);
     }
 
     // ── Швидкість перегляду (0,5–2×) ────────────────────────────────────────
@@ -1047,6 +1248,7 @@ public class PlayerActivity extends Activity {
             flushStalls();
             if (problem) return;                                 // на екрані повідомлення — кімнату не доганяємо
             updateSkip();
+            checkHint();
             // Панель керування інколи лишалась на екрані під час перегляду (і закривала «Пропустити заставку») — ховаємо самі
             if (controllerStuck()) view.hideController();
             if (st == null || ws == null || player.getPlaybackState() != Player.STATE_READY) return;
@@ -1058,6 +1260,9 @@ public class PlayerActivity extends Activity {
                     speed(base());
                     diag("jump", d, "tick");
                     jump(expected(), d < 0);
+                    // наздоганяння — не перемотка людини: не рахуємо лише довантаження від самого стрибка,
+                    // інакше на повільному інтернеті ці стрибки сховали б усі зупинки
+                    seekedAt = SystemClock.elapsedRealtime() - SEEK_GRACE_MS + 1500;
                 }
                 else if (Math.abs(d) > 1.0) speed(base() * (d > 0 ? 0.9f : 1.1f));
                 else if (Math.abs(d) > 0.3) speed(base() * (d > 0 ? 0.95f : 1.05f));
@@ -1393,7 +1598,7 @@ public class PlayerActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration c) {
         super.onPictureInPictureModeChanged(inPip, c);
         swallowUp = 0;
-        if (inPip) closeMenu();
+        if (inPip) { closeMenu(); hideHint(); }
         view.setUseController(!inPip && !problem);               // у віконці — лише відео й субтитри
         view.post(this::liftSubtitles);
         if (inPip) { view.hideController(); showSkip(0); return; }
@@ -1433,8 +1638,25 @@ public class PlayerActivity extends Activity {
             if (menu.arrows(e)) return true;
             return view.dispatchMediaKeyEvent(e) || super.dispatchKeyEvent(e);   // перше — лише медіаклавіші
         }
+        if (card.shown() && !view.isControllerFullyVisible()) {
+            boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+            if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                // щойно зʼявилась — OK, яким хотіли поставити паузу, нічого не натискає
+                if (down && SystemClock.elapsedRealtime() - hintShownAt < HINT_OK_GUARD_MS) { swallowUp = k; return true; }
+                if (!card.hasFocus()) { card.focus(); swallowUp = down ? k : 0; return true; }
+                return super.dispatchKeyEvent(e);
+            }
+            if (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (down) card.move(k == KeyEvent.KEYCODE_DPAD_LEFT);
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (down) { view.showController(); swallowUp = k; }
+                return true;
+            }
+        }
         if (k == KeyEvent.KEYCODE_DPAD_DOWN && e.getAction() == KeyEvent.ACTION_DOWN && skipMode != 0
-                && view.isControllerFullyVisible()) {
+                && !card.shown() && view.isControllerFullyVisible()) {
             // ↓ з нижнього ряду панелі — сховати панель, фокус на кнопку поверх відео (нижче нікуди)
             View f = getCurrentFocus();
             View row = view.findViewById(R.id.kino_row);
@@ -1445,7 +1667,7 @@ public class PlayerActivity extends Activity {
                 return true;
             }
         }
-        if (skipMode != 0 && !view.isControllerFullyVisible()) {
+        if (skipMode != 0 && !card.shown() && !view.isControllerFullyVisible()) {
             // кнопка поверх відео: OK — натиснути, «Назад» (goBack) — сховати до кінця серії
             if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) {
                 if (e.getAction() == KeyEvent.ACTION_UP) onSkip();
@@ -1502,6 +1724,8 @@ public class PlayerActivity extends Activity {
             closeMenu();
         } else if (view.isControllerFullyVisible()) {
             view.hideController();
+        } else if (card.shown()) {
+            keepVersion();
         } else if (skipMode != 0) {
             if (skipMode == 1) introDismissed = true; else nextDismissed = true;
             showSkip(0);
@@ -1743,6 +1967,7 @@ public class PlayerActivity extends Activity {
     private void showProblem(String msg, String aText, Runnable a, String bText, Runnable b) {
         if (closed) return;
         problem = true;
+        hideHint();
         h.removeCallbacks(retryPrep);
         showSkip(0);
         ignore(1000);
@@ -1867,6 +2092,7 @@ public class PlayerActivity extends Activity {
         flushSeek();                                             // перемотав і одразу вийшов — кімната теж дізнається
         flushStalls();                                           // що назбиралось — поки з'єднання ще живе
         closed = true;
+        androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(this).removeEventListener(meter);
         if (speedDialog != null) speedDialog.dismiss();
         h.removeCallbacksAndMessages(null);
         closeWs();

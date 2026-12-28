@@ -2100,6 +2100,8 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
         "iid": iid, "n": n, "me": str(uid), "title": title,
         "episode": ep_label(f, n) if it["kind"] == "series" else "",
         "src": base + "master.m3u8", "lan": LAN_URL, "resume": round(resume, 1), "dur": f.get("duration") or 0,
+        # середній бітрейт відео, Мбіт/с (0 — невідомо): програма порівнює зі швидкістю інтернету
+        "mbit": round(real_bandwidth(os.path.join(LIB, f"k{iid}", str(n)), f.get("duration")) / 1.2e6, 1),
         "next": nx[1] if nx else None, "next_iid": nx[0] if nx else None,
         "intro": [round(float(x), 1) for x in intro] if len(intro) == 2 else None,
         "outro": round(float(f["outro"]), 1) if f.get("outro") else None,
@@ -2164,6 +2166,8 @@ async def kino_api_versions(request: Request, iid: int, n: int):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
+    (24, "2.13", ["Фільм підвантажується далі наперед (до 3 хвилин замість 50 секунд; що «важчий» файл, то менше), тож короткі просадки інтернету менше заважають. Для великих 4K-файлів запас майже не змінився.",
+                  "У меню ⚙ видно швидкість інтернету, а коли він не встигає за фільмом, програма підкаже."]),
     (23, "2.12", ["Панель і меню в плеєрі стали прозорішими: кадр видно крізь них."]),
     (22, "2.11", ["Новий плеєр: унизу одна панель із субтитрами, озвучкою й перемикачем «Разом / Сам(-а)».",
                   "Швидкість, «Переходити разом», масштаб і «Нема звуку?» тепер у шестерні ⚙."]),

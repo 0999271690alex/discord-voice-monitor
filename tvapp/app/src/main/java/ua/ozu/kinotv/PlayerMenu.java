@@ -26,6 +26,7 @@ final class PlayerMenu {
         String title, hint, value;
         boolean checked;
         Runnable action;
+        int valueColor = LIME;
 
         Row(String title, String hint, String value, boolean checked, Runnable action) {
             this.title = title;
@@ -149,7 +150,7 @@ final class PlayerMenu {
         if (r.hint != null) left.addView(text(r.hint, 12, 0xFFD3D7DE, false));
         row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
         if (r.value != null) {
-            TextView v = text(r.value, 15, LIME, false);
+            TextView v = text(r.value, 15, r.valueColor, false);
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
             p.leftMargin = dp(10);
             row.addView(v, p);
