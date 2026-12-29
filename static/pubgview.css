@@ -19,7 +19,7 @@
 .pg-view .pg-line { border-top:1px solid var(--line) }
 .pg-view .pg-line small,.pg-view summary small { margin:1px 0 0; font-weight:400 }
 .pg-view .pg-line>b,.pg-view summary>b { margin-left:auto; text-align:right; max-width:38%; flex:none }
-.pg-view summary>b { color:var(--accent) }
+.pg-view summary>b { color:var(--text) }
 .pg-view nav { justify-content:center }
 .pg-view nav a { display:inline-flex; align-items:center; min-height:44px; padding:0 6px }
 @media(min-width:900px) { .pg-grid { grid-template-columns:repeat(2,minmax(0,1fr)) } }

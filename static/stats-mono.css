@@ -138,3 +138,6 @@ body.stats-head #main,body.stats-head #m-auto{scroll-margin-top:96px}
   :is(.stats-mono,.stats-head) .top-in .me .name{max-width:6rem}
 }
 .stats-mono #main table th{overflow-wrap:normal;word-break:normal}
+
+/* «Музика» — та сама ширина, що й решта статистики (лівий край не стрибає). */
+body.stats-head #main{max-width:1500px}

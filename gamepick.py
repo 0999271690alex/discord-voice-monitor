@@ -97,7 +97,7 @@ def picker(request,gid,uid):
     if f not in FILTERS:
         f = "all"
     known, games = choices(w.core.db.c,gid,selected,int(time.time()))
-    parts = ['<div class="gp"><a href="/games">← Ігри</a><h1>У що зіграти?</h1>']
+    parts = ['<div class="gp"><a class="back" href="/games">← Ігри</a><h1>У що зіграти?</h1>']
     msg = request.session.pop("game_vote", None)
     if msg:
         parts.append(f'<p class="card" role="status">{escape(msg)}</p>')
@@ -145,7 +145,7 @@ def picker(request,gid,uid):
         parts.append('</div>')
     parts.append('</div>')
     if not any(f in g["tags"] for g in games):
-        parts.append('<p>Немає збігів. Спробуй іншу категорію або зміни склад.</p>')
+        parts.append('<section class="card"><p>Немає збігів. Спробуй іншу категорію або зміни склад.</p></section>')
     if vote:
         parts.append(f'<p>Вибери 2–5 ігор. Голосування триватиме годину в каналі #{escape(w.dirs.channel(channel))}.</p>'
                      '<button class="btn">Створити голосування в Discord</button></form>')

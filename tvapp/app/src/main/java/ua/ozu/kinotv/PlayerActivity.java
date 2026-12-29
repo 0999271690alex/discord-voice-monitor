@@ -833,12 +833,12 @@ public class PlayerActivity extends Activity {
         asked.edit().putBoolean("asked", true).apply();
         // спершу одним реченням навіщо: саме системне вікно говорить лише про «пристрої поблизу»
         lanDialog = new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setMessage("Щоб удома відео йшло напряму з сервера, а не через інтернет, дозволь програмі доступ до пристроїв у твоїй мережі.")
+                .setMessage("Щоб удома відео йшло напряму з сервера, а не через інтернет, дай програмі доступ до пристроїв у твоїй мережі.")
                 .setPositiveButton("Далі", (d, which) -> {
                     lanAsking = true;
                     requestPermissions(new String[]{android.Manifest.permission.ACCESS_LOCAL_NETWORK}, 1);
                 })
-                .setNegativeButton("Не зараз", null)
+                .setNegativeButton("Не треба", null)
                 .create();
         lanDialog.setOnDismissListener(d -> {
             lanDialog = null;

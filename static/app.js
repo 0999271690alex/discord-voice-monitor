@@ -199,6 +199,7 @@
         svg.classList.remove("dim");
         svg.querySelectorAll(".on").forEach(function (n) { n.classList.remove("on"); });
         tip.classList.remove("show");
+        svg.tapped = null;
       }
       a.addEventListener("mouseenter", on);
       a.addEventListener("focus", on);
@@ -222,7 +223,13 @@
         draw();
       });
       a.addEventListener("pointerup", function () { setTimeout(function () { drag = null; }, 0); });
-      a.addEventListener("click", function (ev) { if (drag && drag.moved) ev.preventDefault(); });
+      // пальцем: перший дотик підсвічує звʼязки, другий по тій самій людині — відкриває профіль
+      let finger = false;
+      a.addEventListener("pointerdown", function (ev) { finger = ev.pointerType === "touch"; });
+      a.addEventListener("click", function (ev) {
+        if (drag && drag.moved) { ev.preventDefault(); return; }
+        if (finger && svg.tapped !== a) { ev.preventDefault(); off(); on(); svg.tapped = a; }
+      });
     });
 
     function draw() {

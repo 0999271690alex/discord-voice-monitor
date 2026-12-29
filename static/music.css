@@ -1,11 +1,11 @@
 /* «Студія» */
-.music { --surface: #1a1c1c; --surface-3: #303332; --line: #323432; --accent: #cafa61; --series: var(--accent); }
+.music { --surface: #1a1c1c; --surface-3: #303332; --line: #323432; --accent: #c6ef5f; --series: var(--accent); }
 .music [hidden] { display:none }
 .m-head, .m-row, .m-pick { display:flex; align-items:center; gap:14px }
 .m-head { justify-content:space-between; margin-bottom:24px }
 .m-head img { width:0; min-width:0; flex:1; max-height:76px }
-.music h1 { font-size:clamp(36px,5vw,68px); letter-spacing:-.045em }
-.music h2 { font:700 20px/1.3 var(--display); letter-spacing:-.04em }
+.music h1 { font-size:clamp(26px,3.4vw,44px); letter-spacing:-.025em }
+.music h2 { font:700 15px/1.3 var(--font); letter-spacing:0 }
 .music .seg, .music .seg a { border-radius:40px }
 .music .seg a { min-height:44px }
 .music .seg a[aria-current] { background:var(--accent); color:var(--accent-ink) }
@@ -17,7 +17,7 @@
 #m-auto, .m-grid, .m-recent { margin-top:22px }
 .m-grid { display:grid; grid-template-columns:minmax(0,1.9fr) minmax(0,1fr); gap:18px; align-items:start }
 .m-grid aside { min-width:0 }
-.music .card { border-radius:22px }
+.music .card { border-radius:14px }
 .m-row { border-top:1px solid var(--line); padding:12px 0 }
 .m-row:last-child { padding-bottom:0 }
 .m-row b, .m-rank { font-size:14px }
@@ -38,7 +38,7 @@
 .m-cover img { display:block; width:100%; height:100%; object-fit:cover }
 .m-pick-cover { width:44px; height:44px }
 .m-thumb { width:44px; height:44px }
-.m-now { display:flex; align-items:center; gap:16px; margin:0 0 18px; padding:16px; border:1px solid var(--line); border-radius:22px; background:var(--surface) }
+.m-now { display:flex; align-items:center; gap:16px; margin:0 0 18px; padding:16px; border:1px solid var(--line); border-radius:14px; background:var(--surface) }
 .m-now.is-playing { border-color:var(--accent) }
 .m-now-cover { width:72px; height:72px; border-radius:12px }
 .m-now-info { flex:1; min-width:0 }
@@ -57,7 +57,7 @@
 .m-add label { display:block; margin-bottom:8px; font-weight:650 }
 .m-add small { display:block; margin-top:6px; color:var(--text-2); font-size:13px }
 .m-add-row { display:flex; gap:10px }
-.m-add input { flex:1; min-width:0; min-height:48px; padding:0 16px; border:1px solid var(--line); border-radius:40px;
+.m-add input { flex:1; min-width:0; min-height:48px; padding:0 16px; border:1px solid var(--line); border-radius:10px;
   background:var(--surface); color:var(--text); font:inherit; font-size:16px }
 .m-add input:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
 .m-add-btn, #m-confirm button { min-height:48px; padding:0 20px; border-radius:40px; background:var(--accent); color:var(--accent-ink); font-weight:700; white-space:nowrap }
@@ -69,8 +69,8 @@
 #m-confirm-no { background:var(--surface-3) !important; color:var(--text) !important }
 .m-play-slot { flex:none; width:44px; height:44px }
 .m-play, .m-lplay { flex:none; width:44px; height:44px; padding:0 0 0 3px; border-radius:50%;
-  background:var(--accent); color:var(--accent-ink) }
-.m-play:focus-visible, .m-play:hover, .m-lplay:focus-visible, .m-lplay:hover { background:#fff; color:#111 }
+  background:var(--surface-3); color:var(--text) }
+.m-play:focus-visible, .m-play:hover, .m-lplay:focus-visible, .m-lplay:hover { background:var(--text); color:#111 }
 .music .m-play:disabled, .music .m-lplay:disabled, .music .m-addl:disabled { opacity:.65; cursor:wait }
 .m-auto-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px }
 .m-auto-head h2 { margin:0; font-size:clamp(22px,3vw,30px) }
@@ -140,7 +140,7 @@
 .m-sec-head h2 { margin:0 }
 .m-sec-acts { display:flex; gap:8px; flex-wrap:wrap }
 .m-muted { margin:8px 0; color:var(--text-2); font-size:14px }
-.m-chip { min-height:44px; padding:0 18px; border-radius:40px; background:var(--surface-3); color:var(--text); font-size:14px; font-weight:650 }
+.m-chip { min-height:44px; padding:0 18px; border-radius:40px; background:var(--surface-3); color:var(--text); font-size:14px; font-weight:700 }
 .m-chip:hover:not(:disabled), .m-chip.is-on, .m-chip-main { background:var(--accent); color:var(--accent-ink) }
 .m-chip-danger { color:#ff9c9c }
 .m-chip-danger:hover:not(:disabled) { background:#ff9c9c; color:#111 }
@@ -174,7 +174,7 @@
 .m-modal h2 { margin:0 0 14px; font-size:20px }
 .m-modal p { margin:0 0 14px; overflow-wrap:anywhere }
 .m-modal-form label { display:block; margin-bottom:6px; font-weight:650 }
-.m-modal-form input { width:100%; box-sizing:border-box; min-height:48px; padding:0 16px; border:1px solid var(--line); border-radius:40px;
+.m-modal-form input { width:100%; box-sizing:border-box; min-height:48px; padding:0 16px; border:1px solid var(--line); border-radius:10px;
   background:var(--surface); color:var(--text); font:inherit; font-size:16px }
 .m-modal-form input:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
 .m-modal-row { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px }

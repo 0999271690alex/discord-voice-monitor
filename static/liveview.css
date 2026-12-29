@@ -1,8 +1,8 @@
 .ov-home{--ov-muted:#bab8b1;--ov-line:#363530;--ov-card:#1d1c1a;--ov-live:#c5ed7a;color:#f5f3ee;font:normal 16px/1.4 Onest,sans-serif;padding-bottom:32px}
 .ov-home *{box-sizing:border-box}
 .ov-home h1,.ov-home h2{margin:0;line-height:1.24;font-family:Unbounded,Onest,sans-serif;font-weight:650;letter-spacing:-.035em}
-.ov-home h1{font-size:clamp(26px,3vw,41px)}
-.ov-home h2{font-size:clamp(18px,1.6vw,22px)}
+.ov-home h1{font-size:clamp(26px,3.4vw,44px)}
+.ov-home h2{font-size:15px;font-family:inherit;font-weight:700;letter-spacing:0}
 .ov-home p{margin:0}
 .ov-home a,.ov-home button,.ov-home summary{color:inherit;cursor:pointer;text-decoration:none}
 .ov-home :focus-visible{outline:2px solid var(--ov-live);outline-offset:3px}
@@ -12,7 +12,7 @@
 .ov-head p{margin-top:6px;color:var(--ov-muted);font-size:15px}
 .ov-head small{gap:10px;font-size:15px;font-weight:600}
 .ov-head small:before{content:"";width:8px;height:8px;background:var(--ov-live);border-radius:50%;box-shadow:0 0 0 5px #c5ed7a14}
-.ov-guide,.ov-feed,.ov-online,.ov-memory{background:var(--ov-card);border:1px solid var(--ov-line);border-radius:16px;min-width:0}
+.ov-guide,.ov-feed,.ov-online,.ov-memory{background:var(--ov-card);border:1px solid var(--ov-line);border-radius:14px;min-width:0}
 .ov-guide{padding:15px 22px;gap:16px;margin-bottom:18px;background:linear-gradient(105deg,#25281e,#1d1e1a 56%);border-color:#3d4134}
 .ov-guide:hover{border-color:#adb993}
 .ov-guide b{display:block;font-size:19px;font-weight:750}
@@ -40,6 +40,7 @@
 .ov-home .ov-side{grid-template-columns:minmax(0,1fr)}
 .ov-home .ov-tabs{flex-wrap:wrap}
 .ov-tabs button{min-width:44px}
+.ov-events li.ov-last:after{display:none}
 .ov-events li+li:before{content:"";height:1px;position:absolute;top:0;right:0;left:60px;background:#ffffff0e}
 .ov-events li:not(:last-child):after{content:"";position:absolute;width:1px;background:#42413c;left:21px;top:calc(50% + 25px);height:calc(50% - 11px)}
 .ov-events time,.ov-person time{font-size:14px;color:var(--ov-muted);font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
@@ -89,7 +90,7 @@
   .ov-head a{grid-column:1/-1}
   .ov-head{display:grid;grid-template-columns:1fr auto;gap:7px;margin-bottom:14px}
   .ov-head>div{display:contents}
-  .ov-head h1{grid-column:1/-1;font-size:clamp(21px,6vw,28px)}
+  .ov-head h1{grid-column:1/-1;font-size:26px}
   .ov-head small,.ov-head p{font-size:13px;margin:0}
   .ov-guide{padding:13px 12px;gap:11px;margin-bottom:14px}
   .ov-guide b{font-size:16px}

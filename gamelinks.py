@@ -160,7 +160,7 @@ def game_card(game: str, gid: int, uid: int, tok: str) -> str:
                 f'<input type="hidden" name="g" value="{game}"><input type="hidden" name="u" value="{uid}">'
                 f'<label class="sr" for="gl-{game}">{esc(hint[0])}</label>'
                 f'<input id="gl-{game}" name="t" required maxlength="200" autocomplete="off" placeholder="{esc(hint[1])}">'
-                f'<button class="btn" type="submit">➕ Додати</button></form>'
+                f'<button class="btn sec" type="submit">Додати</button></form>'
                 f'<p class="muted small">{esc(hint[2])}</p>')
     return f'<section class="card gl-card"><h2>{title}</h2>{lst}{form}</section>'
 
@@ -175,11 +175,12 @@ def everyone(gid: int, me: int, admin: bool) -> str:
         return ""
     trs = []
     for uid in sorted(who, key=lambda u: W.dirs.name(u).lower()):
-        cells = "".join(f'<td>{esc(", ".join(who[uid].get(g, []))) or "—"}</td>' for g in GAMES)
+        cells = "".join(f'<td data-label="{esc(GAMES[g][1].split(" ", 1)[-1])}"{"" if who[uid].get(g) else " data-none"}>'
+                        f'{esc(", ".join(who[uid].get(g, []))) or "—"}</td>' for g in GAMES)
         edit = (f'<td><a href="{URL}?u={uid}">змінити</a></td>' if admin or uid == me else "<td></td>")
         trs.append(f"<tr><td>{W.who(uid)}</td>{cells}{edit}</tr>")
     return (f'<section class="card"><h2>Хто що прив\'язав</h2>'
-            + W.table("Прив'язані акаунти", ["Людина"] + [GAMES[g][1] for g in GAMES] + [""], trs) + "</section>")
+            + W.table("Прив'язані акаунти", ["Людина"] + [GAMES[g][1] for g in GAMES] + [""], trs, "stats-links") + "</section>")
 
 
 @app.get(URL)
@@ -200,8 +201,8 @@ async def accounts_page(request: Request):
         opts = "".join(f'<option value="{u}"{" selected" if u == uid else ""}>{esc(m["name"])}</option>'
                        for u, m in sorted(W.dirs.members.items(), key=lambda x: x[1]["name"].lower()))
         pick = (f'<form method="get" action="{URL}" class="gl-pick"><label for="gl-u">Чиї акаунти</label>'
-                f'<select id="gl-u" name="u">{opts}</select><button class="btn" type="submit">Відкрити</button></form>')
-    body = (W.head("🔗 Ігрові акаунти", f"Зараз — {whose}. Прив'яжи акаунти, і бот сам рахуватиме статистику на сторінках ігор.")
+                f'<select id="gl-u" name="u">{opts}</select><button class="btn sec" type="submit">Відкрити</button></form>')
+    body = (W.head("Ігрові акаунти", f"Зараз — {whose}. Прив'яжи акаунти, і бот сам рахуватиме статистику на сторінках ігор.")
             + msg + pick + '<div class="grid g3 gl-grid">' + "".join(game_card(g, gid, uid, tok) for g in GAMES) + "</div>"
             + everyone(gid, me, admin))
     return W.page("Ігрові акаунти", body, user, URL)

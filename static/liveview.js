@@ -13,6 +13,10 @@
       var match = selected === 'all' || rows[i].getAttribute('data-kind') === selected;
       if (match) count++;
       rows[i].hidden = !match || (!expanded && count > limit);
+      rows[i].className = rows[i].className.replace(' ov-last', '');
+    }
+    for (var j = rows.length - 1; j >= 0; j--) {          // лінія стрічки кінчається на останній видимій події
+      if (!rows[j].hidden) { rows[j].className += ' ov-last'; break; }
     }
     root.querySelector('.ov-feed .ov-empty').hidden = count > 0;
     if (count <= limit && document.activeElement === more) {

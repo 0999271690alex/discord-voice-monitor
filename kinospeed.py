@@ -426,7 +426,7 @@ async def speed_page(request: Request):
             + '<p><button type="button" class="kn-btn kn-pri kn-spgo" id="knspgo" data-start>Перевірити</button></p>'
             + '<noscript><p class="muted">Для тесту потрібен JavaScript.</p></noscript></section>'
             + ts
-            + (f'<p class="kn-hint"><a href="/kino/speed/stats">Статистика швидкості ›</a></p>' if adm else ""))
+            + (f'<p class="kn-hint kn-flush"><a href="/kino/speed/stats">Статистика швидкості ›</a></p>' if adm else ""))
     return K.kpage("Тест швидкості", body, user)
 
 
@@ -463,13 +463,13 @@ async def speed_stats(request: Request):
     if not allr:
         return K.kpage("Статистика швидкості", head + '<p class="muted">Тестів ще не було.</p>', user)
     last = "".join(
-        f'<tr><td>{W.when(r["ts"])}</td><td>{esc(W.dirs.name(r["uid"]))}</td><td>{esc(r["ip"])}</td>'
-        f'<td>{esc(place(r["country"] or "", r["region"] or "", r["city"] or ""))}</td>'
-        f'<td class="kn-num"><b>{_fmt(r["mbps"])}</b></td><td>{"вдома" if r["lan"] else "ні"}</td></tr>' for r in allr[:STATS_ROWS])
+        f'<tr><td>{W.when(r["ts"])}</td><td class="kn-num"><b>{_fmt(r["mbps"])}</b></td><td>{esc(W.dirs.name(r["uid"]))}</td>'
+        f'<td class="kn-ip">{esc(r["ip"])}</td><td>{esc(place(r["country"] or "", r["region"] or "", r["city"] or ""))}</td>'
+        f'<td>{"вдома" if r["lan"] else "ні"}</td></tr>' for r in allr[:STATS_ROWS])
     body = (head
             + '<section class="kn-sec"><h2>Останні тести</h2><div class="kn-tw"><table class="kn-tbl"><thead><tr>'
-              '<th scope="col">Коли</th><th scope="col">Хто</th><th scope="col">IP</th><th scope="col">Місце</th>'
-              f'<th scope="col" class="kn-num">Мбіт/с</th><th scope="col">Вдома</th></tr></thead><tbody>{last}</tbody></table></div></section>'
+              '<th scope="col">Коли</th><th scope="col" class="kn-num">Мбіт/с</th><th scope="col">Хто</th>'
+              f'<th scope="col" class="kn-ip">IP</th><th scope="col">Місце</th><th scope="col">Вдома</th></tr></thead><tbody>{last}</tbody></table></div></section>'
             + '<section class="kn-sec"><h2>По людях</h2>' + _tbl("Хто", _stat_rows(allr, lambda r: W.dirs.name(r["uid"]))) + '</section>'
             + '<section class="kn-sec"><h2>По країнах</h2>'
             + _tbl("Країна", _stat_rows(allr, lambda r: r["country"] or "місце невідоме")) + '</section>'

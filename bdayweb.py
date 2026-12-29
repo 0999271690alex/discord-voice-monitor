@@ -46,7 +46,7 @@ def form_html(request: Request, me: int) -> str:
         label = f'{r["day"]} {MONTHS[r["month"] - 1]}' + (f' {r["year"]}' if r["year"] else "")
         cur = (f'<p class="bd-cur">🎂 <b>{esc(label)}</b></p>'
                f'<form method="post" action="{URL}/del" class="bd-del"><input type="hidden" name="csrf" value="{esc(tok)}">'
-               f'<input type="hidden" name="u" value="{uid}"><button type="submit" class="btn ghost">🗑️ Прибрати</button></form>')
+               f'<input type="hidden" name="u" value="{uid}"><button type="submit" class="btn ghost">Прибрати</button></form>')
     days = "".join(f'<option value="{d}"{" selected" if r and r["day"] == d else ""}>{d}</option>' for d in range(1, 32))
     months = "".join(f'<option value="{i + 1}"{" selected" if r and r["month"] == i + 1 else ""}>{m}</option>'
                      for i, m in enumerate(MONTHS))
@@ -57,14 +57,14 @@ def form_html(request: Request, me: int) -> str:
         opts = "".join(f'<option value="{u}"{" selected" if u == uid else ""}>{esc(m["name"])}</option>'
                        for u, m in sorted(W.dirs.members.items(), key=lambda x: x[1]["name"].lower()))
         pick = (f'<form method="get" action="{URL}" class="gl-pick"><label for="bd-u">Чий</label>'
-                f'<select id="bd-u" name="u">{opts}</select><button class="btn" type="submit">Відкрити</button></form>')
+                f'<select id="bd-u" name="u">{opts}</select><button class="btn sec" type="submit">Відкрити</button></form>')
     form = (f'<form method="post" action="{URL}" class="bd-form"><input type="hidden" name="csrf" value="{esc(tok)}">'
             f'<input type="hidden" name="u" value="{uid}">'
             f'<label>День <select name="d" required>{days}</select></label>'
             f'<label>Місяць <select name="m" required>{months}</select></label>'
             f'<label>Рік <input name="y" type="number" min="1900" max="{this_year}" value="{year}" '
             f'placeholder="необов\'язково" inputmode="numeric"></label>'
-            f'<button class="btn" type="submit">{"💾 Змінити" if r else "➕ Додати"}</button></form>'
+            f'<button class="btn" type="submit">{"Змінити" if r else "Додати"}</button></form>'
             '<p class="muted small">З роком у привітанні буде вік. Того дня бот привітає в Discord.</p>')
     return f'{msg}<section class="card bd-card"><h2>{whose}</h2>{pick}{cur}{form}</section>'
 

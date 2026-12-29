@@ -81,7 +81,7 @@ main.knm { max-width: none; padding: 0; }
 /* ── кнопки й пігулки ── */
 .kn-btn { display: inline-flex; align-items: center; gap: 8px; height: 48px; padding: 0 22px; border-radius: 999px; border: 0;
   font: inherit; font-size: 16px; font-weight: 700; text-decoration: none; cursor: pointer; white-space: nowrap; }
-.kn-pri { background: #c6ef5f; color: #10130a; }
+.kn-pri { background: #c6ef5f; color: #151a06; }
 .kn-ghost { background: rgba(128, 128, 128, .2); color: inherit; }
 body.kn-light .kn-ghost { background: rgba(0, 0, 0, .08); }
 .kn-pills { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -191,7 +191,7 @@ html:not(.tv) .kn-q:focus-visible::before { outline: 3px solid var(--accent); ou
 .kn-rt b { font-size: 17px; }
 .kn-rt small { font-size: 13px; opacity: .7; }
 .kn-rb { font-size: 13px; font-weight: 700; padding: 5px 12px; border-radius: 999px; background: var(--kn-on); color: var(--kn-onfg); white-space: nowrap; }
-.kn-rbs { background: #c6ef5f; color: #10130a; }
+.kn-rbs { background: #c6ef5f; color: #151a06; }
 .kn-go { font-size: 14px; font-weight: 700; white-space: nowrap; opacity: .85; }
 .kn-rt b { overflow-wrap: anywhere; }
 /* вузький екран: назва на всю ширину, «у кінозалі» / «сторінка й трейлер ›» — рядком під нею, без накладання */
@@ -2025,3 +2025,65 @@ body.kn-light .kn-delrow .kn-danger, body.kn-light .kn-delacts .kn-danger { colo
 @media (min-width: 761px) and (max-height: 560px) {
   html:not(.tv) .kn-film .kn-dots > .kn-menu { position: fixed; left: auto; right: 12px; bottom: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
 }
+
+/* ── огляд дизайну 29.12: однакові заголовки, кнопки й «назад» ── */
+.kn-main .head h1, .kn-h h1 { font-weight: 800; }
+@media (max-width: 760px) { html:not(.tv) .kn-main .head h1 { font-size: 30px; } }
+.kn-back.kn-inline { position: static; display: inline-flex; align-items: center; min-height: 44px; height: auto; padding: 0; margin: 0;
+  background: none; color: var(--text-2); }
+.kn-back.kn-inline:hover { color: var(--text); }
+.kn-person-info h1 { font-size: 40px; font-weight: 800; }
+@media (max-width: 760px) { .kn-person-info h1 { font-size: 30px; } }
+html:not(.tv) .kn-hero h1 { font-size: 56px; }
+@media (max-width: 760px) {
+  html:not(.tv) .kn-hero h1 { font-size: 30px; }
+  html:not(.tv) .kn-u .kn-s2 h2 { font-size: 20px; }
+}
+html.tv .kn-hero h1 { font-size: 34px; }
+html:not(.tv) .kn-u .kn-s2 h2, html:not(.tv) .kn-film .kn-panes .card > h2 { font-weight: 800; }
+html:not(.tv) .kn-u.kn-rows24 .kn-s2 h2 { font-size: 24px; }
+html:not(.tv) .kn-rg h3 { font-family: var(--display, serif); font-size: 20px; font-weight: 800; letter-spacing: 0; text-transform: none; opacity: 1; margin: 8px 4px 10px; }
+@media (min-width: 1100px) {
+  html:not(.tv) .kn-dls { max-width: none; }
+  html:not(.tv) .kn-seg, html:not(.tv) .kn-gbar .kn-seg, html:not(.tv) .kn-rpage > .kn-rper .kn-seg, html:not(.tv) .kn-techb > .kn-bar .kn-seg { height: 36px; min-height: 0; }
+  html:not(.tv) .kn-seg > a, html:not(.tv) .kn-seg > button, html:not(.tv) .kn-seg > [aria-disabled],
+  html:not(.tv) .kn-gbar .kn-seg > a, html:not(.tv) .kn-gbar .kn-seg > [aria-disabled],
+  html:not(.tv) .kn-rpage > .kn-rper .kn-seg > a, html:not(.tv) .kn-techb > .kn-bar .kn-seg > button { height: 30px; min-height: 0; }
+}
+/* меню «⋯»: «У моєму списку» — лише галочка, без лаймової плашки */
+html .kn-menu .kn-later button.k-later.on { color: inherit; border: 0; background: none; }
+html .kn-menu .kn-later button.k-later.on:hover, html .kn-menu .kn-later button.k-later.on:focus-visible { background: var(--kn-hover); }
+html.tv .kn-menu .kn-later button.k-later.on:focus { background: var(--kn-on, #f1f0ea); color: var(--kn-onfg, #121110); }
+/* сторінка фільму: цілі натискання, довгі імена в оцінках */
+html:not(.tv) .kn-panes .k-qhelp { display: inline-flex; align-items: center; min-height: 44px; }
+html:not(.tv) .kn-panes .k-spoil summary, .k-beta-more summary { min-height: 44px; line-height: 44px; cursor: pointer; }
+html:not(.tv) .kn-panes .k-ep h2 { font-family: var(--display, serif); font-size: 20px; font-weight: 800; line-height: 1.2; }
+.kn-panes .k-rlist { grid-template-columns: minmax(0, 1fr); }
+.kn-panes .k-rlist li, .kn-panes .k-rlist li > * { min-width: 0; }
+.kn-panes .k-rlist li > b { flex: none; }
+/* плеєр роздачі: кнопки заокруглені, як решта */
+.k-swgo, html:not(.tv) .kn-seedst .k-swctl .k-btn { border-radius: 999px; }
+.kn-seedst .kp-ui .kp-big, .k-ui .kp-big { border-radius: 999px; }
+/* історія: довгий час у кнопці не тисне на краї */
+.kn-hgo { width: auto; min-width: 184px; }
+/* керування й «Звільнити місце»: одна рамка, одна головна кнопка в пошуку, білі назви, видалити — червоним */
+.kn-main .kn-manage .kn-manage-list .k-item { border: 0; }
+.kn-manage .k-rels li + li .k-get button { background: var(--surface-3); color: var(--text); }
+.kn-main .k-item b a { color: var(--text); }
+.kn-main .k-x, .kn-main .k-del .k-x { color: var(--bad, #ff8a7a); }
+/* вибір серій: уся плитка натискається, галочка більша */
+.kn-main .k-season .k-ep { min-height: 44px; cursor: pointer; }
+.kn-main .k-season .k-ep input, .kn-main .k-season legend input { width: 22px; height: 22px; }
+/* головна дія на старих сторінках */
+.kn-main .btn.kn-main-act { min-height: 48px; padding: 0 24px; background: var(--accent); color: var(--accent-ink, #151a06); border-radius: 999px; font-weight: 700; }
+html.tv .kn-main .btn.kn-main-act:focus { background: #fff; color: #10130a; }
+/* тест швидкості */
+.kn-spgo { height: 48px; font-size: 16px; padding: 0 28px; }
+.kn-hint.kn-flush { margin-left: 0; }
+.kn-hint.kn-flush a { display: inline-flex; align-items: center; min-height: 44px; }
+@media (max-width: 600px) { .kn-tbl .kn-ip { display: none; } }
+.kn-plainlogo { min-height: 44px; }
+.kn-main .btn, .kn-main .k-x { min-height: 44px; }
+@media (max-width: 760px) { html:not(.tv) .kn-bar > .kn-bt { min-height: 44px; } }
+/* компʼютер: перемикачі не нижчі за 36 px */
+@media (min-width: 1100px) { html:not(.tv) .kn-seg > a, html:not(.tv) .kn-seg > button, html:not(.tv) .kn-seg > [aria-disabled] { min-height: 36px; } }

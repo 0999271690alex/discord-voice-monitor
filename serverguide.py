@@ -189,7 +189,7 @@ def render() -> str:
             '</div></section>'
         )
     return (
-        '<div class="sg"><a class="sg-back" href="/">← До огляду</a>'
+        '<div class="sg"><a class="back sg-back" href="/">← До огляду</a>'
         '<div class="sg-head"><div><h1>Як працює сервер?</h1>'
         '<p>Що рахує бот, де знайти свої дані та як увімкнути музику в Discord.</p></div>'
         '<input hidden type="search" aria-label="Пошук у довідці" placeholder="Пошук, наприклад «Steam»"></div>'

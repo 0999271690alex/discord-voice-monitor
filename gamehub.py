@@ -206,7 +206,7 @@ def profile(gid, uid, p, appid, request=None):
             extra = "&amp;metric=" + request.query_params["metric"]
         rust = (ruststatsview.render(gid, p, since, now, request)
                 + rustview.render(gid, uid, p, since, now, request))
-    return (f'<a class="gh-game" href="/games?p={p}">← Усі ігри</a>'
+    return (f'<a class="back" href="/games?p={p}">← Ігри</a>'
             + head(esc(name), game_img(appid, name), periods(p, f"/games/{appid}", extra))
             + '<div class="stats-overview gh-hub"><div class="grid kpis">' + stats + '</div>'
             + rust

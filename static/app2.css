@@ -153,7 +153,7 @@ h3 { font-weight: 700; }
 .podium .t { display: block; color: var(--text-2); font: 600 13px/1.4 var(--display); margin-top: 2px; }
 
 /* ── таблиці ── */
-.tbl-wrap { overflow-x: auto; }
+.tbl-wrap { overflow-x: auto; position: relative; }   /* position: прихований підпис таблиці не розширює сторінку */
 table { width: 100%; border-collapse: collapse; }
 caption { text-align: left; }
 th, td { padding: 10px 8px; text-align: left; vertical-align: middle; }
@@ -169,7 +169,7 @@ tbody tr:first-child .rank { color: var(--gold); }
 .small { font-size: 13px; }
 
 .bar { height: 8px; background: var(--surface-3); border-radius: 4px; overflow: hidden; min-width: 70px; }
-.bar i { display: block; height: 100%; border-radius: 4px; background: var(--series); }
+.bar i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
 
 .live-dot { position: relative; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--good); }
 .live-dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--good);
@@ -198,10 +198,10 @@ details.table-view table { margin-top: 8px; font-size: 13px; }
 .sw.peak { background: var(--peak); }
 
 /* ── профіль: табло гравця ── */
-.hero { position: relative; border-radius: 18px; border: 1px solid var(--line); background: var(--surface);
+.hero { position: relative; border-radius: 14px; border: 1px solid var(--line); background: var(--surface);
   padding: 28px; margin-bottom: 20px; display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
 .hero img { width: 104px; height: 104px; border-radius: 50%; border: 3px solid var(--accent); flex: none; }
-.hero h1 { color: var(--text); font-size: clamp(28px, 4.4vw, 46px); }
+.hero h1 { color: var(--text); font-size: clamp(26px, 3.4vw, 44px); }
 .hero .chips { margin-top: 12px; }
 .hero .chip { background: var(--surface-3); padding: 5px 12px; color: var(--text); }
 
@@ -287,6 +287,9 @@ figure > figcaption h2 { margin: 0 0 12px; }
 .hm-wrap { overflow-x: auto; }
 .heatmap { display: block; width: 100%; min-width: 640px; height: auto; }
 .hm-t { fill: var(--text-3); font-size: 9px; }
+/* розмір у одиницях viewBox: на вузькій картці підписи зменшуються разом із картою, тож збільшуємо, щоб на екрані було ≥12px */
+@media (max-width: 1100px) { .hm-t { font-size: 12px; } }
+@media (max-width: 760px) { .hm-t { font-size: 15px; } }
 .hm.l0, .hm-sw.l0 { fill: #2b2d31; background: #2b2d31; }
 .hm.l1, .hm-sw.l1 { fill: #1c3b63; background: #1c3b63; }
 .hm.l2, .hm-sw.l2 { fill: #22599a; background: #22599a; }
@@ -375,9 +378,9 @@ figure > figcaption h2 { margin: 0 0 12px; }
 .gl-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
 .gl-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border-radius: 10px;
   background: rgba(255,255,255,.04); }
-.gl-list li > a { font-weight: 600; overflow-wrap: anywhere; }
+.gl-list li > a { font-weight: 600; overflow-wrap: anywhere; display: inline-flex; align-items: center; min-height: 44px; }
 .gl-del { margin-left: auto; }
-.gl-del button { min-height: 32px; width: 32px; padding: 0; border-radius: 8px; background: transparent; color: inherit;
+.gl-del button { min-height: 44px; width: 44px; padding: 0; border-radius: 10px; background: transparent; color: inherit;
   border: 1px solid rgba(255,255,255,.18); font-size: 14px; }
 .gl-del button:hover { background: rgba(255,80,80,.18); }
 .gl-add, .gl-pick { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -401,3 +404,90 @@ figure > figcaption h2 { margin: 0 0 12px; }
 /* випадні списки: Chrome на Windows малює варіанти на білому, а текст бере світлий з теми */
 select option, select optgroup { background: var(--surface-2); color: var(--text); }
 select option:checked { background: var(--surface-3); }
+
+/* ── одна головна кнопка: лайм, 48px (у рядках 44px), повністю заокруглена; другорядна — сіра ── */
+.btn { border-radius: 999px; }
+.btn.sec, .btn.ghost { background: var(--surface-3); color: var(--text); }
+.btn.ghost { color: var(--bad); }
+.gl-add .btn, .gl-pick .btn { min-height: 44px; }
+form.filters select, form.filters button { min-height: 44px; font-size: 16px; }
+form.filters button { border-radius: 999px; padding: 0 20px; }
+.tap { display: inline-flex; align-items: center; min-height: 44px; }
+.back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; color: var(--text-2); margin: -10px 0 2px; }
+.back:hover { color: var(--text); }
+/* сусідні картки не злипаються */
+#main > .card + .card, #main > .grid + .card, #main > .card + .grid,
+#main > .joke + .card, #main > .card + .stack, #main > .stack + .card { margin-top: 16px; }
+#main > .card + .stack:empty + .card, #main > .grid + .stack:empty + .card { margin-top: 0; }
+/* дати не ламаються посеред слова */
+.stats-bday td:first-child { white-space: nowrap; }
+/* дні народження: поле «Рік» таке саме, як списки */
+.bd-form select, .bd-form input { min-height: 44px; font-size: 16px; }
+.bd-form input { box-sizing: border-box; padding: 0 12px; border: 1px solid var(--line-2); border-radius: 10px;
+  background: var(--surface-2); color: var(--text); font-family: inherit; }
+.bd-form label { font-size: 13px; color: var(--text-3); font-weight: 600; }
+.bd-cur { font-size: 16px; }
+/* картки в ряду — за висотою свого вмісту, без порожніх «хвостів» */
+.grid.start { align-items: start; }
+.ach .tier { font-size: 12px; }
+.ach.tier-platinum .muted, .ach.tier-platinum .small { color: var(--text-2); }
+@media (min-width: 761px) { .kpis.kpis-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .g-label { font-size: 17px; } }
+/* телефон: головна цифра таблиці лишається на екрані */
+@media (max-width: 1100px) {
+  .stats-hunters tr > :nth-child(3), .stats-victims tr > :nth-child(3) { display: none; }
+}
+@media (max-width: 600px) {
+  .stats-hunters .who span, .stats-victims .who span { max-width: 8.5rem; }
+  .stats-actors, .stats-actors tbody, .stats-bday, .stats-bday tbody { display: block; }
+  .stats-actors thead, .stats-bday thead { position: absolute; left: -9999px; }
+  .stats-actors tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 6px 0; }
+  .stats-actors tr + tr { border-top: 1px solid var(--line); }
+  .stats-actors td { padding: 3px 0; border-top: 0 !important; text-align: left; }
+  .stats-actors td:first-child { grid-column: 1 / -1; }
+  .stats-actors td.num::before { content: attr(data-label) " "; font-weight: 500; color: var(--text-3); font-size: 13px; }
+  .stats-bday tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-column-gap: 12px; column-gap: 12px; padding: 8px 0; }
+  .stats-bday tr + tr { border-top: 1px solid var(--line); }
+  .stats-bday td { padding: 2px 0; border-top: 0 !important; }
+  .stats-bday td:nth-child(2) { grid-column: 1; grid-row: 1; }
+  .stats-bday td:nth-child(4) { grid-column: 2; grid-row: 1; text-align: right; align-self: center; }
+  .stats-bday td:nth-child(1) { grid-column: 1; grid-row: 2; color: var(--text-3); font-size: 13px; }
+  .stats-bday td:nth-child(3) { grid-column: 2; grid-row: 2; font-size: 13px; color: var(--text-3); font-weight: 500; }
+  .stats-bday td:nth-child(3)[data-age]::before { content: "виповниться "; }
+}
+/* імена — білі, як у таблицях */
+.ev td a { color: var(--text); font-weight: 600; }
+/* «Хто що привʼязав» на телефоні: людина — рядком, ігри — підписаними значеннями під нею */
+@media (max-width: 600px) {
+  .stats-links, .stats-links tbody { display: block; }
+  .stats-links thead { position: absolute; left: -9999px; }
+  .stats-links tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 6px 0; }
+  .stats-links tr + tr { border-top: 1px solid var(--line); }
+  .stats-links td { grid-column: 1 / -1; padding: 1px 0; border-top: 0 !important; overflow-wrap: anywhere; }
+  .stats-links td:first-child { grid-column: 1; grid-row: 1; }
+  .stats-links td:last-child { grid-column: 2; grid-row: 1; }
+  .stats-links td[data-label]::before { content: attr(data-label) ": "; color: var(--text-3); font-size: 13px; }
+  .stats-links td[data-none] { display: none; }
+}
+.stats-links td:last-child a { display: inline-flex; align-items: center; min-height: 44px; }
+/* цілі натискання в профілі й танках */
+.stats-mono #main a.game, .stats-mono #main a.who { min-height: 44px; }
+.stats-mono #main h2 a { display: inline-flex; align-items: center; min-height: 44px; }
+.head code { font-size: 14px; }
+/* танки на телефоні: кожен танкіст — блок із підписами, цифри не ховаються за краєм */
+@media (max-width: 760px) {
+  .stats-tanks, .stats-tanks tbody { display: block; }
+  .stats-tanks thead { position: absolute; left: -9999px; }
+  .stats-tanks tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 6px 0; }
+  .stats-tanks tr + tr { border-top: 1px solid var(--line); }
+  .stats-tanks td { padding: 3px 0; border-top: 0 !important; text-align: left; white-space: normal; }
+  .stats-tanks td:nth-child(-n+2), .stats-tanks td:last-child { grid-column: 1 / -1; }
+  .stats-tanks td:nth-child(3) { display: none; }
+  .stats-tanks td[data-label]::before { content: attr(data-label) " "; font-weight: 500; color: var(--text-3); font-size: 13px; }
+}
+/* день народження на телефоні: два рівні стовпці, кнопка на всю ширину */
+@media (max-width: 760px) {
+  .bd-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bd-form select, .bd-form input { width: 100%; }
+  .bd-form button { grid-column: 1 / -1; }
+}

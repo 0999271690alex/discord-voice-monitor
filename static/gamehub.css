@@ -83,3 +83,6 @@
   #rust-stats .rm-score { grid-column:2/-1; display:flex; justify-content:space-between; align-items:center; gap:8px; text-align:left }
   #rust-stats dl { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
+
+.steam-more { margin-bottom: 16px; }
+.steam-more > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }

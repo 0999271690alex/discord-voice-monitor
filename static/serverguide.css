@@ -4,22 +4,23 @@
 .sg svg { width:21px; height:21px; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
 .sg p, .sg h2 { margin:0 }
 .sg h2 { font-size:18px; line-height:1.35 }
+.sg h1 { font-size:clamp(26px,3.4vw,44px) }
 .sg a { display:inline-flex; align-items:center; gap:8px; min-height:44px; border-radius:12px; text-decoration:none; font-size:15px; font-weight:600; color:#c9c6bd }
 .sg .sg-back:hover { color:white }
 .sg-head { display:flex; flex-direction:column; gap:12px; margin:4px 0 14px }
 .sg-head p { margin-top:10px; color:#bdb9b1 }
-.sg-head input { background:#1c1b19; color:inherit; font:inherit; border:1px solid #55524a; border-radius:14px; padding:12px 15px; min-width:0 }
+.sg-head input { background:#1c1b19; color:inherit; font:inherit; border:1px solid #55524a; border-radius:10px; padding:12px 15px; min-width:0 }
 .sg-head input::placeholder { color:#aba79f }
 .sg-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; align-items:start }
-.sg nav, .sg-sheet, .sg-flow { border:1px solid #373530; border-radius:20px; background:#1c1b19; padding:18px }
+.sg nav, .sg-sheet, .sg-flow { border:1px solid #373530; border-radius:14px; background:#1c1b19; padding:18px }
 .sg nav { position:relative; display:flex; overflow:auto; padding:5px; border-radius:14px; scrollbar-width:thin }
 .sg nav a { white-space:nowrap; padding:8px 12px }
 .sg nav a:hover { color:white; background:#2c2a27 }
-.sg nav a[aria-current] { color:#cef775; background:#303823 }
+.sg nav a[aria-current] { color:#151515; background:#efeee9 }
 .sg [role=status]:not(:empty) { margin-bottom:16px; color:#c6ef5f }
 .sg section { scroll-margin-top:100px; margin-bottom:20px }
 .sg.sg-tabs section { scroll-margin-top:480px }
-.sg-flow { background:linear-gradient(118deg,#252822,#1b2118); border-color:#3a4132 }
+.sg-flow { background:#1c1b19 }
 .sg-flow p { color:#bebfb8; margin-top:9px }
 .sg-flow ol { display:grid; gap:18px; list-style:none; padding:0; margin:25px 0 0 }
 .sg-flow li { position:relative; padding-left:54px }
@@ -34,7 +35,7 @@
 .sg-sheet details[open] summary::after { content:"−"; color:#c6ef5f }
 .sg-sheet details p { color:#c9c6bd; max-width:78ch; line-height:1.6; padding-bottom:19px }
 .sg-sheet code { color:#dfefa9; background:#32342a; border-radius:6px; padding:2px 6px; white-space:normal; font-size:14px }
-.sg .sg-action { color:#161910; background:#c6ef5f; margin-top:12px; padding:10px 18px }
+.sg .sg-action { color:#151a06; background:#c6ef5f; margin-top:12px; min-height:48px; padding:10px 22px; border-radius:999px; font-weight:700 }
 .sg .sg-action:hover { background:#dafa93 }
 @media(min-width:600px) {
   .sg-flow ol { grid-template-columns:repeat(3,minmax(0,1fr)); gap:32px }
@@ -47,7 +48,7 @@
   .sg-head { flex-direction:row; align-items:center; justify-content:space-between; margin:12px 0 24px }
   .sg-head input { width:270px }
   .sg-grid { grid-template-columns:245px minmax(0,1fr); gap:24px }
-  .sg nav { display:block; padding:10px; border-radius:20px }
+  .sg nav { display:block; padding:10px; border-radius:14px }
   .sg nav a { display:flex; white-space:normal; min-height:54px; gap:12px }
   .sg-sheet, .sg-flow { padding:26px 30px }
   .sg h2 { font-size:21px }

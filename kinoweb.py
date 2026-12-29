@@ -220,12 +220,14 @@ async def kgate(request: Request):
         return None, RedirectResponse("/kino/login")
     await W.dirs.refresh(W.guild_id())
     user = await W.current_user(request)
+    REQ.set(request)                                     # сторінці відмови теж треба знати, ТВ це чи ні
     if not kino_ok(uid):
-        return None, W.page("Немає доступу", f"""<div class="card center-card"><span class="big" aria-hidden="true">🍿</span>
+        stats = '<a class="kn-btn kn-ghost" href="/">До статистики</a> ' if W.dirs.can_see(W.guild_id(), uid) else ""
+        return None, kpage("Немає доступу", f"""<div class="card center-card"><span class="big" aria-hidden="true">🍿</span>
 <h1>Кінозал — лише для кіноклубу</h1>
 <p>Візьми роль <b>🍿 Кінолох</b> у каналі <b>#ролі</b> в Discord. Повний доступ (кіноклуб) — пиши <b>{esc(W.dirs.name(W.dirs.owner))}</b> у Discord.</p>
 <p class="muted">Ти увійшов(-ла) як {esc(W.dirs.name(uid))}.</p>
-<p><a class="btn" href="/logout">Вийти</a></p></div>""", user, status=403)
+<p>{stats}<a class="kn-btn kn-ghost" href="/logout">Вийти</a></p></div>""", None, status=403)
     VIEWER.set(int(uid))
     REQ.set(request)
     return user, None
@@ -814,15 +816,24 @@ async def kino_seed_page(request: Request, h: str):
                   'aria-label="Гучність" class="k-swvolr"></span>'
                   f'<button type="button" class="k-btn" id="kswfull" aria-label="На весь екран">{kinonew.bico("full", "")}</button></div></div>'
                   '<p class="small" id="kswpeers"></p><p class="muted small" id="kswq"></p>'
-                  '<p class="muted small k-beta">⚠️ <b>Бета.</b> Перегляд роздачі в браузері новий і може працювати '
-                  'некоректно: довша перемотка, звук може трохи відставати, деякі файли не підуть зовсім. Якщо щось не так — '
-                  '«▶ Дивитись у VLC» або «🎬 Забрати в кінозал — назавжди» (там усе перевірено й готово заздалегідь).</p></section>')
+                  '<p class="muted small k-beta">Перегляд роздачі в браузері — бета: якщо щось не так, забери в кінозал '
+                  'кнопкою «Забрати назавжди».</p>'
+                  '<details class="k-beta-more small"><summary>Докладніше</summary><p class="muted">Перемотка тут довша, звук може '
+                  'трохи відставати, а деякі файли не підуть зовсім. У кінозалі все перевірено й готово заздалегідь.</p></details></section>')
     else:
         player = ""
     ours = {r["tmdb_id"]: r["id"] for r in core.db.q(
         "SELECT tmdb_id, id FROM kino_items WHERE state='ready' AND tmdb_id IS NOT NULL")}
     yt = (tm or {}).get("trailer") or ((x.get("meta") or {}).get("toloka") or {}).get("trailer")
-    extra = kinotmdb.trailer({"trailer": yt} if yt else None) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
+    extra = kinotmdb.trailer({"trailer": yt} if yt else None)
+    if kinonew.on_tv():
+        extra += kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
+    elif tm:                                             # сайт: ті самі «Актори» й «Схожі», що на сторінці фільму
+        series = it["kind"] == "series"
+        have = {(r["kind"], r["tmdb_id"]): r["id"] for r in core.db.q(
+            "SELECT id, tmdb_id, COALESCE(kind,'movie') AS kind FROM kino_items WHERE state='ready' AND tmdb_id IS NOT NULL")}
+        extra += (kinonew.cast_section(tm.get("cast") or [], series, tm.get("id") or it["tmdb_id"])
+                  + kinonew.similar_section(tm.get("similar") or [], have, series))
     if not extra and has_text:
         extra = ('<section class="card"><p class="muted">Трейлера й акторів з фото тут нема: цього релізу немає на TMDB, '
                  'тож опис узято зі сторінки роздачі на Толоці.</p></section>')
@@ -2189,8 +2200,8 @@ async def kino_api_versions(request: Request, iid: int, n: int):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
-    (26, "2.15", ["На Android 17 удома програма один раз попросить доступ до пристроїв у мережі: без нього відео й удома йшло через інтернет. Якщо не дозволити, все працює, як раніше.",
-                  "Якщо телефон чи телевізор закрив згорнуту програму, щоб звільнити памʼять, вона повертає на ту саму сторінку, а не на головну."]),
+    (26, "2.15", ["На Android 17 удома програма один раз попросить доступ до пристроїв у мережі: без цього відео навіть удома йде через інтернет. Якщо не дозволити, все працює, як раніше.",
+                  "Якщо телефон чи телевізор закрив згорнуту програму, щоб звільнити памʼять, наступного разу вона відкриється на тій самій сторінці, а не на головній."]),
     (25, "2.14", ["Якщо шматок відео раптом майже перестає вантажитися, а запас закінчується, програма відкриває нове з'єднання й пробує ще раз. Повільний інтернет це не пришвидшить."]),
     (24, "2.13", ["Фільм підвантажується далі наперед (до 3 хвилин замість 50 секунд; що «важчий» файл, то менше), тож короткі просадки інтернету менше заважають. Для великих 4K-файлів запас майже не змінився.",
                   "У меню ⚙ видно швидкість інтернету, а коли він не встигає за фільмом, програма підкаже."]),
@@ -2311,7 +2322,7 @@ async def kino_app_page(request: Request):
                      f'<p>У тебе {esc(mine)} — відстала на {n} {word}. Що з\'явиться після оновлення:</p>'
                      f'{changes_html(behind)}')
             if v >= 4:                                  # з 1.3 кнопка віддає /tv.apk браузеру
-                body += ('<p><button class="btn" id="kupd" type="button" autofocus>' + kinonew.bico("dl") + 'Скачати ' + esc(latest) + size + '</button></p>'
+                body += ('<p><button class="btn kn-main-act" id="kupd" type="button" autofocus>' + kinonew.bico("dl") + 'Скачати ' + esc(latest) + size + '</button></p>'
                          '<p class="muted small" id="kupds" role="status">Відкриється браузер і скачає файл — відкрий його й натисни '
                          f'«Оновити». На телевізорі без браузера — у Downloader адреса {esc(url)}. Прогрес і вхід збережуться.</p>')
             else:
@@ -2327,10 +2338,10 @@ async def kino_app_page(request: Request):
                  '<p><a class="btn" href="/kino">← До кінозалу</a></p>')
         return kpage("Оновлення програми", body, user)
 
-    body = W.head("📺 Програма кінозалу", "Для Android TV і телефона на Android. Лише кінозал: каталог, перегляд разом, "
+    body = W.head("Програма для ТВ і телефону", "Для Android TV і телефона на Android. Лише кінозал: каталог, перегляд разом, "
                   f"продовження з того ж місця. Відео грає рідний програвач — краще за браузер на телевізорі. Остання версія — {latest}.")
     body += f"""<section class="card"><h2>Телефон</h2>
-<p><a class="btn" href="/tv.apk">{kinonew.bico("dl")}Завантажити APK{size}</a></p>
+<p><a class="btn kn-main-act" href="/tv.apk">{kinonew.bico("dl")}Завантажити APK{size}</a></p>
 <p class="muted small">Відкрий файл, дозволь «встановлення з цього джерела», встанови. Tailscale на телефоні має бути увімкнений.</p></section>
 <section class="card"><h2>Телевізор (Xiaomi / Android TV)</h2>
 <ol class="k-steps">
@@ -2345,7 +2356,7 @@ async def kino_app_page(request: Request):
              f'{changes_html(APP_VERSIONS)}</details></section>')
     if not have:
         body += '<div class="k-note">⚠️ Файл програми ще не викладено на сервер.</div>'
-    return kpage("Програма кінозалу", body, user)
+    return kpage("Програма для ТВ і телефону", body, user)
 
 
 @app.api_route("/tv.apk", methods=["GET", "HEAD"])      # HEAD: завантажувачі на ТВ спершу питають розмір
@@ -3026,7 +3037,7 @@ async def kino_login(request: Request):
     if kinonew.on_tv():
         errt = '<p class="kn-lerr" role="alert">Такого ніка серед кіноклубу не знайшлось — перевір написання.</p>' if err else ""
         return kpage("Вхід у кінозал", kinonew.login_tv(csrf, errt, kino_people() if tail else [], tail), None)
-    return kpage("Вхід у кінозал", f"""<div class="card k-login"><h1>🍿 Хто дивиться?</h1>
+    return kpage("Вхід у кінозал", f"""<div class="card k-login"><h1>Хто дивиться?</h1>
 <p class="muted">Введи свій нік — mon надішле тобі в Discord кнопку підтвердження.</p>
 {err}{nick}{people}{note}</div>""", None)
 
@@ -3313,7 +3324,7 @@ async def kino_manage(request: Request, q: str = ""):
         used = d["downloads"] + d["library"]
         pct = min(100, int(100 * used / (kino.LIMIT_GB * 2**30)))
         disk = (f'<p class="muted small">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ · '
-                f'<a href="/kino/space">💾 Звільнити місце</a> · <a href="/kino/rating">📊 Статистика роздач</a></p><span class="bar"><i class="w{pct}"></i></span>')
+                f'<a href="/kino/space">Звільнити місце</a></p><span class="bar"><i class="w{pct}"></i></span>')
     except (kino.KinoError, httpx.HTTPError, KeyError):
         disk = ""
     rows = []
@@ -3798,8 +3809,8 @@ async def kino_manage_item(request: Request, iid: int):
     if not it:
         return RedirectResponse("/kino/manage")
     tok = csrf_token(request)
-    head = W.head(esc(it["title"]) + (f" ({it['year']})" if it["year"] else ""),
-                  f'<a href="/kino/manage">← керування</a> · {esc(it["release"] or "")}')
+    head = W.head(esc(it["title"]),
+                  " · ".join(b for b in ('<a href="/kino/manage">← керування</a>', str(it["year"] or ""), esc(it["release"] or "")) if b))
     st = it["state"]
     pct = int(100 * (it["pct"] or 0))
     refresh = 0
@@ -3840,7 +3851,9 @@ async def kino_manage_item(request: Request, iid: int):
     elif st == "ready":
         body = f'<section class="card"><p>✅ Готово!</p><p><a class="btn" href="/kino/{iid}?exact=1">{kinonew.bico("play")}Дивитись</a></p></section>'
     elif st == "error":
-        body = f'<section class="card"><p class="k-err">❌ {esc(it["error"] or "невідома помилка")}</p></section>'
+        body = (f'<section class="card"><h2>Не вдалося скачати</h2><p class="k-err">{esc(it["error"] or "невідома помилка")}</p>'
+                '<p class="muted small">Найчастіше допомагає інша роздача — з більшою кількістю сідів.</p>'
+                f'<p><a class="kn-btn kn-pri" href="/kino/manage?{urlencode({"q": it["title"] or ""})}">Шукати іншу роздачу</a></p></section>')
     else:
         body = '<section class="card"><p>🗑️ Видалено.</p></section>'
     if st != "removed" and can_delete(user["id"], it):
@@ -3916,7 +3929,7 @@ async def kino_space(request: Request):
     except (kino.KinoError, httpx.HTTPError, KeyError):
         used, free = 0, 0
     pct = min(100, int(100 * used / (kino.LIMIT_GB * 2**30)))
-    head = (f'<h1>💾 Звільнити місце</h1><p class="muted">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ'
+    head = (f'<p class="muted">Зайнято {kino.gb(used)} з {kino.LIMIT_GB:.0f} ГБ'
             f'{f" · вільно ще {kino.gb(max(free, 0))}" if used else ""}. Роздаємо завжди — бот сам нічого не видаляє, '
             f'тож коли нове не влазить, вибираєте ви.</p><span class="bar"><i class="w{pct}"></i></span>')
     if kino_limited(user["id"]):
@@ -3944,7 +3957,8 @@ async def kino_space(request: Request):
         rows.append(f'<li class="k-item"><div><b><a href="/kino/{it["id"]}?exact=1">{esc(it["title"])}</a></b>'
                     f'<span class="muted small">~{kino.gb(size * (2 if it["seeding"] else 1))} · {seen}'
                     f'{" · 🌱 роздається" if it["seeding"] else ""}</span></div><div class="k-acts">{"".join(acts)}</div></li>')
-    body = (f'<section class="card">{head}</section>{take_flash(request)}<section class="card"><h2>Що можна прибрати</h2>'
+    body = (kinonew._head("Звільнити місце")
+            + f'<section class="card">{head}</section>{take_flash(request)}<section class="card"><h2>Що можна прибрати</h2>'
             '<p class="muted small">Зверху — те, що найдовше ніхто не дивився. «Зупинити роздачу» стирає лише оригінал '
             'для пірів, дивитись можна й далі.</p>'
             f'<ul class="k-items">{"".join(rows) or "<li class=muted>Поки нічого готового.</li>"}</ul></section>')
