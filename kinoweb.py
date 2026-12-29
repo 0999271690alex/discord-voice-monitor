@@ -187,6 +187,19 @@ def netcheck_keys(report: bytes | str) -> set[str]:
     return keys
 
 
+def lan_home(request: Request, uid: int) -> bool:
+    """Чи варто програмі просити в Android 17 доступ до домашньої мережі: запит із дому (LAN або та сама зовнішня
+    адреса), а через Tailscale — лише від власника й ролі «Локалки» (чи пристрій у домашній мережі, дивиться програма)."""
+    if request.scope.get("lan_client"):
+        return True
+    if via_tailnet(request):
+        return uid == W.dirs.owner or W.dirs.has_lan_role(uid)
+    try:
+        return _net_key(client_ip(request)) in HOME_NETS
+    except ValueError:
+        return False
+
+
 def slow_path(request: Request) -> bool:
     """Чи піде відео вузьким публічним каналом. Програма вдома може відкривати сторінки й через Funnel, а відео брати
     з локальної мережі (Net.lanize у програмі), тому з домашньої адреси 4K їй не міняємо."""
@@ -1051,7 +1064,7 @@ async def kino_api_seedplay(request: Request, h: str, i: int | None = None):
     return JSONResponse({
         "seed": h, "n": v["i"], "me": str(uid), "title": title, "episode": seed_ep(v["name"]),
         "src": f"{W.WEB_URL}/kino/sv/{tok}/{h}/{v['i']}/{quote(os.path.basename(v['name']))}",
-        "raw": True, "lan": LAN_URL, "resume": round(seed_resume(h, uid, v["i"]), 1), "dur": 0, "next": nx["i"] if nx else None, "intro": None, "outro": None, "subs": [],
+        "raw": True, "lan": LAN_URL, "lan_home": lan_home(request, uid), "resume": round(seed_resume(h, uid, v["i"]), 1), "dur": 0, "next": nx["i"] if nx else None, "intro": None, "outro": None, "subs": [],
     }, headers={"Cache-Control": "no-store"})
 
 
@@ -2109,7 +2122,7 @@ async def kino_api_play(request: Request, iid: int, n: int | None = None):
     return JSONResponse({
         "iid": iid, "n": n, "me": str(uid), "title": title,
         "episode": ep_label(f, n) if it["kind"] == "series" else "",
-        "src": base + "master.m3u8", "lan": LAN_URL, "resume": round(resume, 1), "dur": f.get("duration") or 0,
+        "src": base + "master.m3u8", "lan": LAN_URL, "lan_home": lan_home(request, uid), "resume": round(resume, 1), "dur": f.get("duration") or 0,
         # середній бітрейт відео, Мбіт/с (0 — невідомо): програма порівнює зі швидкістю інтернету
         "mbit": round(real_bandwidth(os.path.join(LIB, f"k{iid}", str(n)), f.get("duration")) / 1.2e6, 1),
         "next": nx[1] if nx else None, "next_iid": nx[0] if nx else None,
@@ -2176,6 +2189,8 @@ async def kino_api_versions(request: Request, iid: int, n: int):
 # Версії програми, найновіша перша. Перший рядок має збігатися з versionCode у tvapp/app/build.gradle.kts
 # і з APK, що лежить на сервері.
 APP_VERSIONS = [
+    (26, "2.15", ["На Android 17 удома програма один раз попросить доступ до пристроїв у мережі: без нього відео й удома йшло через інтернет. Якщо не дозволити, все працює, як раніше.",
+                  "Якщо телефон чи телевізор закрив згорнуту програму, щоб звільнити памʼять, вона повертає на ту саму сторінку, а не на головну."]),
     (25, "2.14", ["Якщо шматок відео раптом майже перестає вантажитися, а запас закінчується, програма відкриває нове з'єднання й пробує ще раз. Повільний інтернет це не пришвидшить."]),
     (24, "2.13", ["Фільм підвантажується далі наперед (до 3 хвилин замість 50 секунд; що «важчий» файл, то менше), тож короткі просадки інтернету менше заважають. Для великих 4K-файлів запас майже не змінився.",
                   "У меню ⚙ видно швидкість інтернету, а коли він не встигає за фільмом, програма підкаже."]),

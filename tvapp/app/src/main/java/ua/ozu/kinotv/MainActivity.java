@@ -36,6 +36,9 @@ public class MainActivity extends Activity {
     private View fullView;                                       // відео сайту на весь екран
     private WebChromeClient.CustomViewCallback fullCb;
     private boolean reloadOnResume;
+    private String page;                                         // остання сторінка, на яку можна повернутись
+    private String pending;                                      // рендерер помер, поки нас не видно: вантажити, як покажемось
+    private boolean shown;                                       // між onStart і onStop
     private long lastPlay;                                       // коли востаннє відкривали програвач
     static final String EXTRA_RELOGIN = "relogin";               // програвач: вхід закінчився — на сторінку входу
 
@@ -64,7 +67,27 @@ public class MainActivity extends Activity {
         }
         if (state == null) web.loadUrl(Net.BASE + (getIntent().getBooleanExtra(EXTRA_RELOGIN, false)
                 ? "/kino/login" : BuildConfig.START_PATH));
-        else web.restoreState(state);
+        else restore(state);
+    }
+
+    /** Система вбила програму у фоні — на ту саму сторінку, а не на головну. Свіжий запуск сюди не заходить. */
+    private void restore(Bundle state) {
+        String saved = state.getString("page");
+        page = restorable(saved) ? saved : null;
+        android.webkit.WebBackForwardList list = web.restoreState(state);   // разом з історією для «Назад»
+        android.webkit.WebHistoryItem now = list == null ? null : list.getCurrentItem();
+        if (now == null || !restorable(now.getUrl())) web.loadUrl(page != null ? page : Net.BASE + "/kino");
+    }
+
+    /** Лише звичайні сторінки свого кінозалу: відкрити вдруге нічого не зробить. Не «Локалка» (одноразовий токен),
+     *  не вихід, не API і не файли для VLC. Форми сюди не повторюються: WebView сам їх не надсилає вдруге. */
+    private static boolean restorable(String url) {
+        if (url == null || !url.startsWith(Net.BASE + "/")) return false;
+        String p = Uri.parse(url).getPath();
+        if (p == null) return false;
+        if (p.equals(BuildConfig.START_PATH)) return true;
+        return (p.equals("/kino") || p.startsWith("/kino/")) && !p.startsWith("/kino/lan")
+                && !p.startsWith("/kino/api/") && !p.startsWith("/kino/sv/") && !p.startsWith("/kino/m/");
     }
 
     /** WebView з усіма налаштуваннями: на старті й заново, якщо його процес-рендерер помер. */
@@ -133,6 +156,11 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                if (restorable(url)) page = url;                 // і переходи без перезавантаження сторінки
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame()) offline(String.valueOf(e.getDescription()));
             }
@@ -165,7 +193,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private static long rendererGoneAt;
+    private static long rendererGoneAt, lastGoneAt;
 
     private void rendererGone(WebView dead, boolean crashed) {
         Crash.save("WebView renderer " + (crashed ? "crashed" : "killed by system (low memory)")
@@ -174,6 +202,8 @@ public class MainActivity extends Activity {
         long now = android.os.SystemClock.elapsedRealtime();
         boolean again = crashed && rendererGoneAt != 0 && now - rendererGoneAt < 30_000;
         if (crashed) rendererGoneAt = now;
+        boolean quick = lastGoneAt != 0 && now - lastGoneAt < 30_000;    // вдруге поспіль — може, сама сторінка завелика
+        lastGoneAt = now;
         fullCb = null;                                           // колбек мертвого WebView не кличемо
         exitFull();
         root.removeView(dead);
@@ -185,7 +215,9 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
-        web.loadUrl(Net.BASE + "/kino");
+        String back = page != null && !quick ? page : Net.BASE + "/kino";
+        if (shown) web.loadUrl(back);
+        else pending = back;                                     // у фоні памʼяті не займаємо
     }
 
     private static String webViewVersion() {
@@ -248,7 +280,7 @@ public class MainActivity extends Activity {
                 + "<h1>🍿 Немає зв'язку з кінозалом</h1>"
                 + "<p>Перевір, що на цьому пристрої <b>увімкнено Tailscale</b>, і спробуй ще раз.</p>"
                 + "<p style='color:#999;font-size:15px'>" + TextUtils.htmlEncode(why) + "</p>"
-                + "<p><a href='" + Net.BASE + "/kino' style='display:inline-block;padding:18px 34px;background:#c6ef5f;"
+                + "<p><a href='" + TextUtils.htmlEncode(page != null ? page : Net.BASE + "/kino") + "' style='display:inline-block;padding:18px 34px;background:#c6ef5f;"
                 + "color:#111;border-radius:14px;text-decoration:none;font-weight:700'>Спробувати ще раз</a></p></body></html>";
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }
@@ -257,6 +289,7 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         web.saveState(out);
+        if (page != null) out.putString("page", page);
     }
 
     /** Програвач побачив, що вхід закінчився: показати сторінку входу. */
@@ -267,14 +300,32 @@ public class MainActivity extends Activity {
         if (i.getBooleanExtra(EXTRA_RELOGIN, false)) {
             reloadOnResume = false;                              // інакше reload() перебив би завантаження входу
             exitFull();
+            pending = null;
             web.loadUrl(Net.BASE + "/kino/login");
         }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        shown = true;
+    }
+
+    @Override
+    protected void onStop() {
+        shown = false;
+        super.onStop();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         web.onResume();
+        if (pending != null) {
+            web.loadUrl(pending);
+            pending = null;
+            reloadOnResume = false;
+        }
         if (reloadOnResume) {                                    // після перегляду — оновити «продовжити» і галочки
             reloadOnResume = false;
             web.reload();

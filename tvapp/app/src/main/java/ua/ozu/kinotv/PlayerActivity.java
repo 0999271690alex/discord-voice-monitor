@@ -88,6 +88,7 @@ public class PlayerActivity extends Activity {
     private boolean followEpisodes, isSeries;
     private boolean solo;                  // «Сам(-а)»: своя окрема кімната (?solo=1) — інші тебе не бачать і не чіпають
     private boolean keepPlay;              // зайшли наново кнопкою: пауза лишається паузою, а не стартує сама
+    private boolean restored;              // програвач відновила система після того, як убила програму
     private Room st;                       // останній відомий стан кімнати
     private long rttMs, ignoreUntil, lastSave;
     private final Set<String> who = new HashSet<>();
@@ -130,6 +131,12 @@ public class PlayerActivity extends Activity {
         iid = getIntent().getIntExtra(EXTRA_IID, 0);
         seed = getIntent().getStringExtra(EXTRA_SEED);
         int want = getIntent().getIntExtra(EXTRA_N, -1);
+        // система вбила програму у фоні: та серія, на якій були (а не з якої починали), і на паузі, а не з гуком
+        if (state != null && state.containsKey("n")) {
+            iid = state.getInt("iid", iid);
+            want = state.getInt("n", want);
+            restored = true;
+        }
         followEpisodes = getPreferences(MODE_PRIVATE).getBoolean("follow_episodes", true);
         solo = getPreferences(MODE_PRIVATE).getBoolean("solo", false);
 
@@ -712,7 +719,7 @@ public class PlayerActivity extends Activity {
         // Відповідь на старіший запит (оновлення посилання, повтор після помилки) могла прийти вже після
         // переходу на іншу серію: тоді start() ставив стару серію під новим iid, а savePos писав її позицію в нову.
         final int seq = ++loadSeq;
-        Net.getJson(apiPath(which), jj -> Net.lanize(jj, () -> { if (seq == loadSeq) start(jj); }), err -> {
+        Net.getJson(apiPath(which), jj -> Net.lanize(this, jj, () -> { if (seq == loadSeq) start(jj); }), err -> {
             if (closed || seq != loadSeq) return;
             if ("login".equals(err)) { expired(); return; }
             if (swapping) {                                      // легша версія не відкрилась — дивимось далі цю
@@ -801,14 +808,52 @@ public class PlayerActivity extends Activity {
             // «Сам(-а)» пам'ятається, а кнопка ховається з панеллю — тож кажемо про це одразу, першим словом
             toast((solo ? "👤 Сам(-а) · " : "") + (ep.isEmpty() ? title : title + " · " + ep));
 
-            keepPlay = swapPaused;                               // нове відео: сам(-а) в кімнаті — стартує саме
+            keepPlay = swapPaused || restored;                   // нове відео: сам(-а) в кімнаті — стартує саме
+            restored = false;
             joinRoom();
+            askLan(j);                                           // відео вже вантажиться звичайним шляхом — не чекаємо
         } catch (Exception e) {
             android.util.Log.w("KinoTV", "bad play json", e);
             Toast.makeText(getApplicationContext(),
                     "Сервер відповів несподівано. Спробуй ще раз пізніше.", Toast.LENGTH_LONG).show();
             finish();
         }
+    }
+
+    // ── Дозвіл на домашню мережу (Android 17) ───────────────────────────────
+    // Без нього програма не бачить сервер удома, і відео йде через інтернет. Питаємо один раз.
+
+    private android.app.AlertDialog lanDialog;
+    private boolean lanAsking;             // відкрите системне вікно дозволу: це не «вийшов із програми»
+
+    private void askLan(JSONObject j) {
+        if (!started || closed || inPip() || !Net.lanWorthAsking(this, j)) return;
+        android.content.SharedPreferences asked = getApplicationContext().getSharedPreferences("lan", MODE_PRIVATE);
+        if (asked.getBoolean("asked", false)) return;
+        asked.edit().putBoolean("asked", true).apply();
+        // спершу одним реченням навіщо: саме системне вікно говорить лише про «пристрої поблизу»
+        lanDialog = new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setMessage("Щоб удома відео йшло напряму з сервера, а не через інтернет, дозволь програмі доступ до пристроїв у твоїй мережі.")
+                .setPositiveButton("Далі", (d, which) -> {
+                    lanAsking = true;
+                    requestPermissions(new String[]{android.Manifest.permission.ACCESS_LOCAL_NETWORK}, 1);
+                })
+                .setNegativeButton("Не зараз", null)
+                .create();
+        lanDialog.setOnDismissListener(d -> {
+            lanDialog = null;
+            lastKeyAt = SystemClock.elapsedRealtime();
+            if (!closed) hideBars();
+        });
+        lanDialog.show();
+        lanDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).requestFocus();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        lanAsking = false;
+        if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) Net.lanReset();
     }
 
     // ── Події програвача: свої дії → у кімнату ───────────────────────────────
@@ -1624,7 +1669,7 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onUserLeaveHint() {                           // «Додому», коли відео йде → у віконце
         super.onUserLeaveHint();
-        if (player != null && player.isPlaying()) enterPip();
+        if (!lanAsking && player != null && player.isPlaying()) enterPip();
     }
 
     @Override
@@ -2091,6 +2136,14 @@ public class PlayerActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (src == null) return;                                 // ще нічого не відкрили — досить того, з чим запускали
+        out.putInt("iid", iid);
+        out.putInt("n", n);
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
         started = false;
@@ -2127,6 +2180,7 @@ public class PlayerActivity extends Activity {
         closed = true;
         androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(this).removeEventListener(meter);
         if (speedDialog != null) speedDialog.dismiss();
+        if (lanDialog != null) lanDialog.dismiss();
         h.removeCallbacksAndMessages(null);
         closeWs();
         if (session != null) session.release();

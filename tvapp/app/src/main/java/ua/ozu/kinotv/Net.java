@@ -1,6 +1,10 @@
 package ua.ozu.kinotv;
 
+import android.Manifest;
+import android.content.Context;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.CookieManager;
@@ -8,6 +12,10 @@ import android.webkit.CookieManager;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
@@ -88,12 +96,39 @@ final class Net {
      * (≈ ціле ядро), і слабкий ТВ гальмує. Не вдома чи сервер не відповів — лишаємо звичайну адресу.
      * Кладе в відповідь "lan_ok" (адреса сервера в локалці) — решта коду підміняє нею початок посилання.
      */
-    static void lanize(JSONObject j, Runnable done) {
+    static void lanize(Context c, JSONObject j, Runnable done) {
         String lan = j.optString("lan", "");
-        if (!lan.startsWith(LAN_PREFIX) || System.currentTimeMillis() < lanBadUntil) { done.run(); return; }
+        // без дозволу (Android 17) не пробуємо: не чекаємо даремно й не записуємо «локалка не відповідає»
+        if (!lan.startsWith(LAN_PREFIX) || !lanAllowed(c) || System.currentTimeMillis() < lanBadUntil) { done.run(); return; }
         pingLan(lan,
                 () -> { try { j.put("lan_ok", lan); } catch (Exception ignored) { } done.run(); },
                 () -> { lanFailed(); done.run(); });
+    }
+
+    /** Android 17 пускає в домашню мережу лише з окремим дозволом; раніші — завжди. */
+    static boolean lanAllowed(Context c) {
+        return Build.VERSION.SDK_INT < 37
+                || c.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Чи є сенс просити дозвіл: його нема, сервер каже, що людина може бути вдома (lan_home), і сам пристрій — у тій
+     *  самій підмережі, що й сервер. Друзі зі своїх домівок запиту не бачать. */
+    static boolean lanWorthAsking(Context c, JSONObject j) {
+        if (lanAllowed(c) || !j.optBoolean("lan_home") || !j.optString("lan", "").startsWith(LAN_PREFIX)) return false;
+        String host = Uri.parse(LAN_PREFIX).getHost();
+        String subnet = host.substring(0, host.lastIndexOf('.') + 1);
+        try {
+            for (NetworkInterface i : Collections.list(NetworkInterface.getNetworkInterfaces()))
+                for (InetAddress a : Collections.list(i.getInetAddresses()))
+                    if (a instanceof Inet4Address && a.getHostAddress().startsWith(subnet)) return true;
+        } catch (Exception ignored) {                            // не дізнались — не питаємо
+        }
+        return false;
+    }
+
+    /** Дозвіл щойно дали — давня невдача локальної адреси вже не рахується. */
+    static void lanReset() {
+        lanBadUntil = 0;
     }
 
     /** Чи відповідає локальна адреса (чекаємо мить). Обидві відповіді приходять у головний потік. */

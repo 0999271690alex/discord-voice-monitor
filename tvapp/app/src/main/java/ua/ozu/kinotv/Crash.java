@@ -62,7 +62,7 @@ final class Crash {
                     .put("device", Build.MANUFACTURER + " " + Build.MODEL)
                     .put("android", Build.VERSION.RELEASE)
                     .put("tv", tv)
-                    .put("trace", cut(clean(trace)))
+                    .put("trace", cut(clean(trace + (minimized() ? "\napp: minimized" : ""))))
                     .put("ts", System.currentTimeMillis() / 1000);
             write(new File(dir, "crash-" + System.currentTimeMillis() + ".json"), o);
             File[] all = files();
@@ -70,6 +70,13 @@ final class Crash {
             tried = false;
         } catch (Throwable ignored) {
         }
+    }
+
+    /** Чи була програма згорнута (жодного вікна на екрані) — для звітів про нестачу памʼяті. */
+    private static boolean minimized() {
+        android.app.ActivityManager.RunningAppProcessInfo p = new android.app.ActivityManager.RunningAppProcessInfo();
+        android.app.ActivityManager.getMyMemoryState(p);
+        return p.importance > android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
     }
 
     /** Посилання несуть токени (потік, вхід): лишаємо тільки схему й сервер. */

@@ -319,7 +319,7 @@ class ContinueCardsTests(unittest.TestCase):
             version_group=self.k.version_group, movie_n=self.k.movie_n, is_done=self.k.is_done,
             meta_of=self.k.meta_of, ep_label=lambda f, n: "", poster_html=lambda it, c="": "", fmt_time=lambda s: str(int(s)),
             for_viewer=lambda it: it)                    # швидкий шлях; повільний — test_slow_version.py
-        ns = {"core": SimpleNamespace(db=self.db), "K": K, "esc": str, "on_tv": lambda: False,
+        ns = {"core": SimpleNamespace(db=self.db), "K": K, "esc": str, "on_tv": lambda: False, "_seed_continue": lambda uid, hidden: [],
               "kino_engine": SimpleNamespace(group_key=lambda it: it["id"]), "_next_up": lambda *a: [],
               "_hide_form": lambda iid, title: ""}
         exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), "<cont>", "exec"), ns)

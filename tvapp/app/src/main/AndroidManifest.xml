@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 17: без нього нема прямого перегляду з сервера в домашній мережі. Питаємо лише вдома (PlayerActivity.askLan). -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <!-- Телевізор без сенсорного екрана; програма працює і на телефоні (для перевірки). -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
