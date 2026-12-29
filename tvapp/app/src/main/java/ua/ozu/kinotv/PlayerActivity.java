@@ -605,6 +605,7 @@ public class PlayerActivity extends Activity {
     private void switchEpisode(int targetIid, int targetN, boolean together) {
         if (switching || closed || (seed == null && targetIid <= 0) || targetN < 0) return;
         savePos(true);                                           // до switching: savePos при switching виходить і не зберігає
+        plErr = 0;                                               // помилки старої серії новій не приписуємо
         switching = true;
         swapping = false;
         hideHint();
@@ -1301,6 +1302,7 @@ public class PlayerActivity extends Activity {
             if (closed) return;
             h.postDelayed(this, 1000);
             if (player.isPlaying()) savePos(false);
+            sendStat();
             flushStalls();
             if (problem) return;                                 // на екрані повідомлення — кімнату не доганяємо
             checkSlow();
@@ -1340,7 +1342,39 @@ public class PlayerActivity extends Activity {
         long now = SystemClock.elapsedRealtime();
         if (!force && now - lastSave < 15_000) return;
         lastSave = now;
-        Net.postJson("/kino/api/pos", obj("iid", iid, "n", n, "pos", Math.min(p, dur), "dur", dur));
+        JSONObject body = obj("iid", iid, "n", n, "pos", Math.min(p, dur), "dur", dur);
+        try { body.put("pl", playerStat((int) Math.round(netSpeed.mbit() * 1000))); } catch (Exception ignored) { }
+        Net.postJson("/kino/api/pos", body);
+    }
+
+    // ── Замір для сторінки «Хто дивиться» ──────────────────────────────────
+    // Ті самі поля, що шле сайт (kino.js, playerStat): kbit, buf (с наперед), h, err (помилок з минулого разу).
+    // Чого не знаємо — того не шлемо.
+    private static final long STAT_EVERY_MS = 15_000;
+    private long lastStat;
+    private int plErr;
+
+    private JSONObject playerStat(int kbit) {
+        JSONObject o = obj("buf", Math.max(0, Math.round(player.getTotalBufferedDuration() / 1000.0)));
+        try {
+            if (kbit > 0) o.put("kbit", kbit);
+            int height = player.getVideoSize().height;
+            if (height > 0) o.put("h", height);
+            if (plErr > 0) { o.put("err", plErr); plErr = 0; }
+        } catch (Exception ignored) { }
+        return o;
+    }
+
+    /** Роздача позицію не зберігає — замір іде повідомленням у кімнату, як на сайті. Без швидкості: там один
+     *  довгий запит, і її заміри застарівають. Свого таймера нема — з tick. */
+    private void sendStat() {
+        int state = player.getPlaybackState();
+        if (seed == null || !open || switching || !player.getPlayWhenReady()
+                || state != Player.STATE_READY && state != Player.STATE_BUFFERING) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastStat < STAT_EVERY_MS) return;
+        lastStat = now;
+        send(obj("t", "stat", "pl", playerStat(0)));
     }
 
     // ── WebSocket кімнати ───────────────────────────────────────────────────
@@ -1867,6 +1901,7 @@ public class PlayerActivity extends Activity {
             load(n);                                             // той самий шлях, що й на старті: новий токен
             return;
         }
+        plErr++;                        // несумісний кодек іде окремо («cant»), прострочене посилання — не помилка
         if (c / 1000 == 2 && !lan.isEmpty()) {                   // 2xxx — мережа, а грали з локальної адреси
             retryLan(e.getErrorCodeName());
             return;

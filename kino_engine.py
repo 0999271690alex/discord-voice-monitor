@@ -630,7 +630,7 @@ async def _add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> i
     try:
         # Торент міг лишитися в qBittorrent після зупиненої спроби (kino_abandon): той самий hash вдруге не додається,
         # тож чіпляємо новий тег до наявного, а файли лишаються на місці.
-        if not (info["hash"] and await _retag_existing(info["hash"], iid)):
+        if not (info["hash"] and await _retag_existing(db, info["hash"], iid)):
             await qbit().add(torrent=src.get("torrent"), url=src.get("magnet"), tag=f"k{iid}", paused=True, savepath=reuse_path)
     except (kino.KinoError, httpx.HTTPError) as e:
         _err(db, iid, str(e))
@@ -640,11 +640,14 @@ async def _add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> i
     return iid
 
 
-async def _retag_existing(h: str, iid: int) -> bool:
+async def _retag_existing(db, h: str, iid: int) -> bool:
     """Торент уже є в qBittorrent (лишився після покинутої спроби) → дати йому тег нового запису. → знайшли?"""
     q = qbit()
-    if not any(t.get("hash") == h for t in await q.all()):
+    t = next((t for t in await q.all() if t.get("hash") == h), None)
+    if t is None:
         return False
+    if SEED_TAG in [x.strip() for x in str(t.get("tags") or "").split(",")]:
+        db.set_meta(f"seedhold:{h}", "1")            # роздача роздавача: видалення фільму її файлів не чіпає
     await q.call("POST", "/torrents/addTags", data={"hashes": h, "tags": f"k{iid}"})
     return True
 

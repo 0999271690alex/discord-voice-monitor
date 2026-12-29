@@ -530,6 +530,7 @@ def check_page(R: Run, name: str, path: str, expect: dict) -> dict:
     stuck, downs, side_restores = 0, 0, 0
     bottom = c0
     state = {"prev": (c0["id"] if c0 else None, R.m()["sy"])}
+    walked: set = set()                                       # елементи, чий рядок уже пройдено ←/→
 
     def landed(n, sym):
         """Перевірки елемента, на який потрапили: у списку цілей, справжня дія, видимий, у межах екрана."""
@@ -568,6 +569,7 @@ def check_page(R: Run, name: str, path: str, expect: dict) -> dict:
         state["prev"] = (c["id"], R.m()["sy"])
 
     if c0 and not c0["rail"]:
+        walked.add(c0["id"])
         side_walk(c0)
     for _ in range(maxn):
         c = R.press("ArrowDown")
@@ -590,7 +592,10 @@ def check_page(R: Run, name: str, path: str, expect: dict) -> dict:
             visited[c["id"]] = c
             bottom = c
         state["prev"] = now
-        if c and not c["rail"]:
+        # Рядок проходимо раз. На вкладці ↓ гортає сторінку, а фокус лишається: повторний ←/→ перемикав би вкладки різної
+        # висоти, сторінка вкорочувалась і відскакувала, і обхід «↓» не закінчувався ніколи (людина ←/→ тут не тисне).
+        if c and not c["rail"] and c["id"] not in walked:
+            walked.add(c["id"])
             side_walk(c)
     st["↓ натискань"] = downs
     st["низ"] = fmt(bottom)
@@ -720,7 +725,7 @@ def check_rail(R: Run) -> list[str]:
         c = n
         seq.append(c)
     labels = [x["txt"] for x in seq]
-    want = ["Афіша", "Каталог", "Роздаємо", "Історія", "Пошук", "Додати фільм", "Ще", "Світла тема"]
+    want = ["Афіша", "Каталог", "Добірки", "Роздаємо", "Історія", "Пошук", "Додати фільм", "Ще", "Світла тема"]
     got = [next((w for w in want if t.startswith(w)), t) for t in labels]
     if got != want:
         P.append(f"пункти смуги {got}, а має бути {want}")
@@ -1155,8 +1160,23 @@ def check_film_ui(R: Run, ids: dict) -> list[str]:
             P.append(f"порядок вкладок за → : {seq}")
         for _ in range(6):
             R.press("ArrowLeft")
-        # блок «Про»: ↓ з вкладки → блок, ↓ гортає всередині, далі йде кінець
+        # Блок ловить фокус, лише коли є що гортати (scrlMark). Короткий «Про»: ↓ з вкладки гортає сторінку, увесь текст видно
         R.press("ArrowRight")
+        SCRL = "(function(){var e=document.querySelector('#knpane-%s .kn-scrl'), r=e.getBoundingClientRect(); return {over: e.scrollHeight - e.clientHeight, foc: e.getAttribute('tabindex') === '0', t: r.top, b: r.bottom, st: e.scrollTop}})()"
+        s = R.c.ev(SCRL % "about")
+        if s["over"] > 2:
+            P.append(f"короткий опис «Про» не вміщається у блок ({s['over']} px сховано)")
+        if s["foc"]:
+            P.append("короткий блок «Про» ловить фокус, хоч гортати нічого")
+        for _ in range(3):
+            n = R.press("ArrowDown")
+        s, m = R.c.ev(SCRL % "about"), R.m()
+        if not n or "kn-tab" not in n["cls"] or s["t"] < 0 or s["b"] > m["ih"]:
+            P.append(f"короткий «Про» після ↓ не видно повністю: top={s['t']:.0f} bottom={s['b']:.0f}, фокус {fmt(n)}")
+        # Довгий «Про»: ↓ з вкладки → блок, ↓ гортає його до кінця
+        R.c.ev("(function(){var e=document.querySelector('#knpane-about .kn-scrl'); for (var i = 0; i < 30; i++) { var p = document.createElement('p'); p.textContent = 'Рядок довгого опису ' + i; e.appendChild(p); } window.knScrlRefresh();})()")
+        R.c.ev("window.__dp.focusSel('.kn-tab[data-tab=about]', 0)")
+        R.settle()
         n = R.press("ArrowDown")
         if not n or "kn-scrl" not in n["cls"]:
             P.append(f"↓ з вкладки «Про» не привело до блоку тексту: {fmt(n)}")
@@ -1165,18 +1185,20 @@ def check_film_ui(R: Run, ids: dict) -> list[str]:
             if pr:
                 P.append("блок «Про»: " + pr)
             R.shot("film-about")
-            for _ in range(8):
+            for _ in range(20):
                 R.press("ArrowDown")
-            if not R.c.ev("document.activeElement.scrollTop >= 0"):
-                P.append("блок не гортається")
-        # «Хто дивився» й «Журнал» — один блок кожна
+            s = R.c.ev(SCRL % "about")
+            if s["st"] < s["over"] - 2:
+                P.append(f"довгий блок «Про» не догортався до кінця: {s['st']} з {s['over']}")
+        # «Хто дивився» й «Журнал» — один блок кожна: ціль фокуса, лише коли текст не вміщається
         for tab, nm in (("who", "Хто дивився"), ("log", "Журнал")):
             R.c.ev("window.__dp.focusSel('.kn-tab[data-tab=%s]', 0)" % tab)
             R.c.ev("document.querySelector('.kn-tab[data-tab=%s]').click()" % tab)
             R.settle()
             cnt = R.c.ev("document.querySelectorAll('#knpane-%s a, #knpane-%s button, #knpane-%s [tabindex=\"0\"]').length" % (tab, tab, tab))
-            if cnt != 1:
-                P.append(f"вкладка «{nm}»: цілей фокуса {cnt}, має бути рівно 1 (блок)")
+            over = R.c.ev(SCRL % tab)["over"]
+            if cnt != (1 if over > 2 else 0):
+                P.append(f"вкладка «{nm}»: цілей фокуса {cnt}, сховано {over} px тексту (ціль має бути лише там, де є що гортати)")
     # сезони: «Чорне дзеркало» має 2 сезони — пілюлі перемикаються від фокуса
     R.load(f"/kino/{ids['Чорне дзеркало']}")
     R.c.ev("window.__dp.focusSel('.kn-tab[data-tab=eps]', 0)")

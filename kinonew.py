@@ -1978,12 +1978,12 @@ async def kino_seeds(request: Request, s: str = "new"):
     if on_tv():
         # ТВ (макет 03): полиця «Скоро зникнуть» → рейтинг (5 рядків + «Увесь рейтинг ›») → «Усі роздачі» з сортуванням і сіткою
         parts = [_head("Роздаємо", sub), f'<p class="kn-howp">{K.SEED_HOW}</p>']
-        if pending:
-            parts.append(pending)
         soon = sorted(grs, key=lambda g: K.seed_main(g)["added"])[:8]
-        if soon:
+        if soon:                                       # перша полиця — початковий фокус: має влазити в екран разом з меню
             parts.append('<section class="kn-sec"><h2>Скоро зникнуть</h2><div class="kn-row">'
                          + "".join(seed_card(g) for g in soon) + '</div></section>')
+        if pending:                                    # після полиці: над нею він зсував сторінку, і меню ховалось уже при відкритті
+            parts.append(pending)
         rank = _seed_rank_rows(5)
         if rank:
             parts.append('<section class="kn-sec"><h2>Статистика роздач</h2><div class="kn-rows">' + rank
@@ -2529,6 +2529,36 @@ def similar_section(similar: list, ours: dict, series: bool = False) -> str:
     if not cards:
         return ""
     return f'<section class="kn-sec kn-s2"><h2>{"Схожі серіали" if series else "Схожі фільми"}</h2><div class="kn-row kn-rowx kn-discover-row">{"".join(cards)}</div></section>'
+
+
+@app.get("/kino/seed/{h}/releases", response_class=HTMLResponse)
+async def kino_seed_releases(request: Request, h: str):
+    """Інші торенти фільму, що зараз у роздачі, — той самий список із Толоки, що й «Інші роздачі» фільму з кінозалу."""
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    x = next((s for s in await seeds() if s["hash"] == h), None)
+    if not x:
+        return K.kpage("Не знайшлося", W.empty("Такої роздачі вже немає.", "🎞️"), user, status=404)
+    if x.get("iid"):                                   # фільм уже в кінозалі — там своя така сторінка
+        return RedirectResponse(f"/kino/{int(x['iid'])}/releases", status_code=303)
+    it, _ = K.seed_item(x)
+    name, year = it["title"] or it["release"] or "", it.get("year") or ""
+    title = name[:-len(f" ({year})")] if year and name.endswith(f" ({year})") else name
+    if it["kind"] == "series":
+        return RedirectResponse("/kino/manage?" + urlencode({"q": title}), status_code=303)
+    url = f"/kino/seed/{esc(h)}"
+    in_app, tv_app = app_ua(request)
+    back = "" if in_app and not tv_app else f'<a class="kn-back kn-inline" href="{url}">‹ {esc(title)}</a>'
+    if tv_app:
+        back = f'<a class="kn-btn kn-ghost" href="{url}">‹ {esc(title)}</a>'
+    body = (K.take_flash(request) + back
+            + _head("Інші торенти", esc(title))
+            + '<p class="kn-hint">Вибери інший торент — бот скачає його окремо. Той, що вже роздається, лишиться.</p>'
+            f'<div id="knrels" class="kn-rels" data-q="{esc(f"{title} {year}".strip())}" data-y="{esc(str(year))}">'
+            '<p class="kn-hint" role="status">Шукаю на Толоці…</p></div>'
+            f'<p><a class="kn-btn kn-ghost" href="/kino/manage?q={quote_plus(title)}">Шукати вручну</a></p>')
+    return K.kpage("Інші торенти", body, user)
 
 
 @app.get("/kino/t/{kind}/{tid:int}", response_class=HTMLResponse)
@@ -3829,6 +3859,7 @@ def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: 
         menu += f'<a class="kn-mi" href="{esc(vlc)}" download="rozdacha.m3u">{bico("app")}Відкрити у VLC (оригінал, 4K, DTS)</a>'
     if x.get("tid") and not tv:
         menu += f'<a class="kn-mi" href="https://toloka.to/t{esc(x["tid"])}" target="_blank" rel="noopener">{bico("link")}Сторінка на Толоці ↗</a>'
+    menu += f'<a class="kn-mi" href="/kino/seed/{esc(h)}/releases">{bico("dl")}Інші торенти</a>'
     menu += f'<a class="kn-mi" href="/kino/quality#seedwatch">{bico("help")}Що де працює</a>' + REPORT_BTN
     if can_drop:
         menu += (f'<form method="post" action="/kino/seed/{esc(h)}/drop" class="k-del k-seeddrop" data-confirm="'

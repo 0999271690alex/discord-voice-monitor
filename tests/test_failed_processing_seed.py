@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 
 class Database:
@@ -112,12 +112,18 @@ class FailedProcessingSeedTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_retag_existing_torrent_after_abandoned_attempt(self):
         qbit = SimpleNamespace(all=AsyncMock(return_value=[{"hash": "h"}]), call=AsyncMock())
-        ns = {"__builtins__": __builtins__, "qbit": lambda: qbit}
+        db = SimpleNamespace(set_meta=Mock())
+        ns = {"__builtins__": __builtins__, "qbit": lambda: qbit, "SEED_TAG": "autoseed"}
         functions(ns)
-        self.assertTrue(await ns["_retag_existing"]("h", 7))
+        self.assertTrue(await ns["_retag_existing"](db, "h", 7))
+        db.set_meta.assert_not_called()
+        qbit.all.return_value = [{"hash": "h", "tags": "autoseed, k3"}]         # роздача роздавача
+        qbit.call.reset_mock()
+        self.assertTrue(await ns["_retag_existing"](db, "h", 7))
+        db.set_meta.assert_called_once_with("seedhold:h", "1")
         qbit.call.assert_awaited_once_with("POST", "/torrents/addTags", data={"hashes": "h", "tags": "k7"})
         qbit.call.reset_mock()
-        self.assertFalse(await ns["_retag_existing"]("other", 7))
+        self.assertFalse(await ns["_retag_existing"](db, "other", 7))
         qbit.call.assert_not_awaited()
 
     async def test_auto_unseed_preserves_original_but_explicit_remove_deletes(self):

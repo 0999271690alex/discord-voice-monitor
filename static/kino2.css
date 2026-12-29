@@ -2040,6 +2040,9 @@ html:not(.tv) .kn-hero h1 { font-size: 56px; }
   html:not(.tv) .kn-u .kn-s2 h2 { font-size: 20px; }
 }
 html.tv .kn-hero h1 { font-size: 34px; }
+/* ТВ: банер + смуга меню (76px) = один екран 540px; вищий банер ховав меню, щойно «Скачати нам» отримувала фокус */
+html.tv .kn-hero { min-height: 464px; }
+html.tv .kn-hero .kn-htx { padding-top: 40px; }
 html:not(.tv) .kn-u .kn-s2 h2, html:not(.tv) .kn-film .kn-panes .card > h2 { font-weight: 800; }
 html:not(.tv) .kn-u.kn-rows24 .kn-s2 h2 { font-size: 24px; }
 html:not(.tv) .kn-rg h3 { font-family: var(--display, serif); font-size: 20px; font-weight: 800; letter-spacing: 0; text-transform: none; opacity: 1; margin: 8px 4px 10px; }
