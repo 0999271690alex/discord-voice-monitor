@@ -2132,3 +2132,19 @@ body.kn-light .knet { --knet-warn: #9a4d00; }
   html:not(.tv) .kn-film .kn-dots > .kn-menu { left: auto; right: 0; }
 }
 html.tv .kn-tvtop { margin-top: 14px; }
+
+/* довгі назви: не розпирати колонки; «Нове в кінозалі» — маленькі картки однієї висоти */
+html:not(.tv) .kn-four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 1700px) { html:not(.tv) .kn-four { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+html:not(.tv) .kn-four .kn-cn { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.5em; }
+html:not(.tv) .kn-four .kn-cn, html:not(.tv) .kn-four .k-ttl, html:not(.tv) .kn-favc .kn-cn,
+html:not(.tv) .kn-bigtx b { word-break: break-word; overflow-wrap: anywhere; }
+html:not(.tv) .kn-bigtx b { max-width: 100%; }
+@media (max-width: 1100px) { html:not(.tv) .kn-bigtx b { font-size: 30px; } }
+@media (max-width: 760px) { html:not(.tv) .kn-bigtx b { font-size: 28px; } }
+/* ТВ: назва на картці без постера не має зрізатись зверху й знизу */
+html.tv .kn-grid .k-poster .k-ttl { font-size: 13px; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+html.tv .kn-grid .k-poster img + .k-ttl { display: none; }
+html:not(.tv) .kn-card .kn-cn { word-break: break-word; overflow-wrap: anywhere; }
+@media (max-width: 420px) { html:not(.tv) .kn-bigtx b { font-size: 24px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; } }
+html.tv .kn-card .kn-cn, html.tv .kn-favc .kn-cn { word-break: break-word; }
