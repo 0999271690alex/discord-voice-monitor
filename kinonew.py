@@ -30,6 +30,7 @@ import kinotmdb
 import kinoweb as K
 import web as W
 from web import app, core, esc
+import kino_imdb  # після web: kino_imdb сам імпортує web, а той — увесь кінозал
 
 core.db.c.executescript("""
 CREATE TABLE IF NOT EXISTS kino_ui(uid INTEGER PRIMARY KEY, v TEXT, light INTEGER DEFAULT 0, offer INTEGER DEFAULT 0);
@@ -1692,14 +1693,15 @@ def _stub() -> str:
 
 
 def poster_card(href: str, it: dict, *, year=None, series: bool = False, rating=None, state: str = "", have: bool = False,
-                name: str = "") -> str:
+                name: str = "", imdb: bool = False) -> str:
     """Картка «постер + назва + тихий підпис» для добірок і «Схоже»: рейтинг у підписі, а не плашкою на постері;
     «У кінозалі» — квитком на постері; «Готується» й подібне — тихим словом у підписі."""
     bits = [esc(str(year))] if year else []
     if series:
         bits.append("серіал")
     if rating:
-        bits.append(f'<span class="kn-star" role="img" aria-label="Оцінка {_num(rating)}">★ {_num(rating)}</span>')
+        src = "IMDb" if imdb else "TMDB"
+        bits.append(f'<span class="kn-star" role="img" aria-label="Оцінка {src} {_num(rating)}">{src}\u00a0{_num(rating)}</span>')
     if state:
         bits.append(f'<span class="kn-wait">{esc(state)}</span>')
     label = name or (it["title"] + (f" ({it['year']})" if it.get("year") else ""))
@@ -1726,7 +1728,7 @@ def _discover_card(item: dict) -> str:
         href = f"/kino/t/{item['kind']}/{int(item['id'])}"      # ще нема в кінозалі — підпису «Додати» не треба, це видно з сторінки
     it = {"id": item["id"], "title": item["title"], "year": item.get("year"), "poster": item.get("poster")}
     return poster_card(href, it, year=item.get("year"), series=item["kind"] == "series", rating=item.get("rating"),
-                       state=note, have=have)
+                       state=note, have=have, imdb=bool(item.get("imdb")))
 
 
 # Розділювачі між блоками рядків: підпис з'являється перед першим рядком групи
@@ -1735,6 +1737,9 @@ DISCOVER_GROUPS = {"action": "За жанрами", "series": "Ще варто �
 
 async def _discover_rows(guild_id: int) -> str:
     rows = await kino_discover.collections(guild_id)
+    # один пошук оцінок IMDb на всю сторінку
+    rated = iter(kino_imdb.apply([x for row in rows for x in row.get("items") or []]))
+    rows = [{**row, "items": [next(rated) for _ in row["items"]]} if row.get("items") else row for row in rows]
     sections = []
     for row in rows:
         items = row.get("items")
@@ -1774,7 +1779,7 @@ async def kino_discover_page(request: Request):
     user, deny = await K.kgate(request)
     if deny:
         return deny
-    body = _head("Добірки", "що зараз популярне · оцінки TMDB, оновлюємо двічі на день", SEARCH_BOX)
+    body = _head("Добірки", "що зараз популярне · оновлюємо двічі на день", SEARCH_BOX)
     body += '<div class="kn-bar kn-gbar">' + _genre_menu() + '</div>'
     body += '<div class="kn-u kn-rows24">' + await _discover_rows(W.guild_id()) + '</div>'
     return K.kpage("Добірки", body, user)
@@ -1833,12 +1838,14 @@ async def kino_genre_page(request: Request, gid: int, kind: str = "movie", sort:
         return RedirectResponse(_genre_href(gid, kind, sort, page), status_code=303)
     name = kino_discover.genre_label(gid)
     sort_name = dict(kino_discover.SORTS)[sort].lower()
+    if sort == "top":                                  # порядок задає TMDB, а на картках — IMDb
+        sort_name += " за оцінками TMDB"
     tv_id = kino_discover.GENRE_BY_ID[gid][3]
     if kind == "tv":
         kind_name = "серіали: " + kino_discover.TV_MERGED[tv_id] if tv_id in kino_discover.TV_MERGED else "серіали"
     else:
         kind_name = "фільми"
-    body = _head(name, f"жанр у TMDB · {esc(kind_name)} · {esc(sort_name)} · оцінки TMDB, оновлюємо двічі на день", SEARCH_BOX)
+    body = _head(name, f"жанр у TMDB · {esc(kind_name)} · {esc(sort_name)} · оновлюємо двічі на день", SEARCH_BOX)
     body += '<div class="kn-bar kn-gbar">' + _genre_menu(gid, kind) + '<span class="kn-grow"></span>'
     body += _genre_pills(gid, kind, sort, "kind", kino_discover.KINDS, "Що показувати")
     body += _genre_pills(gid, kind, sort, "sort", kino_discover.SORTS, "Сортування") + "</div>"
@@ -1862,7 +1869,7 @@ async def kino_genre_page(request: Request, gid: int, kind: str = "movie", sort:
             body += '<p class="muted kn-u" role="status">У цьому жанрі нічого не знайшлося. Спробуй інше сортування.</p>'
     else:
         body += ('<section class="kn-sec kn-s2"><div class="kn-grid kn-gg">'
-                 + "".join(_discover_card(it) for it in items) + '</div></section>')
+                 + "".join(_discover_card(it) for it in kino_imdb.apply(items)) + '</div></section>')
         body += _genre_pager(gid, kind, sort, page, data.get("pages") or 1, data["more"])
     body += "</div>"
     return K.kpage(name + " — серіали" if kind == "tv" else name, body, user)
@@ -2329,7 +2336,7 @@ PERSON_SORTS = [("new", "Нові"), ("rating", "За рейтингом")]
 
 
 def _by_rating(c: dict) -> tuple:
-    """Оцінка TMDB з поправкою на кількість голосів. Менше 20 голосів (тоді оцінки немає й на сторінці фільму) —
+    """Оцінка (IMDb, а без неї TMDB) з поправкою на кількість голосів. Менше 20 голосів (тоді оцінки немає й на сторінці фільму) —
     у кінець, новіші вище."""
     v = c.get("votes") or 0
     return ((v * (c.get("rating") or 0) + 50 * 6.0) / (v + 50) if v >= 20 else 0.0, c.get("date") or "")
@@ -2404,7 +2411,7 @@ async def kino_person_page(request: Request, pid: int, t: str = "all", page: int
         state = ({"ready": "У кінозалі", "error": "Не вдалося скачати", "choosing": "Обрати роздачу",
                   "meta": "Шукаємо роздачі"}.get(local["state"], "Готується") if local else
                  "Роздаємо" if key in seeded else "Додати")
-        mark = f"★ {_num(round(c['rating'], 1))}" if score and (c.get("votes") or 0) >= 20 else ""
+        mark = f"{'IMDb' if c.get('imdb') else 'TMDB'}\u00a0{_num(round(c['rating'], 1))}" if score and (c.get("imdb") or (c.get("votes") or 0) >= 20) else ""
         sub = " · ".join(str(x) for x in (c.get("year"), mark, "серіал" if c["kind"] == "series" else "", state) if x)
         role = f'<span class="kn-cs">{esc(c["role"])}</span>' if c.get("role") else ""
         it = {"id": c["id"], "title": c.get("title") or "Без назви", "year": c.get("year"), "poster": c.get("poster")}
@@ -2417,6 +2424,8 @@ async def kino_person_page(request: Request, pid: int, t: str = "all", page: int
     t = t if t in ("all", "movie", "series") else "all"
     filtered = [c for c in credits if t == "all" or c["kind"] == t]
     s = s if s in ("new", "rating") else "new"
+    if s == "rating":                                  # сортуємо за тим самим числом, що на картці
+        filtered = kino_imdb.apply(filtered)
     filtered.sort(key=_by_rating if s == "rating" else (lambda c: c.get("date") or ""), reverse=True)
     pages = max(1, (len(filtered) + 47) // 48)
     page = min(max(page, 1), pages)
@@ -2521,11 +2530,12 @@ def cast_section(cast: list, series: bool, tid: int) -> str:
 def similar_section(similar: list, ours: dict, series: bool = False) -> str:
     """«Схоже»: рядок карток, як на «Добірках» (той самий розмір постера); що вже в кінозалі — з «квитком»."""
     cards = []
-    for r in similar[:10]:
+    for r in kino_imdb.apply(similar[:10]):
         have = (r["kind"], r["id"]) in ours
         href = f"/kino/{ours[(r['kind'], r['id'])]}" if have else f"/kino/t/{r['kind']}/{r['id']}"
         it = {"id": r["id"], "title": r["title"], "year": r.get("year"), "poster": r.get("poster")}
-        cards.append(poster_card(href, it, year=r.get("year"), series=r["kind"] == "series", rating=r.get("rating") or None, have=have))
+        cards.append(poster_card(href, it, year=r.get("year"), series=r["kind"] == "series", rating=r.get("rating") or None, have=have,
+                                 imdb=bool(r.get("imdb"))))
     if not cards:
         return ""
     return f'<section class="kn-sec kn-s2"><h2>{"Схожі серіали" if series else "Схожі фільми"}</h2><div class="kn-row kn-rowx kn-discover-row">{"".join(cards)}</div></section>'
@@ -3296,11 +3306,15 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
 # ─── Що подивитись (поради) ─────────────────────────────────────────────────
 
 def _rec_card(kind: str, tid: int, title: str, year, poster, rating, because: list, rel) -> str:
+    hit = kino_imdb.lookup([(kind, tid)]).get((kind, tid))
+    mark = f"TMDB\u00a0{str(rating).replace('.', ',')}" if rating else ""
+    if hit:
+        mark = f'<span role="img" aria-label="Оцінка IMDb {_num(hit[0])}">IMDb\u00a0{_num(hit[0])}</span>'
     it = {"id": tid, "title": title, "year": year, "poster": poster}
     sub = " · ".join(b for b in (str(year or ""), "серіал" if kind == "series" else "",
                                  "є з українською" if rel else "") if b)
     extra = (f'<span class="kn-why">бо: {esc(", ".join(because[:2]))}</span>' if because else "")
-    return card(f"/kino/t/{kind}/{tid}", it, f"★ {str(rating).replace('.', ',')}" if rating else "", sub, extra)
+    return card(f"/kino/t/{kind}/{tid}", it, mark, sub, extra)
 
 
 async def recs(request: Request, user: dict):

@@ -78,7 +78,7 @@ class OMDbTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(one['imdb_rating'], 8.7)
             self.assertEqual(two['imdb_rating'], 8.7)
             self.assertEqual(Transport.calls, 1)
-            self.assertIn('8,7 IMDb', self.tm.facts(one))
+            self.assertIn('IMDb 8,7', self.tm.facts(one))
 
     async def test_daily_limit_and_bad_id(self):
         with mock.patch.dict(os.environ, {'OMDB_API_KEY': 'test-key'}), mock.patch.object(self.tm.httpx, 'AsyncHTTPTransport', Transport):

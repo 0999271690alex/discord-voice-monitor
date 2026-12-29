@@ -194,6 +194,12 @@ def seeding_body() -> str:
     return K.seed_why_body().replace("📊 ", "")
 
 
+# обовʼязковий рядок умов набору IMDb (kino_imdb) — дослівно
+IMDB_CREDIT = ('<p class="muted small" lang="en">Information courtesy of IMDb '
+               '(<a href="https://www.imdb.com" target="_blank" rel="noopener noreferrer">https://www.imdb.com</a>). '
+               'Used with permission.</p>')
+
+
 TOUR = Path(__file__).with_name("kinotour.html").read_text(encoding="utf-8")
 
 
@@ -249,5 +255,5 @@ async def kino_quality_guide(request: Request):
             '</span><span aria-hidden="true">→</span></a>'
             '<div class="kg-doc"><nav class="kg-chips kn-fadex" aria-label="Розділи довідки">' + "".join(chips) + '</nav>'
             '<nav class="kg-nav" aria-label="Зміст довідки"><ol>' + "".join(nav) + '</ol></nav>'
-            f'<div class="kg-text">{short}{"".join(doc)}</div></div>')
+            f'<div class="kg-text">{short}{"".join(doc)}{IMDB_CREDIT}</div></div>')
     return K.kpage(title, body, user)

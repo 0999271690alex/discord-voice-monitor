@@ -17,6 +17,7 @@ import httpx
 import kino
 import kinorecs
 from web import core, esc
+import kino_imdb  # після web: kino_imdb сам імпортує web, а той — увесь кінозал
 
 core.db.c.executescript("""
 CREATE TABLE IF NOT EXISTS kino_tmdb(key TEXT PRIMARY KEY, data TEXT, ts INTEGER);
@@ -339,8 +340,14 @@ async def collection(tid: int, with_self: bool = False) -> tuple[list[dict], boo
 
 
 async def with_imdb_rating(info: dict | None) -> dict | None:
-    """Не затримувати сторінку, якщо зовнішній сервіс повільний."""
+    """Оцінка IMDb: з відкритого набору (kino_imdb), а чого там нема — OMDb, якщо є ключ.
+    Не затримувати сторінку, якщо зовнішній сервіс повільний."""
     imdb = (info or {}).get("imdb")
+    if imdb:
+        kino_imdb.remember(info.get("kind"), info.get("id"), imdb)
+        hit = kino_imdb.by_imdb([imdb]).get(imdb)
+        if hit:
+            return {**info, "imdb_rating": hit[0], "imdb_votes": hit[1]}
     if not os.getenv("OMDB_API_KEY", "").strip() or not isinstance(imdb, str) or not re.fullmatch(r"tt[0-9]{1,12}", imdb):
         return info
     task = _omdb_tasks.get(imdb)
@@ -593,14 +600,15 @@ def length_text(minutes: int, sp: str = " ") -> str:
 
 
 def _facts_parts(tm: dict, sp: str = " ") -> tuple[list[str], list[str]]:
-    """Рядок під назвою: ★ рейтинг · вік · жанри · тривалість (перший список) і посилання на IMDb та TMDB (другий)."""
+    """Рядок під назвою: оцінка · вік · жанри · тривалість (перший список) і посилання на IMDb та TMDB (другий).
+    Оцінка — IMDb; коли її не знаємо — TMDB («TMDB 7,8»)."""
     bits = []
-    if tm.get("rating") and tm.get("votes", 0) >= 20:
-        r = f'{tm["rating"]:.1f}'.replace(".", ",")
-        bits.append(f'<span class="k-rate" title="Оцінка на TMDB, {tm["votes"]} голосів">★ {r}</span>')
     if tm.get("imdb_rating") is not None:
         r = f'{tm["imdb_rating"]:.1f}'.replace(".", ",")
-        bits.append(f'<span class="k-rate" title="Оцінка на IMDb">★ {r} IMDb</span>')
+        bits.append(f'<span class="k-rate" title="Оцінка на IMDb">IMDb{sp}{r}</span>')
+    elif tm.get("rating") and tm.get("votes", 0) >= 20:
+        r = f'{tm["rating"]:.1f}'.replace(".", ",")
+        bits.append(f'<span class="k-rate" title="Оцінка на TMDB, {tm["votes"]} голосів">TMDB{sp}{r}</span>')
     if tm.get("cert"):
         bits.append(f'<span class="k-cert" title="Вікове обмеження">{esc(tm["cert"])}</span>')
     if tm.get("genres"):

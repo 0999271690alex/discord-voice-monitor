@@ -30,6 +30,7 @@ import kino_auto_state
 import kino_engine
 import kino_netlog
 import web as W
+import kino_imdb
 from web import app, core, esc
 
 LIB = os.getenv("KINO_LIBRARY", "/srv/kino/library")
@@ -1863,6 +1864,8 @@ try:                                                  # сумісно зі ст
 except AttributeError:
     app.add_event_handler("startup", _resume_after_restart)
     app.add_event_handler("startup", _start_home_net)
+
+kino_imdb.install(app)                                # набір оцінок IMDb і коди з TMDB — фоном
 
 # Журнал з'єднань (швидкість віддачі, підвисання) — окрема база поруч із основною; див. kino_netlog.py
 kino_netlog.install(app, os.getenv("KINO_NETLOG_DB",

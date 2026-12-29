@@ -22,6 +22,7 @@ import kino_engine
 import kinoweb as K
 import web as W
 from web import app, core, esc
+import kino_imdb  # після web: kino_imdb сам імпортує web, а той — увесь кінозал
 
 # Реакції: від милих до кончених. Порядок = порядок кнопок і клавіш 1–9.
 REACTS = ["😂", "😱", "🔥", "💀", "😭", "🤡", "💩", "🤮", "🖕", "🍑", "🍆", "🗿", "👀", "😴", "🤯", "❤️", "👏", "🥴"]
@@ -83,16 +84,21 @@ def rate_card(it, n: int, uid: int, tmdb: float | None = None) -> str:
     rows = rate_rows(it, k)
     mine = next((s for u, s in rows if u == uid), None)
     what = "серія" if it["kind"] == "series" else "фільм"
+    # фільм — оцінка IMDb, коли знаємо; серія — оцінка саме серії з TMDB
+    hit = None
+    if it["kind"] != "series" and it["tmdb_id"]:
+        hit = kino_imdb.lookup([("movie", it["tmdb_id"])]).get(("movie", it["tmdb_id"]))
+    other = f"IMDb {num(hit[0])}" if hit else f"{'серія на ' if it['kind'] == 'series' else ''}TMDB {num(tmdb)}" if tmdb else ""
     if rows:
         avg = sum(s for _, s in rows) / len(rows)
         cnt = len(rows)
         word = "оцінка" if cnt % 10 == 1 and cnt % 100 != 11 else (
             "оцінки" if 2 <= cnt % 10 <= 4 and not 12 <= cnt % 100 <= 14 else "оцінок")
         big = (f'<div class="k-rbig"><b>{num(avg)}</b><span>з 10 · {cnt} {word}</span>'
-               + (f'<span class="k-rtmdb">TMDB {num(tmdb)}</span>' if tmdb else "") + "</div>")
+               + (f'<span class="k-rtmdb">{other}</span>' if other else "") + "</div>")
     else:
         big = (f'<p class="muted small">Ще ніхто не оцінив — будь першим.'
-               + (f' TMDB: {num(tmdb)}.' if tmdb else "") + "</p>")
+               + (f' {": ".join(other.rsplit(" ", 1))}.' if other else "") + "</p>")
     btns = "".join(f'<button type="button" data-s="{i}" aria-pressed="{"true" if mine == i else "false"}"'
                    f' class="{"on" if mine and i <= mine else ""}">{i}</button>' for i in range(1, 11))
     hint = (f'Твоя: <b>{mine}</b> · натисни ще раз, щоб прибрати' if mine else f'Як тобі {what}? Тисни від 1 до 10')

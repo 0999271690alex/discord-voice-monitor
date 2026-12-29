@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 10
     env:
       KINO_WATCH_UP_KB: '0'
+      KINO_IMDB: '0'
     steps:
       - uses: actions/checkout@v6
         with:

@@ -47,7 +47,11 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
         .then(function (r) { if (!r.ok) throw new Error('unavailable'); return r.json(); })
         .then(function (data) {
           if (typeof data.rating === 'number' && isFinite(data.rating)) {
-            imdbNode.textContent = ' · ★ ' + data.rating.toFixed(1).replace('.', ',') + ' IMDb';
+            // IMDb замінює запасну оцінку TMDB, а не стає поруч із нею
+            var tmdbRate = imdbNode.parentNode.querySelector('.k-rate[title^="Оцінка на TMDB"]');
+            var rateText = 'IMDb ' + data.rating.toFixed(1).replace('.', ',');
+            if (tmdbRate) { tmdbRate.textContent = rateText; tmdbRate.title = 'Оцінка на IMDb'; return; }
+            imdbNode.textContent = ' · ' + rateText;
             imdbNode.hidden = false;
           } else if (data.pending) {
             window.setTimeout(checkImdb, 1500);
