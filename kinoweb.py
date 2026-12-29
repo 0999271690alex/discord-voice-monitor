@@ -2395,9 +2395,16 @@ async def kino_whoami(request: Request):
 STALE_ACT = 2.0     # с: пауза/старт, що розходяться з кімнатою більше, — позицію відправника не беремо
 SEEK_HOLD = 3.0     # с: роздача — після перемотки/старту позиція стоїть, поки всі довантажують
 
+# Обрив з'єднання — ще не вихід. Людину, що зникла, тримаємо в списку стільки секунд і лише тоді кажемо «вийшов»;
+# повернулась раніше — ні «вийшов», ні «зайшов». Попрощався сам (закрив сторінку, «Сам(-а)», вийшов із плеєра) —
+# чекаємо лише перезавантаження сторінки. Обрив: клієнт помічає його до 30–40 с, прихована вкладка пробує раз на хвилину.
+LEAVE_QUIT = 10.0
+LEAVE_LOST = 75.0
+QUIT_CODES = (1000, 1001)                # 1005 сюди не входить: uvicorn дає його і на звичайний обрив
+
 
 class Room:
-    def __init__(self) -> None:
+    def __init__(self, away: dict | None = None) -> None:
         self.playing = False
         self.pos = 0.0
         self.at = time.monotonic()
@@ -2406,6 +2413,7 @@ class Room:
         self.by_cid = 0                      # id З'ЄДНАННЯ автора останньої дії (один uid може бути на ПК, ТВ і в другій вкладці)
         self.seek_at = -1e9                  # monotonic останньої перемотки (для SEEK_HOLD)
         self.peers: dict[WebSocket, int] = {}
+        self.away: dict[int, float] = {} if away is None else away   # uid без з'єднання → до коли (monotonic) чекаємо
         self.auto_next_peers: set[WebSocket] = set()
         self.follow_episode_peers: set[WebSocket] = set()
         self.rate_peers: set[WebSocket] = set()      # клієнти, що розуміють спільну швидкість
@@ -2469,12 +2477,14 @@ class Room:
         return pos
 
     def state(self, why: str = "") -> dict:
-        uids = list(dict.fromkeys(self.peers.values()))
+        here = set(self.peers.values())
+        uids = list(dict.fromkeys([*self.peers.values(), *self.away]))
         return {"t": "state", "playing": self.playing, "pos": round(self.now_pos(), 3), "hold": self.hold(), "rate": self.rate,
                 "viewers": len(self.peers),
                 "by": str(self.by), "cid": self.by_cid,
                 "byName": W.dirs.name(self.by) if self.by else "", "why": why,
-                "who": [{"id": str(u), "name": W.dirs.name(u), "ava": W.dirs.avatar(u, 32)} for u in uids],
+                "who": [{"id": str(u), "name": W.dirs.name(u), "ava": W.dirs.avatar(u, 32),
+                         **({} if u in here else {"away": True})} for u in uids],
                 "hist": self.hist[-40:]}
 
     async def broadcast(self, why: str = "") -> None:
@@ -2486,7 +2496,9 @@ class Room:
             except Exception:  # noqa: BLE001 — з'єднання вже закрите
                 dead.append(ws)
         for ws in dead:
-            self.peers.pop(ws, None)
+            uid = self.peers.pop(ws, None)
+            if uid is not None and uid not in self.peers.values():
+                self.away[uid] = time.monotonic() + LEAVE_LOST     # відлік до «вийшов» почне його room_session
             self.auto_next_peers.discard(ws)
             self.follow_episode_peers.discard(ws)
             self.rate_peers.discard(ws)
@@ -2495,6 +2507,8 @@ class Room:
 
 
 rooms: dict[tuple, Room] = {}
+_away: dict[tuple, dict[int, float]] = {}      # Room.away кімнат: переживає й мить, коли обірвались усі одразу
+_away_tasks: set = set()
 # Тимчасова вказівка почати нову кімнату з нуля після спільного переходу.
 _auto_next_starts: dict[tuple, tuple[float, float, bool]] = {}
 
@@ -2527,7 +2541,7 @@ def rooms_save(force: bool = False, drop: tuple | None = None) -> None:
     for (iid, n), r in rooms.items():
         if r.peers:
             snap[f"{iid}/{n}"] = {"playing": r.playing, "pos": round(r.now_pos(), 3), "by": r.by, "wall": wall,
-                                  "rate": r.rate,
+                                  "rate": r.rate, "who": list(dict.fromkeys([*r.peers.values(), *r.away])),
                                   "hist": r.hist[-40:]}
     try:
         tmp = ROOMS_FILE + ".tmp"
@@ -2548,6 +2562,7 @@ def rooms_restore(key: tuple) -> dict | None:
     rate = Room.snap_rate(v.get("rate"))
     pos = float(v.get("pos", 0)) + (age * (rate or 1.0) if v.get("playing") else 0.0)
     return {"playing": bool(v.get("playing")), "pos": pos, "by": int(v.get("by") or 0), "rate": rate or 1.0,
+            "who": [u for u in v.get("who") or [] if type(u) is int],
             "hist": [h for h in v.get("hist") or [] if isinstance(h, dict)][-40:]}
 
 
@@ -2591,10 +2606,10 @@ CREATE INDEX IF NOT EXISTS kino_roomlog_ep ON kino_roomlog(iid, n, ts);
 _roomlog_prune = {"at": 0.0}
 
 
-def roomlog(iid: int, n: int, uid: int, t: str, pos: float) -> None:
+def roomlog(iid: int, n: int, uid: int, t: str, pos: float, ts: int = 0) -> None:
     """Журнал кімнати (вкладка «Журнал» на сторінці серії): зайшов/вийшов, старт, пауза, перемотка, «далі».
     Однакові дії тієї ж людини підряд за 15 с (клацає перемотку) — один рядок."""
-    now = int(time.time())
+    now = ts or int(time.time())
     last = core.db.q("SELECT id, uid, t, ts FROM kino_roomlog WHERE iid=? AND n=? ORDER BY id DESC LIMIT 1", (iid, n))
     if last and last[0]["uid"] == uid and last[0]["t"] == t and now - last[0]["ts"] < 15:
         core.db.x("UPDATE kino_roomlog SET ts=?, pos=? WHERE id=?", (now, int(pos), last[0]["id"]))
@@ -2683,12 +2698,39 @@ def diag_log(uid: int, iid, n, ua: str, d) -> bool:
     return True
 
 
+def room_away(key: tuple, room: Room, uid: int, wait: float, shared: bool) -> None:
+    """Людина без жодного з'єднання: лишається у списку ще wait с, далі — «вийшов» усім і в журнал (часом обриву)."""
+    until = room.away[uid] = time.monotonic() + wait
+    pos, ts = room.now_pos(), int(time.time())
+
+    async def later() -> None:
+        await asyncio.sleep(wait)
+        if room.away.get(uid) != until:                  # повернулась (або зникла ще раз — тоді діє новий відлік)
+            return
+        del room.away[uid]
+        if shared:
+            try:
+                roomlog(key[0], key[1], uid, "leave", pos, ts)
+            except Exception:  # noqa: BLE001 — журнал не важливіший за оголошення
+                core.log.exception("kino room: журнал виходу")
+        now_room = rooms.get(key)
+        if now_room:
+            await now_room.broadcast("leave")
+        elif not room.away:
+            _away.pop(key, None)
+    task = asyncio.create_task(later())
+    _away_tasks.add(task)
+    task.add_done_callback(_away_tasks.discard)
+
+
 async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool, solo: bool = False) -> None:
     """Один глядач у кімнаті: стан грає/пауза/позиція — спільний. live — кінозал (бот, реакції), не роздача.
     solo — «Сам(-а)» у програмі: власна кімната поза реєстром rooms, як сайт без кімнати — ні спільних дій,
     ні «Зараз дивляться», ні «Журналу», ні карток бота."""
     iid, n = key
-    room = Room() if solo else rooms.setdefault(key, Room())
+    room = Room() if solo else rooms.get(key)
+    if room is None:
+        room = rooms[key] = Room(_away.setdefault(key, {}))
     shared = live and not solo
     room.pending += 1
     waiting_hello = True
@@ -2696,7 +2738,8 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool, solo: bo
     stamps: list[float] = []
     last_diag = 0.0
     seen_log = 0.0
-    restarting = False
+    restarting = joined = False
+    code = 1006
     try:
         hello = await asyncio.wait_for(ws.receive_json(), timeout=15)
         room.pending -= 1
@@ -2708,6 +2751,9 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool, solo: bo
                 room.playing, room.pos, room.at, room.by = old["playing"], clamp(old["pos"]), time.monotonic(), old["by"]
                 room.rate = old.get("rate") or 1.0
                 room.hist = old["hist"]
+                for u in old.get("who") or []:           # ще перепідключаються — для решти вони не виходили
+                    if u not in room.away:
+                        room_away(key, room, u, LEAVE_LOST, shared)
                 _auto_next_starts.pop(key, None)
             else:
                 reserved = None if solo else _auto_next_starts.pop(key, None)
@@ -2715,7 +2761,10 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool, solo: bo
                 start = reserved[1] if valid else clamp(hello.get("pos"))
                 playing = reserved[2] if valid else hello.get("playing") is True
                 room.playing, room.pos, room.at, room.by = (playing, start, time.monotonic(), 0)
+        came = uid not in room.peers.values() and uid not in room.away   # справді новий, а не після обриву чи другий пристрій
+        room.away.pop(uid, None)
         room.peers[ws] = uid
+        joined = True
         if hello.get("speed_v1") is True:
             room.speed_peers.add(ws)
             room.speed_cids[ws] = cid
@@ -2734,7 +2783,8 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool, solo: bo
         rooms_save(force=True)
         if shared:
             kinofun.live_update(iid, n, room, force=True)
-            roomlog(iid, n, uid, "join", room.now_pos())
+            if came:
+                roomlog(iid, n, uid, "join", room.now_pos())
         while True:
             d = await ws.receive_json()
             t = d.get("t")
@@ -2910,9 +2960,9 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool, solo: bo
                         pass
     except WebSocketDisconnect as e:
         # 1012 — сайт перезапускається (uvicorn так закриває всі сокети): кімнату пам'ятаємо, «вийшов» не пишемо.
-        # 1006 (обрив мережі, заблокований телефон) і 1001 (браузер закрив вкладку) — людина справді пішла;
-        # повернеться — буде новий join, інакше в журналі «висить» привид.
-        restarting = e.code == 1012
+        # Решта — вихід, але оголошуємо його не одразу: див. LEAVE_QUIT / LEAVE_LOST.
+        code = e.code
+        restarting = code == 1012
     except (asyncio.TimeoutError, ValueError, KeyError, TypeError, RuntimeError):
         pass
     finally:
@@ -2927,17 +2977,16 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool, solo: bo
             room.speed_cids.pop(ws, None)
         if room.speed:
             await room.speed.left(ws, uid, cid)
-        if shared and not restarting:
-            try:
-                roomlog(iid, n, uid, "leave", room.now_pos())
-            except Exception:  # noqa: BLE001 — журнал не важливіший за вихід із кімнати
-                pass
+        if joined and not solo and not restarting and uid not in room.peers.values():   # інший пристрій ще тут — не вихід
+            room_away(key, room, uid, LEAVE_QUIT if code in QUIT_CODES else LEAVE_LOST, shared)
         if room.peers:
             await room.broadcast("leave")              # мертвих отримувачів broadcast теж виписує з кімнати
         # Перевіряємо ПІСЛЯ broadcast: він міг виписати останніх (мертвих) — інакше порожня кімната лишалась би в реєстрі.
         # pending: хтось уже чекає hello на цьому ж об'єкті — кімнату не прибираємо з-під нього.
         if not room.peers and room.pending == 0 and rooms.get(key) is room:
             rooms.pop(key, None)
+            if not room.away:
+                _away.pop(key, None)
             if not restarting:
                 rooms_save(force=True, drop=key)       # усі розійшлись самі — забуваємо
         if shared:

@@ -30,7 +30,7 @@ def isolated():
     source = Path(__file__).resolve().parents[1] / 'kinoweb.py'
     tree = ast.parse(source.read_text(encoding='utf-8'))
     tree.body = [node for node in tree.body if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-                 and node.name in ('Room', 'room_session', 'clamp')]
+                 and node.name in ('Room', 'room_session', 'room_away', 'clamp')]
     namespace = dict(asyncio=asyncio, time=time, itertools=itertools, WebSocket=Socket,
                      WebSocketDisconnect=Disconnect, rooms={}, _auto_next_starts={}, _cids=itertools.count(1),
                      rooms_restore=lambda key: None, rooms_save=lambda **kw: None,
@@ -41,6 +41,7 @@ def isolated():
                      meta_of=lambda item: item, all_episodes=lambda item: [{'iid': 1, 'n': 0}, {'iid': 1, 'n': 1}],
                      pick_episode=lambda uid, iid, files, n: (None, files[n], 37 if uid == 1 else 92),
                      next_episode=lambda item, n: (1, 1) if n == 0 else None,
+                     _away={}, _away_tasks=set(), LEAVE_QUIT=10, LEAVE_LOST=60, QUIT_CODES=(1000, 1001),
                      STALE_ACT=2, SEEK_HOLD=10)
     exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)] + tree.body, type_ignores=[])), str(source), 'exec'), namespace)
     return namespace

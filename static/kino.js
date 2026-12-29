@@ -1208,10 +1208,14 @@ function kinoPanelKit() {
   // Телефон через мобільний інтернет часом не помічає, що з'єднання вже мертве (сайт перезапустився, змінилась
   // мережа) — і висить поза кімнатою до тайм-ауту. Тому: тиша 25 с — перепідключаємось самі; повернулись у вкладку
   // чи з'явилась мережа — одразу; між спробами — не довше 3 с.
-  var lastMsg = 0, retryTimer = 0;
-  function drop() {                    // покинути з'єднання, не чекаючи, поки браузер його закриє
+  // Тиша рахується від пінгу без відповіді: у прихованій вкладці таймер іде раз на хвилину, і без цього кожна його
+  // спроба бачила «тишу 60 с» і рвала живе з'єднання — решта щодві хвилини читала «вийшов» і «приєднується».
+  var lastMsg = 0, pingAt = 0, retryTimer = 0;
+  function ping() { if (!pingAt) pingAt = performance.now(); send({ t: 'ping', c: performance.now() }); }
+  // code 1000 — людина сама вийшла з кімнати; без коду — перепідключення (сервер чекає довше, перш ніж сказати «вийшов»)
+  function drop(code) {                // покинути з'єднання, не чекаючи, поки браузер його закриє
     clearInterval(pingTimer);
-    if (ws) { ws.onclose = ws.onmessage = ws.onopen = null; try { ws.close(); } catch (x) {} }
+    if (ws) { ws.onclose = ws.onmessage = ws.onopen = null; try { if (code) ws.close(code); else ws.close(); } catch (x) {} }
     ws = null;
     mineN = 0;                          // відлуння зі старого з'єднання вже не прийдуть
     myCid = 0;                          // нове з'єднання — новий id
@@ -1228,18 +1232,19 @@ function kinoPanelKit() {
     s.onopen = function () {
       retry = 0;
       lastMsg = performance.now();
+      pingAt = 0;
       if (spd) spd.reset();
       send({ t: 'hello', pos: v.currentTime > 1 ? v.currentTime : resume, playing: !!(st ? st.playing : rejoinPlay),
         auto_next_v1: true, rate_v1: true, speed_v1: !!spd, follow_episodes: followsEpisodes });
       rejoinPlay = false;
-      send({ t: 'ping', c: performance.now() });
+      ping();
       clearInterval(pingTimer);
       pingTimer = setInterval(function () {
-        if (performance.now() - lastMsg > 25000) { drop(); again(0); return; }
-        send({ t: 'ping', c: performance.now() });
+        if (pingAt && performance.now() - pingAt > 15000 && performance.now() - lastMsg > 25000) { drop(); again(0); return; }
+        ping();
       }, 10000);
     };
-    s.onmessage = function (e) { lastMsg = performance.now(); onMsg(e); };
+    s.onmessage = function (e) { lastMsg = performance.now(); pingAt = 0; onMsg(e); };
     s.onclose = function (e) {
       if (ws !== s) return;
       clearInterval(pingTimer);
@@ -1263,7 +1268,7 @@ function kinoPanelKit() {
     refreshFollow();
     if (spd) spd.show(on);
     if (on) connect();
-    else { st = null; clearTimeout(retryTimer); drop(); v.defaultPlaybackRate = 1; setPR(1); rateShow(); over.hidden = true; showPeers([]); showHist([]); }
+    else { st = null; clearTimeout(retryTimer); drop(1000); v.defaultPlaybackRate = 1; setPR(1); rateShow(); over.hidden = true; showPeers([]); showHist([]); }
   }
   var mine = resume;
   v.addEventListener('timeupdate', function () { if (!v.paused && v.getClientRects().length) mine = v.currentTime; });
@@ -1486,7 +1491,7 @@ function kinoPanelKit() {
     // стара серія: таймери, кімната (виходимо одразу, щоб не лишити там «привида»), перемикання якості, відео
     clearTimeout(nextTimer); nextTimer = 0;
     clearTimeout(autoNextTimer); autoNextRequested = false; autoNextMoving = true;
-    clearTimeout(retryTimer); drop(); st = null; who = [];
+    clearTimeout(retryTimer); drop(1000); st = null; who = [];
     dropVersions();
     v.pause();
     over.hidden = true; blocked = false;
@@ -2541,7 +2546,7 @@ function kinoPanelKit() {
     }
     if (first) {
       first = false;
-      if (list.length <= 1 && !d.playing) {           // сам — стартуємо; дивився раніше — з того ж місця
+      if (list.filter(function (p) { return !p.away; }).length <= 1 && !d.playing) {           // сам — стартуємо; дивився раніше — з того ж місця
         var from = st.pos < 1 && info.resume > 0 ? info.resume : st.pos;
         if (from !== st.pos) toast('▶ Продовжуємо з ' + fmt(from));
         st = mk(true, from, 0); send({t: from !== d.pos ? 'seek' : 'play', pos: from});
