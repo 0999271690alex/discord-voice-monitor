@@ -2126,3 +2126,9 @@ body.kn-light .knet { --knet-warn: #9a4d00; }
   .knet-live { grid-template-columns: 1fr; }
   .knet-row { flex-direction: column; gap: 4px; }
 }
+
+/* вузький планшет: меню «⋯» від лівого краю кнопки виходило за екран — прикріплюємо до правого */
+@media (min-width: 761px) and (max-width: 1000px) and (min-height: 561px) {
+  html:not(.tv) .kn-film .kn-dots > .kn-menu { left: auto; right: 0; }
+}
+html.tv .kn-tvtop { margin-top: 14px; }

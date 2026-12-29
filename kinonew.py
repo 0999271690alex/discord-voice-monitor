@@ -2533,7 +2533,7 @@ def similar_section(similar: list, ours: dict, series: bool = False) -> str:
 
 @app.get("/kino/seed/{h}/releases", response_class=HTMLResponse)
 async def kino_seed_releases(request: Request, h: str):
-    """Інші торенти фільму, що зараз у роздачі, — той самий список із Толоки, що й «Інші роздачі» фільму з кінозалу."""
+    """Інші роздачі фільму, що зараз у роздачі, — той самий список із Толоки, що й «Інші роздачі» фільму з кінозалу."""
     user, deny = await K.kgate(request)
     if deny:
         return deny
@@ -2551,14 +2551,14 @@ async def kino_seed_releases(request: Request, h: str):
     in_app, tv_app = app_ua(request)
     back = "" if in_app and not tv_app else f'<a class="kn-back kn-inline" href="{url}">‹ {esc(title)}</a>'
     if tv_app:
-        back = f'<a class="kn-btn kn-ghost" href="{url}">‹ {esc(title)}</a>'
+        back = f'<a class="kn-btn kn-ghost kn-tvtop" href="{url}">‹ {esc(title)}</a>'
     body = (K.take_flash(request) + back
-            + _head("Інші торенти", esc(title))
-            + '<p class="kn-hint">Вибери інший торент — бот скачає його окремо. Той, що вже роздається, лишиться.</p>'
+            + _head("Інші роздачі", esc(title))
+            + '<p class="kn-hint">Вибери роздачу — бот скачає її окремо. Та, що вже є, лишиться.</p>'
             f'<div id="knrels" class="kn-rels" data-q="{esc(f"{title} {year}".strip())}" data-y="{esc(str(year))}">'
             '<p class="kn-hint" role="status">Шукаю на Толоці…</p></div>'
             f'<p><a class="kn-btn kn-ghost" href="/kino/manage?q={quote_plus(title)}">Шукати вручну</a></p>')
-    return K.kpage("Інші торенти", body, user)
+    return K.kpage("Інші роздачі", body, user)
 
 
 @app.get("/kino/t/{kind}/{tid:int}", response_class=HTMLResponse)
@@ -3859,7 +3859,7 @@ def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: 
         menu += f'<a class="kn-mi" href="{esc(vlc)}" download="rozdacha.m3u">{bico("app")}Відкрити у VLC (оригінал, 4K, DTS)</a>'
     if x.get("tid") and not tv:
         menu += f'<a class="kn-mi" href="https://toloka.to/t{esc(x["tid"])}" target="_blank" rel="noopener">{bico("link")}Сторінка на Толоці ↗</a>'
-    menu += f'<a class="kn-mi" href="/kino/seed/{esc(h)}/releases">{bico("dl")}Інші торенти</a>'
+    menu += f'<a class="kn-mi" href="/kino/seed/{esc(h)}/releases">{bico("search")}Інші роздачі</a>'
     menu += f'<a class="kn-mi" href="/kino/quality#seedwatch">{bico("help")}Що де працює</a>' + REPORT_BTN
     if can_drop:
         menu += (f'<form method="post" action="/kino/seed/{esc(h)}/drop" class="k-del k-seeddrop" data-confirm="'

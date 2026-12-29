@@ -142,9 +142,9 @@ def _metric(name: str, value: str, note: str = "") -> str:
             + (f'<small>{esc(note)}</small>' if note else "") + '</dd></div>')
 
 
-def _sample(value, at: float, now: float, fmt, app_player: bool, fresh_note: str) -> tuple[str, str]:
+def _sample(value, at: float, now: float, fmt, fresh_note: str) -> tuple[str, str]:
     if value is None:
-        return "—", "програма каже лише при підвисанні" if app_player else "ще нема даних"
+        return "—", "ще нема даних"
     age = now - at
     if age <= FRESH_SECS:
         return fmt(value), fresh_note
@@ -155,12 +155,11 @@ def live_card(s, now: float, cache: dict) -> str:
     r = _row(s)
     label, cls = connection(s.path, s.link_now or s.link())
     text, bad = verdict(r)
-    app_player = s.client.startswith("програма")
     film = f"фільму треба {mbit(s.film_kbit)}" if s.film_kbit else ""
-    speed = _sample(s.cur_kbit, s.kbit_at, now, lambda v: f"{mbit(v)} Мбіт/с", app_player, film)
+    speed = _sample(s.cur_kbit, s.kbit_at, now, lambda v: f"{mbit(v)} Мбіт/с", film)
     if s.src == "w" and s.cur_kbit is None:
         speed = ("—", "для роздачі в браузері не міряємо")
-    buf = _sample(s.cur_buf, s.buf_at, now, secs, app_player, "")
+    buf = _sample(s.cur_buf, s.buf_at, now, secs, "")
     rec = f"ще перепідключень: {s.reconnects}" if s.reconnects else ""
     what = s.title + (f" · {ep}" if (ep := _episode(s.src, s.item, s.n, cache)) else "")
     return (f'<article class="knet-card{" bad" if bad else ""}">'
@@ -266,5 +265,5 @@ async def net_page(request: Request, part: int = 0):
     body = (N._head("Хто дивиться", "оновлюється саме")
             + f'<div class="knet" id="knet">{await fragment()}</div>'
             + '<p class="knet-note">Швидкість і запас — зі слів самого плеєра. Сайт у браузері повідомляє їх кожні '
-              '15 секунд, програма — лише коли відео підвисає.</p>')
+              '15 секунд, як і програма з версії 2.16; старіша — лише коли відео підвисає. Для роздач програма швидкість не міряє.</p>')
     return K.kpage("Хто дивиться", body, user)
