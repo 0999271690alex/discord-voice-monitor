@@ -240,12 +240,18 @@ def _session(scope) -> Session:
     return s
 
 
+_PART = re.compile(r"bytes=\d+-\d+")
+
+
 class _Transfer:
     """Одна відповідь із відео."""
 
     def __init__(self, scope):
         self.s = _session(scope)
         self.segment = scope["path"].endswith(".m4s")
+        # Програма 2.16 тягне шматок відео частинами з кількох входів одразу («bytes=a-b»): швидкість однієї частини
+        # нічого не каже про людину, а зайва копія обривається навмисно — рахуємо лише байти
+        self.part = self.segment and bool(_PART.fullmatch(_header(scope, b"range")))
         self.t0 = time.monotonic()
         self.size = self.polled = 0
         self.gone = self.complete = self.closed = False
@@ -266,6 +272,8 @@ class _Transfer:
         s.active -= 1
         s.touch()
         took = time.monotonic() - self.t0
+        if self.part:
+            return
         broken = self.gone or not self.complete
         if broken:
             s.aborted += 1

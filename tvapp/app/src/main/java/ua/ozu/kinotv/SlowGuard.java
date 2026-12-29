@@ -41,6 +41,9 @@ import okhttp3.ResponseBody;
  * з'єднання одразу дає повну швидкість. Шматки (.m4s) качаємо своїм OkHttp по HTTP/1.1: там один запит — одне
  * TCP-з'єднання, тож скасування закриває саме його, і повтор не може піти тим самим. ExoPlayer повторює сам і з того
  * ж байта (Range). Решта (списки, субтитри, файли роздач) — як і була.
+ *
+ * Через публічну адресу шматок ділимо між кількома вхідними адресами Funnel (Spread); будь-яка заминка — назад
+ * на одне з'єднання.
  */
 @OptIn(markerClass = UnstableApi.class)
 final class SlowGuard {
@@ -61,15 +64,15 @@ final class SlowGuard {
 
     private static final class Transfer {
         final String key;
-        final Call call;
+        final Runnable cancel;
         final AtomicLong bytes = new AtomicLong();
         volatile long since;                          // коли прийшли заголовки відповіді
         volatile boolean dropped;
         final ArrayDeque<long[]> marks = new ArrayDeque<>();   // {час, байти}; лише головний потік
 
-        Transfer(String key, Call call) {
+        Transfer(String key, Runnable cancel) {
             this.key = key;
-            this.call = call;
+            this.cancel = cancel;
         }
     }
 
@@ -81,6 +84,7 @@ final class SlowGuard {
             .readTimeout(8, TimeUnit.SECONDS)
             .pingInterval(0, TimeUnit.SECONDS)
             .build();
+    private final SpreadLanes spread = new SpreadLanes(http, Net.HOST);     // кілька вхідних адрес одразу
     private final Set<Transfer> live = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final AtomicLong total = new AtomicLong();
     private volatile boolean fresh;                   // перед наступним запитом викинути й вільні з'єднання
@@ -124,7 +128,7 @@ final class SlowGuard {
             firedAt = now;
             t.dropped = true;
             fresh = true;
-            new Thread(t.call::cancel, "slow-drop").start();             // закриття сокета — не з головного потоку
+            new Thread(t.cancel, "slow-drop").start();             // закриття сокета — не з головного потоку
             result = (int) Math.round(kbit);
         }
         return result;
@@ -215,6 +219,8 @@ final class SlowGuard {
         private Transfer transfer;
         private Response response;
         private InputStream in;
+        private Spread many;                                  // замість response/in, коли качаємо кількома адресами
+        private java.util.List<Spread.Lane> ways;
         private long left;
         private boolean opened;
 
@@ -229,16 +235,22 @@ final class SlowGuard {
             if (fresh) {
                 fresh = false;
                 pool.evictAll();
+                spread.evict();
             }
             try {
                 Request.Builder b = new Request.Builder().url(s.uri.toString()).header("Accept-Encoding", "identity");
                 String agent = System.getProperty("http.agent");     // той самий, що в стандартного джерела
                 if (agent != null) b.header("User-Agent", agent);
                 for (Map.Entry<String, String> h : s.httpRequestHeaders.entrySet()) b.header(h.getKey(), h.getValue());
+                if (openSpread(s, b.build())) {
+                    opened = true;
+                    transferStarted(s);
+                    return left;
+                }
                 String range = HttpUtil.buildRangeRequestHeader(s.position, s.length);
                 if (range != null) b.header("Range", range);
                 Call call = http.newCall(b.build());
-                transfer = new Transfer(s.uri.getPath(), call);
+                transfer = new Transfer(s.uri.getPath(), call::cancel);
                 response = call.execute();
                 int code = response.code();
                 ResponseBody body = response.body();
@@ -284,6 +296,47 @@ final class SlowGuard {
             return left;
         }
 
+        /** Кількома адресами одразу; false — не вийшло чи не годиться, тоді звичайним з'єднанням, як завжди. */
+        private boolean openSpread(DataSpec s, Request request) throws IOException {
+            java.util.List<Spread.Lane> lanes = spread.lanes(request);
+            if (lanes == null) return false;
+            Transfer t = null;
+            try {
+                Transfer[] mine = new Transfer[1];
+                Spread load = new Spread(lanes, s.position, s.length == C.LENGTH_UNSET ? -1 : s.length, got -> {
+                    mine[0].bytes.addAndGet(got);
+                    total.addAndGet(got);
+                });
+                t = mine[0] = new Transfer(s.uri.getPath(), load::close);
+                transfer = t;
+                many = load;
+                ways = lanes;
+                long size = load.open();
+                t.since = SystemClock.elapsedRealtime();          // як і зі звичайним з'єднанням — після відповіді
+                live.add(t);
+                left = s.length != C.LENGTH_UNSET ? s.length : size - s.position;
+                return true;
+            } catch (java.io.InterruptedIOException e) {
+                throw e;
+            } catch (IOException e) {
+                boolean dropped = t != null && t.dropped;
+                if (!dropped) spread.failed(e);
+                closeSpread();
+                if (dropped) throw e;                             // скасував сторож — повторить програвач
+                live.remove(t);
+                transfer = null;
+                return false;
+            }
+        }
+
+        private void closeSpread() {
+            if (many == null) return;
+            many.close();
+            spread.keep(ways);
+            many = null;
+            ways = null;
+        }
+
         private void count(int got) {
             transfer.bytes.addAndGet(got);
             total.addAndGet(got);
@@ -292,37 +345,43 @@ final class SlowGuard {
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
             if (length == 0) return 0;
-            if (left == 0 || in == null) return C.RESULT_END_OF_INPUT;
+            if (left == 0 || in == null && many == null) return C.RESULT_END_OF_INPUT;
             int got;
             try {
-                got = in.read(buffer, offset, left == C.LENGTH_UNSET ? length : (int) Math.min(length, left));
+                int want = left == C.LENGTH_UNSET ? length : (int) Math.min(length, left);
+                got = many != null ? many.read(buffer, offset, want) : in.read(buffer, offset, want);
                 // скасоване з'єднання може виглядати як кінець файлу — обрізаний шматок за цілий не приймаємо
                 if (got < 0 && transfer.dropped) throw new Dropped();
             } catch (IOException e) {
+                // повтор програвача піде звичайним з'єднанням з того ж байта
+                if (many != null && !transfer.dropped && !(e instanceof java.io.InterruptedIOException)) spread.failed(e);
                 throw new HttpDataSource.HttpDataSourceException(transfer.dropped ? new Dropped() : e, spec,
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                         HttpDataSource.HttpDataSourceException.TYPE_READ);
             }
             if (got < 0) return C.RESULT_END_OF_INPUT;
             if (left != C.LENGTH_UNSET) left -= got;
-            count(got);
+            if (many == null) count(got);                     // з кількох адрес рахуємо, щойно прийшло з мережі
             bytesTransferred(got);
             return got;
         }
 
         @Override
         public Uri getUri() {
+            if (many != null) return spec.uri;
             return response == null ? null : Uri.parse(response.request().url().toString());
         }
 
         @Override
         public Map<String, List<String>> getResponseHeaders() {
+            if (many != null) return many.headers();
             return response == null ? Collections.emptyMap() : response.headers().toMultimap();
         }
 
         @Override
         public void close() {
             if (transfer != null) live.remove(transfer);
+            closeSpread();
             if (response != null) response.close();
             response = null;
             in = null;

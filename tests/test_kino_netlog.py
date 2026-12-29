@@ -98,6 +98,8 @@ class NetlogServer(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient() as cl:
             r = await cl.get(self.base + "1/s0_00001.m4s", headers=h)
             self.assertEqual((r.status_code, r.content == self.data), (200, True))
+            r = await cl.get(self.base + "1/s0_00001.m4s", headers={**h, "Range": "bytes=100-"})
+            self.assertEqual((r.status_code, r.content == self.data[100:]), (206, True))
             r = await cl.get(self.base + "1/s0_00001.m4s", headers={**h, "Range": "bytes=100-2000099"})
             self.assertEqual((r.status_code, r.content == self.data[100:2000100]), (206, True))
         await asyncio.sleep(0.1)
@@ -106,7 +108,7 @@ class NetlogServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row["uid"], row["name"], row["title"], row["path"], row["client"], row["ver"]),
                          (1, "nick1", "Фільм", "tailscale", "програма ТВ", 25))
         self.assertEqual((row["bytes"], row["segs"], row["rated"], row["aborted"], row["slow"], row["frozen"]),
-                         (FILE_SIZE + 2000000, 2, 2, 0, 0, 0))
+                         (FILE_SIZE + FILE_SIZE - 100 + 2000000, 2, 2, 0, 0, 0))
         self.assertGreater(row["typical_kbit"], 0)
         self.assertNotIn("100.90", str(row))
 

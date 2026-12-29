@@ -45,4 +45,5 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     // AC3/E-AC3/DTS/TrueHD програмно, якщо телефон чи ТВ сам не вміє (збірка Jellyfin; версія = media3)
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
+    testImplementation("junit:junit:4.13.2")
 }
