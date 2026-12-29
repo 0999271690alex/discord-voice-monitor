@@ -499,6 +499,7 @@ function kinoPanelKit() {
       if (d && (d.details === 'bufferSeekOverHole' || d.details === 'bufferAppendNoProgress'))
         diag('hole', +d.hole || 0, d.details);     // дірка в буфері (відкинутий сегмент): у журнал сервера
       if (!d.fatal) return;
+      plErr++;
       if (swFail) { swFail('hls'); return; }
       if (d.type === window.Hls.ErrorTypes.NETWORK_ERROR) { toast('Мережа гальмує — пробую ще…'); h.startLoad(); }
       else if (d.type === window.Hls.ErrorTypes.MEDIA_ERROR) { h.recoverMediaError(); }
@@ -626,6 +627,19 @@ function kinoPanelKit() {
   });
   v.addEventListener('seeking', function () { lastT = null; });
 
+  // Замір для сторінки «Хто дивиться»: запас наперед, швидкість завантаження (як її бачить hls.js), якість і
+  // скільки було фатальних помилок з минулого разу. Їде разом із позицією — окремих запитів нема.
+  var plErr = 0;
+  v.addEventListener('error', function () { plErr++; });
+  function playerStat() {
+    var o = {}, t = v.currentTime || 0, b = v.buffered;
+    for (var i = 0; i < b.length; i++) if (t >= b.start(i) - 0.5 && t <= b.end(i)) o.buf = Math.max(0, Math.round(b.end(i) - t));
+    if (hls && lastFrag && hls.bandwidthEstimate > 0) o.kbit = Math.round(hls.bandwidthEstimate / 1000);
+    if (v.videoHeight) o.h = v.videoHeight;
+    if (plErr) { o.err = plErr; plErr = 0; }
+    return o;
+  }
+
   // позиція: зберігаємо кожні 15 с і при паузі/закритті
   var lastSave = 0;
   function save(force) {
@@ -634,7 +648,7 @@ function kinoPanelKit() {
     var now = Date.now();
     if (!force && now - lastSave < 15000) return;
     lastSave = now;
-    var body = JSON.stringify({ iid: iid, n: n, pos: Math.min(v.currentTime, d), dur: d, seen: segDone });
+    var body = JSON.stringify({ iid: iid, n: n, pos: Math.min(v.currentTime, d), dur: d, seen: segDone, pl: playerStat() });
     if (force && navigator.sendBeacon) navigator.sendBeacon('/kino/api/pos', new Blob([body], { type: 'application/json' }));
     else fetch('/kino/api/pos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true }).catch(function () {});
   }
@@ -2339,6 +2353,11 @@ function kinoPanelKit() {
     if (waitFrom) { var w = (now() - waitFrom) / 1000; if (w > 0.3) diag('stall', w, 'seedweb'); }
     waitFrom = 0;
   });
+  // замір для «Хто дивиться»: швидкість потоку браузер не показує, лише запас наперед
+  setInterval(function () {
+    if (!info || loading || v.paused || !v.buffered.length) return;
+    send({t: 'stat', pl: {buf: Math.max(0, Math.round(v.buffered.end(v.buffered.length - 1) - v.currentTime)), h: v.videoHeight || 0}});
+  }, 15000);
   v.addEventListener('error', function () {
     if (!info) return;
     diag('stall', 99, 'seedweb-err');
@@ -3095,4 +3114,25 @@ function kinoPanelKit() {
   wrap.appendChild(box);
   document.body.appendChild(wrap);
   upd.focus();
+})();
+
+/* «Хто дивиться» (/kino/net): раз на 10 с підмінює вміст, якщо він змінився, — без перезавантаження сторінки. */
+(function () {
+  var box = document.getElementById('knet');
+  if (!box || !window.fetch) return;
+  var last = '', busy = false, timer = 0;
+  function tick() {
+    if (document.hidden || busy) return;
+    busy = true;
+    fetch('/kino/net?part=1', { credentials: 'same-origin' }).then(function (r) {
+      if (r.status === 403) clearInterval(timer);          // роль забрали
+      return r.ok ? r.text() : '';
+    }).then(function (h) {
+      busy = false;
+      // сторінка входу після редіректу не починається з цього блоку — її не вставляємо
+      if (h.indexOf('<div class="knet-body">') === 0 && h !== last) { last = h; box.innerHTML = h; }
+    }, function () { busy = false; });
+  }
+  timer = setInterval(tick, 10000);
+  document.addEventListener('visibilitychange', tick);
 })();

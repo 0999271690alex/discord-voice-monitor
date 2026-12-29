@@ -391,6 +391,12 @@ class Directory:
         m = self.members.get(uid)
         return bool(m) and any(role_key(self.role_names.get(r, "")) in LAN_ROLE_KEYS for r in m["roles"])
 
+    def can_see_net(self, uid: int) -> bool:
+        """Сторінка «Хто дивиться»: власник і ролі «Бох» та «ГЕЙ БОХ»."""
+        m = self.members.get(uid)
+        keys = {"бох", "бог", "гейбох"}                  # окремий список: зміна ролі «Локалки» сюди не впливає
+        return uid == self.owner or (bool(m) and any(role_key(self.role_names.get(r, "")) in keys for r in m["roles"]))
+
     def is_admin(self, gid: int, uid: int) -> bool:
         m = self.members.get(uid)
         if not m:

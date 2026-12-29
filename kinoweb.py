@@ -1894,8 +1894,14 @@ async def kino_media(request: Request, tok: str, iid: int, n: int, name: str):
     cache = "private, max-age=86400" if ext in (".m4s", ".mp4") else "private, no-cache"
     if ext in (".m4s", ".mp4"):
         kino_netlog.mark(request.scope, uid, "k", iid, n,
-                         lambda: (W.dirs.name(uid), it["title"], primary_id(iid, n)))
+                         lambda: (W.dirs.name(uid), it["title"], primary_id(iid, n), film_kbit(it, iid, n)))
     return FileResponse(path, media_type=MEDIA_TYPES[ext], headers={"Cache-Control": cache})
+
+
+def film_kbit(it, iid: int, n: int) -> int:
+    """Середній бітрейт відео серії, кбіт/с (0 — невідомо)."""
+    f = next((x for x in meta_of(it).get("files", []) if x.get("n") == n), None)
+    return round(real_bandwidth(os.path.join(LIB, f"k{iid}", str(n)), f.get("duration")) / 1.2 / 1000) if f else 0
 
 
 @app.get("/kino/lanping")
@@ -1964,6 +1970,8 @@ async def kino_pos(request: Request):
             _diag_last_http.clear()
         if diag_log(uid, iid, n, request.headers.get("user-agent", ""), dg):
             _diag_last_http[uid] = time.monotonic()
+    # замір плеєра сайту (швидкість, запас) — для «Хто дивиться»; програма шле лише позицію: «вона ще дивиться»
+    kino_netlog.beat(uid, iid, n, request.headers.get("user-agent", ""), d.get("pl"), primary_id)
     ids = group_ids(iid) if n == movie_n(it) else [iid]
     pid = min(ids)                       # прогрес фільму в кількох версіях — під найменшим id групи
     watch_adopt(uid, pid, ids, n)
@@ -2665,7 +2673,7 @@ def diag_log(uid: int, iid, n, ua: str, d) -> bool:
     if ver:
         dev += f" v{ver.group(1)}"
     core.log.warning("kino diag k%s/%s %s %s %s", iid, n, nick, dev, tail)
-    kino_netlog.diag(uid, iid, n, d["k"], diag_num(d.get("v")), why_text(d), primary_id)
+    kino_netlog.diag(uid, iid, n, d["k"], diag_num(d.get("v")), why_text(d), primary_id, ua)
     return True
 
 
@@ -2738,6 +2746,9 @@ async def room_session(ws: WebSocket, uid: int, key: tuple, live: bool, solo: bo
                 rooms_save()
                 continue
             now = time.monotonic()
+            if t == "stat":                            # плеєр роздачі: запас наперед і помилки (для «Хто дивиться»)
+                kino_netlog.beat(uid, iid, n, ws.headers.get("user-agent", ""), d.get("pl"), primary_id)
+                continue
             if t == "diag":                            # плеєр каже: чекав завантаження / стрибав — у журнал
                 if now - last_diag > 1.5 and diag_log(uid, iid, n, ws.headers.get("user-agent", ""), d):
                     last_diag = now
@@ -4022,3 +4033,4 @@ import kinotmdb  # noqa: E402 — реакції, «Мій список», ру�
 import kinonew  # noqa: E402 — новий вигляд (макет F): меню зліва, Афіша, списки, пошук з TMDB
 import kinospeed  # noqa: E402 — «Тест швидкості» і його статистика (/kino/speed*)
 import roomspeed  # noqa: E402 — «Разом»: перевірка швидкості всій кімнаті
+import kino_netpage  # noqa: E402,F401 — «Хто дивиться» (/kino/net): власник і роль «Бох»

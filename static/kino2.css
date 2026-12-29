@@ -2087,3 +2087,39 @@ html.tv .kn-main .btn.kn-main-act:focus { background: #fff; color: #10130a; }
 @media (max-width: 760px) { html:not(.tv) .kn-bar > .kn-bt { min-height: 44px; } }
 /* компʼютер: перемикачі не нижчі за 36 px */
 @media (min-width: 1100px) { html:not(.tv) .kn-seg > a, html:not(.tv) .kn-seg > button, html:not(.tv) .kn-seg > [aria-disabled] { min-height: 36px; } }
+
+/* ── «Хто дивиться» (/kino/net). Чотири розміри: 24 (цифри), 17 (нік), 15 (текст), 13 (підписи). ── */
+.knet { --knet-warn: #ffb454; font-size: 15px; }
+body.kn-light .knet { --knet-warn: #9a4d00; }
+.knet h3 { font: 600 17px/1.3 var(--font); letter-spacing: 0; margin: 0; }
+.knet p, .knet dl, .knet dd { margin: 0; }
+.knet-live { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+.knet-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px; min-width: 0; }
+.knet-card.bad { border-color: var(--knet-warn); }
+.knet-who { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.knet-who h3, .knet-who b { overflow-wrap: anywhere; font-size: 17px; }
+.knet-chip { font-size: 13px; font-weight: 600; border: 1px solid var(--line-2); border-radius: 999px; padding: 2px 10px; color: var(--text-2); }
+.knet-chip.home { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.knet-chip.relay, .knet-chip.pub { border-color: var(--knet-warn); color: var(--knet-warn); }
+.knet .knet-what { margin-top: 6px; overflow-wrap: anywhere; }
+.knet .knet-dev { color: var(--text-3); font-size: 13px; overflow-wrap: anywhere; }
+.knet .knet-m { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; padding: 12px 0;
+  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.knet-m > div { min-width: 0; }
+.knet-m dt { color: var(--text-3); font-size: 13px; }
+.knet-m dd { font-size: 24px; font-weight: 700; line-height: 1.25; }
+.knet-m small { display: block; font-size: 13px; font-weight: 400; color: var(--text-3); }
+.knet .knet-v { color: var(--text-2); }
+.knet .bad .knet-v { color: var(--knet-warn); font-weight: 600; }
+.knet .knet-sum, .knet .knet-empty { color: var(--text-3); }
+.knet .knet-day { margin: 20px 0 8px; font-size: 13px; color: var(--text-3); }
+.knet-list { list-style: none; margin: 0; padding: 0; max-width: 900px; display: flex; flex-direction: column; gap: 6px; }
+.knet-row { display: flex; gap: 14px; padding: 12px 14px; border-radius: 12px; background: var(--surface); border-left: 3px solid transparent; }
+.knet-row.bad { border-left-color: var(--knet-warn); }
+.knet-row time { flex: none; color: var(--text-3); font-size: 13px; padding-top: 3px; }
+.knet-rb { flex: 1; min-width: 0; }
+.knet-note { color: var(--text-3); font-size: 13px; max-width: 70ch; margin: 28px 0 0; }
+@media (max-width: 600px) {
+  .knet-live { grid-template-columns: 1fr; }
+  .knet-row { flex-direction: column; gap: 4px; }
+}

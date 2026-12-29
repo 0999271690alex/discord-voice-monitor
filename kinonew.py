@@ -371,11 +371,15 @@ def shell(body: str, uid: int) -> str:
     items = "".join(f'<a class="kn-i{" on" if href == act else ""}" href="{href}" aria-label="{name}"'
                     f'{" aria-current=page" if href == act else ""}{" data-kn=search" if key == "search" and tv else ""}>'
                     f'{ico(I[key])}<span class="kn-l">{name}</span></a>' for href, key, name in (RAIL if tv else RAIL_WEB))
-    more_on = path == "/kino/space" or any(path.startswith(h.split("#")[0]) for h, *_ in (MORE if tv else MORE_WEB))
+    more_on = path in ("/kino/space", "/kino/net") or any(path.startswith(h.split("#")[0]) for h, *_ in (MORE if tv else MORE_WEB))
     stat = ""                                         # лише адмінам: статистика тестів швидкості (з IP) — одразу після «Тесту швидкості»
     if W.dirs.is_admin(W.guild_id(), uid):
         stat = (f'<a class="kn-fi" role="menuitem" href="/kino/speed/stats"><span class="kn-fic">{ico(I["speed"])}</span>'
                 f'<span class="kn-ft"><b>Статистика швидкості</b>{"" if tv else "<small>хто й як качає, лише адміни</small>"}</span></a>')
+    mine = ""                                         # власнику й ролям «Бох», «ГЕЙ БОХ»: хто дивиться і як підключений
+    if not tv and W.dirs.can_see_net(uid):
+        mine = (f'<a class="kn-fi" role="menuitem" href="/kino/net"><span class="kn-fic">{ico(I["people"])}</span>'
+                '<span class="kn-ft"><b>Хто дивиться</b><small>підключення й підвисання</small></span></a>')
     if tv:                                            # ТВ: без описів, «Оновити програму» лише коли є що ставити, без «старого вигляду»
         v = K.app_version(K.REQ.get())
         rows = [m for m in MORE if m[1] != "app" or (v is not None and v < K.APP_LATEST)]
@@ -390,6 +394,7 @@ def shell(body: str, uid: int) -> str:
         fly = "".join(f'<a class="kn-fi" role="menuitem" href="{href}"><span class="kn-fic">{ico(I[key])}</span>'
                       f'<span class="kn-ft"><b>{name}</b><small>{sub}</small></span></a>' + (stat if key == "speed" else "")
                       for href, key, name, sub in MORE_WEB)
+        fly += mine
         req = K.REQ.get()
         if req is not None and req.scope.get("lan_client"):          # LAN-версія: назад на звичайний сайт
             fly += (f'<a class="kn-fi" href="{esc(W.WEB_URL)}/kino"><span class="kn-fic">{ico(I["home"])}</span>'
