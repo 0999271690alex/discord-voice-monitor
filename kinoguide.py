@@ -3,6 +3,8 @@
 #seedwatch…): адреси розділів НЕ міняти. Стилі — `.kg-*` у static/kino.css, поведінка (розгортання, зміст, підсвітка) — kino.js."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import Request
 
 import kinoweb as K
@@ -192,6 +194,33 @@ def seeding_body() -> str:
     return K.seed_why_body().replace("📊 ", "")
 
 
+TOUR = Path(__file__).with_name("kinotour.html").read_text(encoding="utf-8")
+
+
+@app.get("/kino/guide")
+async def kino_tour(request: Request):
+    user, deny = await K.kgate(request)
+    if deny:
+        return deny
+    article = TOUR
+    for n in range(1, 8):
+        article = article.replace(f"@SHOT{n}@", K.W.asset(f"kinotour{n}.webp"))
+    title = "Як працює кінозал?"
+    body = (f'<link rel="stylesheet" href="{K.W.asset("kinotour.css")}">'
+            f'<script defer src="{K.W.asset("kinotour.js")}"></script>'
+            '<article class="tour" id="tour-top">'
+            '<a class="tour-up" href="/kino/quality">← До довідки</a>'
+            f'<h1>{title}</h1>'
+            '<p class="tour-lead">Від пошуку фільму до спільного перегляду з друзями. '
+            'Натисни на знімок екрана, щоб збільшити його.</p>'
+            '<nav aria-label="Зміст"><a href="#film">Шлях фільму</a>'
+            '<a href="#room">Перегляд разом</a><a href="#app">Телефон і телевізор</a></nav>'
+            f'{article}</article>'
+            '<dialog id="tour-picture" aria-label="Збільшений знімок екрана">'
+            '<button type="button" aria-label="Закрити">×</button><img alt=""></dialog>')
+    return K.kpage(title, body, user)
+
+
 @app.get("/kino/quality")
 async def kino_quality_guide(request: Request):
     user, deny = await K.kgate(request)
@@ -214,6 +243,10 @@ async def kino_quality_guide(request: Request):
     title = "Що означає якість" if tv else "Довідка"
     body = (f'<div class="head"><div><h1>{title}</h1>'
             '<p class="kg-lede">Якість файлів, роздачі й на чому дивитись — простими словами.</p></div></div>'
+            f'<link rel="stylesheet" href="{K.W.asset("kinotour.css")}">'
+            '<a class="tour-card" href="/kino/guide"><span><b>Як працює кінозал?</b>'
+            '<small>Як додати фільм, дивитися разом і керувати плеєром на телефоні та телевізорі.</small>'
+            '</span><span aria-hidden="true">→</span></a>'
             '<div class="kg-doc"><nav class="kg-chips kn-fadex" aria-label="Розділи довідки">' + "".join(chips) + '</nav>'
             '<nav class="kg-nav" aria-label="Зміст довідки"><ol>' + "".join(nav) + '</ol></nav>'
             f'<div class="kg-text">{short}{"".join(doc)}</div></div>')

@@ -117,6 +117,7 @@ def _load_static() -> dict[str, tuple[bytes, str, str]]:
                         ("chart.umd.min.js", "text/javascript"), ("kino.css", "text/css"),
                         ("kino.js", "text/javascript"), ("hls.min.js", "text/javascript"),
                         ("kino2.css", "text/css"), ("kino2.js", "text/javascript"),
+                        ("kinotour.css", "text/css"), ("kinotour.js", "text/javascript"),
                         ("music.css", "text/css"), ("music.js", "text/javascript"), ("musiclists.js", "text/javascript"),
                         ("music-wave.svg", "image/svg+xml"), ("nav.js", "text/javascript"), ("kinospeed.js", "text/javascript")):
         with open(os.path.join(STATIC, name), "rb") as f:
@@ -124,10 +125,12 @@ def _load_static() -> dict[str, tuple[bytes, str, str]]:
         if name == "app2.css":
             data += b"\n" + _bar_classes().encode()
         out[name] = (data, ctype + "; charset=utf-8", hashlib.sha256(data).hexdigest()[:10])
-    for name in ("unbounded-cyr.woff2", "unbounded-lat.woff2", "onest-cyr.woff2", "onest-lat.woff2", "kino-icon.png"):
+    binary_types = {"woff2": "font/woff2", "png": "image/png", "webp": "image/webp"}
+    for name in ("unbounded-cyr.woff2", "unbounded-lat.woff2", "onest-cyr.woff2", "onest-lat.woff2", "kino-icon.png",
+                 *(f"kinotour{n}.webp" for n in range(1, 8))):
         with open(os.path.join(STATIC, name), "rb") as f:
             data = f.read()
-        out[name] = (data, "image/png" if name.endswith(".png") else "font/woff2", hashlib.sha256(data).hexdigest()[:10])
+        out[name] = (data, binary_types[name.rsplit(".", 1)[1]], hashlib.sha256(data).hexdigest()[:10])
     return out
 
 
