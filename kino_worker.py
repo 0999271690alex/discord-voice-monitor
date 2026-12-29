@@ -384,8 +384,17 @@ def stage_full(error: str = "") -> bool:
 
 def drop_temps(dst: str) -> None:
     """Залишки перенесення, яке обірвав перезапуск."""
-    for suffix in (".new", ".old"):
+    for suffix in (".new", ".old", ".trash"):
         shutil.rmtree(dst + suffix, ignore_errors=True)
+
+
+def discard_old(dst: str) -> None:
+    """Прибрати стару серію після вдалої заміни. Спершу перейменувати: напівстерту .old restore_old прийняв би за копію."""
+    try:
+        os.rename(dst + ".old", dst + ".trash")
+    except OSError:
+        pass
+    shutil.rmtree(dst + ".trash", ignore_errors=True)
 
 
 def move_to_library(work_dir: str, dst: str, st: dict, base: float, share: float) -> None:
@@ -414,7 +423,7 @@ def move_to_library(work_dir: str, dst: str, st: dict, base: float, share: float
             if had:
                 os.rename(old, dst)
             raise
-        shutil.rmtree(old, ignore_errors=True)
+        discard_old(dst)
     finally:
         MOVING.clear()
         shutil.rmtree(new, ignore_errors=True)
@@ -468,10 +477,44 @@ def wipe_stage() -> None:
         print(f"kino worker: тека на SSD недоступна: {e}", flush=True)
 
 
+def ready_dirs(out_root: str) -> set[str]:
+    """Теки серій, які вже можна дивитись (вони в meta.json з минулого успішного разу). Порожньо — готового нема."""
+    try:
+        with open(os.path.join(out_root, "meta.json"), encoding="utf-8") as f:
+            return {str(int(x["n"])) for x in json.load(f).get("files") or []}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return set()
+
+
+def restore_old(dst: str) -> None:
+    """Повернути відкладену стару серію (dst.old), якщо нову зробити не вдалось або перезапуск обірвав роботу."""
+    if os.path.isdir(dst + ".old"):
+        shutil.rmtree(dst, ignore_errors=True)
+        os.rename(dst + ".old", dst)
+
+
+def drop_unready(out_root: str) -> None:
+    """Після невдалої підготовки: прибрати лише те, чого не було готовим. Без готових серій — усю теку."""
+    keep = ready_dirs(out_root)
+    if not keep:
+        shutil.rmtree(out_root, ignore_errors=True)
+        return
+    try:
+        for n in keep:
+            restore_old(os.path.join(out_root, n))
+        with os.scandir(out_root) as entries:
+            for e in list(entries):
+                if e.is_dir(follow_symlinks=False) and e.name not in keep:
+                    shutil.rmtree(e.path, ignore_errors=True)
+    except OSError as e:
+        print(f"kino worker: прибирання після помилки: {e}", flush=True)
+
+
 def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
     st = jobs[item_id] if st is None else st      # свій словник: /delete прибирає запис із jobs, поки ми працюємо
     out_root = os.path.join(LIBRARY, item_id)
     os.makedirs(out_root, exist_ok=True)
+    ready = ready_dirs(out_root)
     files = []
     total = len(rels)
     infos = []
@@ -489,14 +532,30 @@ def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
         src = safe_join(DOWNLOADS, rel)
         dst = os.path.join(out_root, str(n))
         start = overall.done
+        if str(n) in ready:
+            restore_old(dst)
         subs = via_ssd(item_id, n, src, dst, info, st, overall) if staged[n] else None
         if subs is None:                      # без SSD — одразу в бібліотеку
             check_cancel(st)
             overall.done = start              # після невдалої спроби ті самі кроки йдуть заново
-            shutil.rmtree(dst, ignore_errors=True)
             drop_temps(dst)
-            os.makedirs(dst)
-            subs = make_hls(item_id, n, src, dst, info, st, overall)
+            kept = str(n) in ready and os.path.isdir(dst)
+            if kept:                          # стару серію не стираємо, поки нова не готова
+                os.rename(dst, dst + ".old")
+            else:
+                shutil.rmtree(dst, ignore_errors=True)
+            try:
+                os.makedirs(dst)
+                subs = make_hls(item_id, n, src, dst, info, st, overall)
+                # на повному диску ffmpeg виходить з кодом 0 — обрізану серію не міняємо на цілу стару
+                if kept and shutil.disk_usage(LIBRARY).free < STAGE_FLOOR:
+                    raise RuntimeError("на диску бібліотеки забракло місця")
+            except BaseException:
+                if kept:
+                    restore_old(dst)
+                raise
+            if kept:
+                discard_old(dst)
         overall.done = start + file_weight(info, staged[n])
         files.append({"n": n, "src": rel, "width": info["width"], "height": info["height"], "vcodec": info["vcodec"],
                       "hdr": info["hdr"], "duration": round(info["duration"]),
@@ -518,8 +577,10 @@ def convert(item_id: str, rels: list[str], st: dict | None = None) -> None:
     meta = {"id": item_id, "files": files, "ts": ts, "intro_done": 1, "outro_done": 1, "intro_ts": ts}
     with lock:
         check_cancel(st)
-        with open(os.path.join(out_root, "meta.json"), "w", encoding="utf-8") as f:
+        tmp = os.path.join(out_root, "meta.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:          # обрив запису не має зіпсувати попередній meta.json
             json.dump(meta, f, ensure_ascii=False)
+        os.replace(tmp, os.path.join(out_root, "meta.json"))
         st.update(state="done", pct=100, meta=meta)
 
 
@@ -854,7 +915,7 @@ def job(item_id: str, rels, st: dict | None = None) -> None:
                 else:
                     error = str(e)[:500] or type(e).__name__
                 st.update(state="error", error=error)
-                shutil.rmtree(path, ignore_errors=True)
+                drop_unready(path)
     finally:
         with lock:
             CURRENT.clear()

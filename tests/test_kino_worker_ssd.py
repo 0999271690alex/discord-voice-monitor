@@ -99,7 +99,7 @@ class Base(unittest.TestCase):
     def assert_clean(self, item="k1"):
         self.assertEqual(os.listdir(self.stage), [])
         left = os.listdir(os.path.join(self.library, item)) if os.path.isdir(os.path.join(self.library, item)) else []
-        self.assertFalse([x for x in left if x.endswith((".new", ".old"))], left)
+        self.assertFalse([x for x in left if x.endswith((".new", ".old", ".trash"))], left)
         self.assertFalse(W.MOVING.is_set())
 
 
@@ -474,6 +474,70 @@ class RealFfmpeg(unittest.TestCase):
                 r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", os.path.join(staged, playlist),
                                     "-map", "0", "-f", "null", "-"], capture_output=True, text=True, timeout=120)
                 self.assertEqual((r.returncode, r.stderr.strip()), (0, ""), playlist)
+
+
+class KeepReady(Base):
+    """Помилка повторної підготовки не стирає вже готові серії."""
+
+    def ready_then_fail(self, mounted, fail_on):
+        self.mounted = mounted
+        self.run_job(rels=("m.mkv",))
+        first = read(os.path.join(self.episode(), "p0.m3u8"))
+        meta = read(os.path.join(self.library, "k1", "meta.json"))
+        done = len(self.runs)
+
+        def fail(where, out, st):
+            if len(self.runs) - done == fail_on:
+                raise RuntimeError("ffmpeg упав")
+
+        self.on_ffmpeg = fail
+        st = self.run_job(rels=("m.mkv", "e2.mkv"))
+        self.assertEqual(st["state"], "error")
+        self.assertEqual(read(os.path.join(self.library, "k1", "meta.json")), meta)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.library, "k1"))), ["0", "meta.json"])
+        self.assertEqual(len(os.listdir(self.episode())), len(self.OUTPUT) + 1)
+        self.assert_clean()
+        return first, read(os.path.join(self.episode(), "p0.m3u8"))
+
+    def test_direct_rebuild_fails_old_episode_returns(self):
+        first, now = self.ready_then_fail(mounted=False, fail_on=1)
+        self.assertEqual(now, first)
+
+    def test_new_episode_fails_ready_one_stays(self):
+        for mounted in (False, True):
+            with self.subTest(mounted=mounted):
+                if os.path.isdir(os.path.join(self.library, "k1")):
+                    W.shutil.rmtree(os.path.join(self.library, "k1"))
+                self.ready_then_fail(mounted=mounted, fail_on=2)
+
+    def test_full_disk_keeps_old_episode(self):
+        self.mounted = False
+        self.run_job()
+        first = read(os.path.join(self.episode(), "p0.m3u8"))
+        self.free = 0                                        # ffmpeg «успішний», а писати не було куди
+        self.assertEqual(self.run_job()["state"], "error")
+        self.assertEqual(read(os.path.join(self.episode(), "p0.m3u8")), first)
+
+    def test_leftover_old_copy_is_restored(self):
+        self.mounted = False
+        self.run_job()
+        os.rename(self.episode(), self.episode() + ".old")   # перезапуск посеред перебудови
+        os.makedirs(self.episode())
+
+        def fail(where, out, st):
+            raise RuntimeError("ffmpeg упав")
+
+        self.on_ffmpeg = fail
+        self.run_job()
+        self.assertEqual(len(os.listdir(self.episode())), len(self.OUTPUT) + 1)
+
+    def test_first_attempt_failure_removes_everything(self):
+        def fail(where, out, st):
+            raise RuntimeError("ffmpeg упав")
+
+        self.on_ffmpeg = fail
+        self.run_job()
+        self.assertFalse(os.path.exists(os.path.join(self.library, "k1")))
 
 
 if __name__ == "__main__":
