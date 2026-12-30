@@ -1680,7 +1680,7 @@ async def kino_rating(request: Request, p: str = "week"):
 # ─── Каталог: усі фільми й серіали ──────────────────────────────────────────
 
 SORTS_SER = [("new", "Нові"), ("az", "За назвою"), ("pop", "Найбільше дивились")]
-KINDS = [("all", "Усе"), ("movie", "Фільми"), ("series", "Серіали")]
+KINDS = [("all", "Усе"), ("movie", "Фільми"), ("series", "Серіали"), ("anime", "Аніме")]
 
 
 def _num(x) -> str:
@@ -1752,16 +1752,20 @@ async def _discover_rows(guild_id: int) -> str:
         if row.get("key") in DISCOVER_GROUPS:
             sections.append(f'<div class="kn-grp">{esc(DISCOVER_GROUPS[row["key"]])}</div>')
         more = ""
-        if row.get("genre") in kino_discover.GENRE_BY_ID:
-            more = (f'<a class="kn-all" href="/kino/genre/{int(row["genre"])}" aria-label="Усі в жанрі: {esc(row["title"])}">'
-                    'Усі <span aria-hidden="true">›</span></a>')
+        link = None
+        if row.get("key") == "anime":
+            link = ("/kino/genre/16?kind=anime", "Усе аніме")
+        elif row.get("genre") in kino_discover.GENRE_BY_ID:
+            link = (f'/kino/genre/{int(row["genre"])}', f'Усі в жанрі: {row["title"]}')
+        if link:
+            more = f'<a class="kn-all" href="{link[0]}" aria-label="{esc(link[1])}">Усі <span aria-hidden="true">›</span></a>'
         sections.append(f'<section class="kn-sec kn-s2"><h2>{esc(row["title"])}{more}</h2>{content}</section>')
     return "".join(sections)
 
 
 def _genre_menu(cur: int | None = None, kind: str = "movie") -> str:
     """«Жанри · Бета»: без JS — звичайний список посилань, з JS (клас kn-js) — випадний список під кнопкою."""
-    q = "?kind=tv" if kind == "tv" else ""
+    q = f"?kind={kind}" if kind in ("tv", "anime") else ""
     links = "".join(
         f'<li><a href="/kino/genre/{g[0]}{q if (kind != "tv" or kino_discover.has_tv(g[0])) else ""}"'
         f'{" aria-current=page" if g[0] == cur else ""}>{esc(g[1])}</a></li>' for g in kino_discover.GENRES)
@@ -1836,13 +1840,16 @@ async def kino_genre_page(request: Request, gid: int, kind: str = "movie", sort:
     gid, kind, sort, page = args
     if kind != (request.query_params.get("kind") or "movie"):          # серіалів такого жанру нема — показуємо фільми
         return RedirectResponse(_genre_href(gid, kind, sort, page), status_code=303)
-    name = kino_discover.genre_label(gid)
+    anime_all = kind == "anime" and gid == 16          # «Усі» з рядка «Аніме»: це все аніме, а не «Мультфільми»
+    name = "Аніме" if anime_all else kino_discover.genre_label(gid)
     sort_name = dict(kino_discover.SORTS)[sort].lower()
     if sort == "top":                                  # порядок задає TMDB, а на картках — IMDb
         sort_name += " за оцінками TMDB"
     tv_id = kino_discover.GENRE_BY_ID[gid][3]
     if kind == "tv":
         kind_name = "серіали: " + kino_discover.TV_MERGED[tv_id] if tv_id in kino_discover.TV_MERGED else "серіали"
+    elif kind == "anime":
+        kind_name = "аніме: фільми й серіали" if kino_discover.has_tv(gid) else "аніме: фільми"
     else:
         kind_name = "фільми"
     body = _head(name, f"жанр у TMDB · {esc(kind_name)} · {esc(sort_name)} · оновлюємо двічі на день", SEARCH_BOX)
@@ -1850,7 +1857,8 @@ async def kino_genre_page(request: Request, gid: int, kind: str = "movie", sort:
     body += _genre_pills(gid, kind, sort, "kind", kino_discover.KINDS, "Що показувати")
     body += _genre_pills(gid, kind, sort, "sort", kino_discover.SORTS, "Сортування") + "</div>"
     if not kino_discover.has_tv(gid):
-        body += '<p class="kn-gnote muted" id="kn-gn">Серіалів у цьому жанрі нема — показуємо фільми</p>'
+        body += ('<p class="kn-gnote muted" id="kn-gn">Серіалів у цьому жанрі нема — '
+                 + ("в аніме лише фільми" if kind == "anime" else "показуємо фільми") + '</p>')
     data = await kino_discover.genre_page(W.guild_id(), gid, kind, sort, page)
     items = data["items"]
     body += '<div class="kn-u">'
@@ -1872,7 +1880,17 @@ async def kino_genre_page(request: Request, gid: int, kind: str = "movie", sort:
                  + "".join(_discover_card(it) for it in kino_imdb.apply(items)) + '</div></section>')
         body += _genre_pager(gid, kind, sort, page, data.get("pages") or 1, data["more"])
     body += "</div>"
-    return K.kpage(name + " — серіали" if kind == "tv" else name, body, user)
+    return K.kpage(name + ("" if anime_all else {"tv": " — серіали", "anime": " — аніме"}.get(kind, "")), body, user)
+
+
+def _tmdb_pairs(groups) -> set:
+    return {(x["kind"] or "movie", x["tmdb_id"]) for _, grp in groups for x in grp if x["tmdb_id"]}
+
+
+async def _anime_groups(groups, wait: float = kinotmdb.ANIME_WAIT) -> tuple[list, bool]:
+    """Картки кінозалу, що є аніме (достатньо одного запису в групі), і чи ще триває перевірка."""
+    yes, pending = await kinotmdb.anime_ids(_tmdb_pairs(groups), wait)
+    return [(it, grp) for it, grp in groups if any((x["kind"] or "movie", x["tmdb_id"]) in yes for x in grp)], pending
 
 
 def _pills(base: str, cur: str, opts: list, key: str, keep: str = "", label: str = "") -> str:
@@ -1891,7 +1909,12 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
         return deny
     s = s if s in dict(SORTS_SER) else "new"
     t = t if t in dict(KINDS) else "all"
-    groups = _catalog_groups(W.guild_id(), None if t == "all" else t, loading=True)
+    groups = _catalog_groups(W.guild_id(), None if t in ("all", "anime") else t, loading=True)
+    anime_pending = False
+    if t == "anime":                                   # аніме — і фільми, і серіали
+        groups, anime_pending = await _anime_groups(groups)
+    else:
+        await _anime_groups(groups, wait=0)            # заздалегідь наповнюємо кеш «чи аніме», сторінку не чекаємо
     kino_posters.kick(K.spawn, core.db)                # записам без постера дошукуємо картинку у фоні
     # Жанри — лише з того, що вже лежить у meta запису (kino_items.meta.genres); у TMDB заради цього не ходимо
     genres = sorted({x for it, _ in groups for x in (K.meta_of(it).get("genres") or []) if isinstance(x, str)})
@@ -1919,11 +1942,14 @@ async def kino_catalog_all(request: Request, s: str = "new", t: str = "all", g: 
                  + f'<a href="/kino/catalog?t={t}&s={s}"{" aria-current=true class=on" if not g else ""}>Усі жанри</a>'
                  + "".join(f'<a href="/kino/catalog?t={t}&s={s}&g={quote_plus(x)}"{" aria-current=true class=on" if x == g else ""}>{esc(x)}</a>'
                            for x in genres) + '</nav>')
-    parts.append(f'<section class="kn-sec"><div class="kn-sh">{_pills("/kino/catalog", t, KINDS, "t", f"&s={s}{keep_g}")}'
+    parts.append(f'<section class="kn-sec"><div class="kn-sh kn-cath">{_pills("/kino/catalog", t, KINDS, "t", f"&s={s}{keep_g}")}'
                  f'<span class="kn-sp"></span>{_pills("/kino/catalog", s, SORTS_SER, "s", f"&t={t}{keep_g}")}</div>{glist}'
+                 + ('<p class="muted" role="status">Ще перевіряю, які фільми з кінозалу — аніме. Онови сторінку за хвилину.</p>'
+                    if anime_pending else "")
                  + (f'<div class="kn-grid">{cards}</div>' if cards else
                     tv_state(ico(I["add"], 34), "Тут поки порожньо", "Нічого не знайшлось у цьому розділі. Додай фільм — бот знайде роздачу й підготує її.",
                              [("Додати фільм", "/kino/manage", True)]) if on_tv() else
+                    '<p class="muted">Аніме в кінозалі ще нема. Подивись популярне в «Добірках».</p>' if t == "anime" else
                     '<p class="muted">Тут поки порожньо — знайди щось через «Пошук».</p>')
                  + (f'<p class="kn-end">Це все · {plural(len(groups), "назва", "назви", "назв")}</p>' if on_tv() and cards else "") + '</section>')
     return K.kpage("Каталог", "".join(parts), user)
@@ -2421,8 +2447,10 @@ async def kino_person_page(request: Request, pid: int, t: str = "all", page: int
     popular = sorted(credits, key=lambda c: (c.get("popularity") or 0, c.get("votes") or 0), reverse=True)[:10]
     featured = ('<section class="kn-sec"><h2>Відомі роботи</h2><div class="kn-row kn-person-row">'
                 + "".join(credit_card(c) for c in popular) + '</div></section>') if popular else ""
-    t = t if t in ("all", "movie", "series") else "all"
-    filtered = [c for c in credits if t == "all" or c["kind"] == t]
+    t = t if t in dict(KINDS) else "all"
+    if t == "anime":                                     # «Відомі роботи» не фільтруються — під «Аніме» вони зайві
+        featured = ""
+    filtered = [c for c in credits if t == "all" or (c.get("anime") if t == "anime" else c["kind"] == t)]
     s = s if s in ("new", "rating") else "new"
     if s == "rating":                                  # сортуємо за тим самим числом, що на картці
         filtered = kino_imdb.apply(filtered)

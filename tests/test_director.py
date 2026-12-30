@@ -171,7 +171,7 @@ class CacheTests(Base):
 
     def test_info_and_person_read_the_new_keys(self):
         self.cache("movie:42:6", tm(tid=42, directors=[NOLAN]))
-        self.cache("person:525:3", {"id": 525, "name": "Нолан"})
+        self.cache("person:525:4", {"id": 525, "name": "Нолан"})
         offline = AsyncMock(return_value=None)
         with patch.object(kinotmdb, "_get", offline), patch.object(kino, "TMDB_TOKEN", "t"):
             import asyncio

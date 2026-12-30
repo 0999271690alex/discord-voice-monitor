@@ -120,7 +120,7 @@ def main() -> None:
     if m:
         if "kn-rail" not in old:
             fails.append("GET /kino: нема меню (kn-rail)")
-        new_pages = ["/kino", "/kino/catalog", "/kino/catalog?t=series&s=az", "/kino/catalog?t=movie", "/kino/seeds", "/kino/seeds?s=soon", "/kino/find", "/kino/find?q=дюна",
+        new_pages = ["/kino", "/kino/catalog", "/kino/catalog?t=series&s=az", "/kino/catalog?t=movie", "/kino/catalog?t=anime", "/kino/genre/28?kind=anime", "/kino/seeds", "/kino/seeds?s=soon", "/kino/find", "/kino/find?q=дюна",
                      "/kino/api/find?q=дюна", "/kino/t/movie/693134", "/kino/history", "/kino/quality", "/kino/guide", "/kino/manage",
                      "/kino/fav", "/kino/fav?t=all", "/kino/fav?t=others", "/kino/rating", "/kino/rating?p=month", "/kino/rating?p=all", "/kino/history?who=all", "/kino/wish", "/kino/later"]
         if iid:

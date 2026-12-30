@@ -129,7 +129,9 @@ async def _collections(guild_id: int, sem, client) -> list[dict]:
         return {"key": key, "title": title, "items": None if data is None else data.get("results", []),
                 "trakt": bool(data and data.get("trakt")), "genre": ROW_GENRE.get(key)}
 
-    sections = await asyncio.gather(*(one(*entry) for entry in COLLECTIONS))
+    # Популярне аніме (фільми й серіали разом) — та сама добірка, що на першій сторінці «Усі»
+    sections, anime = await asyncio.gather(asyncio.gather(*(one(*entry) for entry in COLLECTIONS)),
+                                           genre_page(guild_id, 16, "anime", "popular", 1))
     shown: set = set()
     rows = core.db.q("SELECT id, kind, tmdb_id, state FROM kino_items WHERE guild_id=? AND state!='removed' "
                      "AND tmdb_id IS NOT NULL ORDER BY CASE WHEN state='ready' THEN 0 "
@@ -172,7 +174,10 @@ async def _collections(guild_id: int, sem, client) -> list[dict]:
                           "rating": round(rating, 1) if isinstance(rating, (int, float)) and 0 < rating <= 10 else None,
                           "iid": owned["id"] if owned else None, "state": owned["state"] if owned else None})
         section["items"] = items[:MAX_ITEMS] if section["trakt"] else items
-    return sections
+    row = {"key": "anime", "title": "Аніме", "trakt": False, "genre": None,      # items уже готові картки
+           "items": None if anime["items"] is None else anime["items"][:MAX_ITEMS]}
+    after = next(i for i, s in enumerate(sections) if s["key"] == "series") + 1    # поруч із «Серіалами»
+    return [*sections[:after], row, *sections[after:]]
 
 
 # ── Сторінка жанру (/kino/genre/{id}) ──
@@ -206,7 +211,7 @@ NO_REGION_GENRES = {16}
 ROW_GENRE = {"action": 28, "comedy": 35, "drama": 18, "animation": 16}
 SORTS = (("popular", "Популярні"), ("new", "Новинки"), ("top", "Найкращі"))
 SORT_KEYS = tuple(k for k, _ in SORTS)
-KINDS = (("movie", "Фільми"), ("tv", "Серіали"))
+KINDS = (("movie", "Фільми"), ("tv", "Серіали"), ("anime", "Аніме"))
 MAX_PAGE = 20
 GENRE_TTL = 12 * 60 * 60
 
@@ -223,7 +228,7 @@ def parse_genre_args(gid, kind, sort, page) -> tuple[int, str, str, int] | None:
     """Перевіряє параметри сторінки жанру. None — невідомий жанр; решту нормалізуємо до дозволених значень."""
     if not isinstance(gid, int) or isinstance(gid, bool) or gid not in GENRE_BY_ID:
         return None
-    kind = kind if kind in ("movie", "tv") else "movie"
+    kind = kind if kind in ("movie", "tv", "anime") else "movie"
     if kind == "tv" and not has_tv(gid):
         kind = "movie"
     sort = sort if sort in SORT_KEYS else "popular"
@@ -250,6 +255,16 @@ def genre_params(gid: int, kind: str, sort: str, page: int, today: str) -> dict:
     return p
 
 
+def anime_params(gid: int, kind: str, sort: str, page: int, today: str) -> dict:
+    """Аніме в жанрі: анімація + жанр сторінки, мова оригіналу — японська (та сама ознака, що kinotmdb.is_anime)."""
+    p = genre_params(gid, kind, sort, page, today)
+    p.pop("region", None)                                   # український прокат аніме майже не охоплює
+    genre = p["with_genres"]
+    p["with_genres"] = "16" if genre == "16" else f"16,{genre}"
+    p["with_original_language"] = "ja"
+    return p
+
+
 async def _fetch_genre(client, path: str, params: dict) -> dict | None:
     data = await kinotmdb._get(client, path, language="uk-UA", **params)
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):
@@ -259,15 +274,22 @@ async def _fetch_genre(client, path: str, params: dict) -> dict | None:
 
 
 async def genre_page(guild_id: int, gid: int, kind: str, sort: str, page: int) -> dict:
-    """{"items": [...]|None (None — TMDB недоступний), "more": bool, "pages": int, "nokey": bool}. Аргументи вже пройшли parse_genre_args."""
+    """{"items": [...]|None (None — TMDB недоступний), "more": bool, "pages": int, "nokey": bool}. Аргументи вже пройшли parse_genre_args.
+    kind="anime" — аніме-фільми й аніме-серіали разом: дві сторінки TMDB, злиті за обраним сортуванням."""
     if not kino.TMDB_TOKEN:
         return {"items": None, "more": False, "pages": 1, "nokey": True}
     today = dt.date.today().isoformat()
-    key = f"genre:v2:{kind}:{gid}:{sort}:{page}"          # «Новинки» оновлюються з TTL (12 год), без дати в ключі
-    path = "/discover/movie" if kind == "movie" else "/discover/tv"
-    params = genre_params(gid, kind, sort, page, today)
-    data = await kinotmdb._cached(key, GENRE_TTL, lambda c: _fetch_genre(c, path, params))
-    if data is None:
+    parts = [kind] if kind != "anime" else ["movie", "tv"] if has_tv(gid) else ["movie"]
+
+    async def load(part):
+        # «Новинки» оновлюються з TTL (12 год), без дати в ключі
+        key = f"genre:v2:{'anime-' if kind == 'anime' else ''}{part}:{gid}:{sort}:{page}"
+        path = "/discover/movie" if part == "movie" else "/discover/tv"
+        params = (anime_params if kind == "anime" else genre_params)(gid, part, sort, page, today)
+        return await kinotmdb._cached(key, GENRE_TTL, lambda c: _fetch_genre(c, path, params))
+
+    got = [(part, data) for part, data in zip(parts, await asyncio.gather(*(load(p) for p in parts))) if data is not None]
+    if not got:
         return {"items": None, "more": False, "pages": 1, "nokey": False}
     rows = core.db.q("SELECT id, kind, tmdb_id, state FROM kino_items WHERE guild_id=? AND state!='removed' "
                      "AND tmdb_id IS NOT NULL ORDER BY CASE WHEN state='ready' THEN 0 "
@@ -275,25 +297,33 @@ async def genre_page(guild_id: int, gid: int, kind: str, sort: str, page: int) -
     ours = {}
     for row in rows:
         ours.setdefault((row["kind"] or "movie", row["tmdb_id"]), row)
-    item_kind = "movie" if kind == "movie" else "series"
+    raw = [(part, r) for part, data in got for r in data.get("results", [])]
+    if len(got) > 1:                                        # фільми й серіали — в одному порядку
+        def order(pair):
+            part, r = pair if isinstance(pair[1], dict) else (pair[0], {})
+            value = (r.get("release_date" if part == "movie" else "first_air_date") if sort == "new"
+                     else r.get("vote_average" if sort == "top" else "popularity"))
+            return str(value or "") if sort == "new" else value if isinstance(value, (int, float)) else 0
+        raw.sort(key=order, reverse=True)
     items, seen = [], set()
-    for r in data.get("results", []):
-        if not isinstance(r, dict) or not isinstance(r.get("id"), int) or r["id"] <= 0 or r["id"] in seen:
+    for part, r in raw:
+        item_kind = "movie" if part == "movie" else "series"
+        if not isinstance(r, dict) or not isinstance(r.get("id"), int) or r["id"] <= 0 or (item_kind, r["id"]) in seen:
             continue
         poster_path = r.get("poster_path")
         if not isinstance(poster_path, str) or not poster_path.startswith("/") or "/" in poster_path[1:]:
             continue
-        title = (r.get("name") if kind == "tv" else r.get("title")) or r.get("original_name") or r.get("original_title")
+        title = (r.get("name") if part == "tv" else r.get("title")) or r.get("original_name") or r.get("original_title")
         if not isinstance(title, str) or not title.strip():
             continue
-        seen.add(r["id"])
+        seen.add((item_kind, r["id"]))
         owned = ours.get((item_kind, r["id"]))
         rating = r.get("vote_average")
-        date = r.get("first_air_date") if kind == "tv" else r.get("release_date")
+        date = r.get("first_air_date") if part == "tv" else r.get("release_date")
         items.append({"id": r["id"], "kind": item_kind, "title": title.strip(),
                       "year": kinotmdb._year(date) if isinstance(date, str) else None,
                       "poster": kinotmdb.IMG + "w342" + poster_path,
                       "rating": round(rating, 1) if isinstance(rating, (int, float)) and 0 < rating <= 10 else None,
                       "iid": owned["id"] if owned else None, "state": owned["state"] if owned else None})
-    pages = max(1, min(data.get("total_pages") or 1, MAX_PAGE))
+    pages = max(1, min(max(data.get("total_pages") or 1 for _, data in got), MAX_PAGE))
     return {"items": items, "more": page < pages, "pages": pages, "nokey": False}

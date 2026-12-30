@@ -66,6 +66,80 @@ async def _cached(key: str, ttl: int, fetch) -> dict | None:
         return data
 
 
+# ─── Аніме: анімація (жанр 16) з японською мовою оригіналу ───
+ANIME_GENRE = 16
+ANIME_LANG = "ja"
+ANIME_TTL = 30 * 86400          # жанр і мова оригіналу не змінюються
+ANIME_RETRY = 3600              # TMDB не віддав запис — не смикаємо його на кожній сторінці
+ANIME_WAIT = 2.5                # скільки сторінка чекає на перевірку бібліотеки; далі — доробиться у фоні
+_anime_retry: dict[tuple, float] = {}
+_anime_task: asyncio.Task | None = None
+
+
+def is_anime(genre_ids, original_language) -> bool:
+    """Єдина перевірка «це аніме?» для всього кінозалу."""
+    return original_language == ANIME_LANG and ANIME_GENRE in (genre_ids or ())
+
+
+def anime_known(pairs) -> dict[tuple, bool]:
+    """{(kind, tmdb_id): чи аніме} — лише з кешу, без мережі. Невідомих у відповіді нема."""
+    keys = {f"anime:{kind}:{tid}": (kind, tid) for kind, tid in pairs}
+    names, out = list(keys), {}
+    for i in range(0, len(names), 500):
+        chunk = names[i:i + 500]
+        for row in core.db.q("SELECT key, data FROM kino_tmdb WHERE key IN (%s)" % ",".join("?" * len(chunk)), tuple(chunk)):
+            try:
+                data = json.loads(row["data"])
+                out[keys[row["key"]]] = is_anime(data.get("genre_ids"), data.get("lang"))
+            except (ValueError, AttributeError, TypeError):
+                continue
+    return out
+
+
+async def _fetch_anime(c: httpx.AsyncClient, kind: str, tid: int) -> dict | None:
+    data = await _get(c, f"/{'tv' if kind == 'series' else 'movie'}/{tid}")
+    if not isinstance(data, dict) or data.get("id") != tid:
+        return None
+    return {"genre_ids": [g["id"] for g in data.get("genres") or [] if isinstance(g, dict) and isinstance(g.get("id"), int)],
+            "lang": data.get("original_language") or ""}
+
+
+async def _anime_fill(pairs: list) -> None:
+    sem = asyncio.Semaphore(8)
+
+    async def one(kind, tid):
+        async with sem:
+            try:
+                data = await _cached(f"anime:{kind}:{tid}", ANIME_TTL, lambda c: _fetch_anime(c, kind, tid))
+            except Exception:      # фонова перевірка не має валити сторінку
+                core.log.warning("kino: не вдалося перевірити, чи аніме %s:%s", kind, tid, exc_info=True)
+                data = None
+            if data is None:
+                _anime_retry[(kind, tid)] = time.time() + ANIME_RETRY
+
+    await asyncio.gather(*(one(*p) for p in pairs))
+
+
+async def anime_ids(pairs, wait: float = ANIME_WAIT) -> tuple[set, bool]:
+    """(які з (kind, tmdb_id) — аніме, чи ще триває перевірка). Невідомі шукаємо в TMDB однією фоновою задачею
+    і чекаємо на неї не довше за wait секунд."""
+    global _anime_task
+    pairs = set(pairs)
+    known = anime_known(pairs)
+    now = time.time()
+    missing = [p for p in pairs if p not in known and _anime_retry.get(p, 0) <= now]
+    pending = False
+    if missing and kino.TMDB_TOKEN:
+        if _anime_task is None or _anime_task.done():
+            _anime_task = asyncio.create_task(_anime_fill(missing))
+        if wait > 0:
+            await asyncio.wait({_anime_task}, timeout=wait)       # задачу не скасовуємо — вона доробить сама
+            known = anime_known(pairs)
+        # задача могла бути чужою (інший набір записів) — тоді наші невідомі перевіримо наступним заходом
+        pending = any(p not in known and _anime_retry.get(p, 0) <= time.time() for p in missing)
+    return {p for p, yes in known.items() if yes}, pending
+
+
 def _year(d: str | None) -> int | None:
     return int(d[:4]) if d and d[:4].isdigit() else None
 
@@ -213,7 +287,8 @@ def _person_work(r) -> dict | None:
             "year": _year(date), "date": date,
             "poster": IMG + "w342" + poster if isinstance(poster, str) and poster.startswith("/") else None,
             "rating": r.get("vote_average") or 0, "votes": r.get("vote_count") or 0,
-            "role": "", "popularity": r.get("popularity") or 0}
+            "role": "", "popularity": r.get("popularity") or 0,
+            "anime": is_anime(genres, r.get("original_language"))}
 
 
 def _newest_first(works) -> list[dict]:
@@ -281,7 +356,7 @@ async def person(tid: int) -> dict | None:
     """Профіль і фільмографія людини з TMDB з кешем та резервною мовою."""
     if not kino.TMDB_TOKEN or not isinstance(tid, int) or isinstance(tid, bool) or tid <= 0:
         return None
-    return await _cached(f"person:{tid}:3", TTL_SEASON, lambda c: _fetch_person(c, tid))
+    return await _cached(f"person:{tid}:4", TTL_SEASON, lambda c: _fetch_person(c, tid))
 
 
 async def collection(tid: int, with_self: bool = False) -> tuple[list[dict], bool]:

@@ -41,7 +41,8 @@ class DiscoverTests(unittest.TestCase):
             sections = asyncio.run(module.collections(123))
         self.assertEqual(db.args, (123,))
         by = {s["key"]: s for s in sections}
-        self.assertEqual(len(sections), 11)
+        self.assertEqual(len(sections), 12)
+        self.assertEqual([s["key"] for s in sections][9:11], ["series", "anime"])
         self.assertIsNone(by["top"]["items"])
         movie = by["new"]["items"]
         self.assertEqual(len(movie), 1)

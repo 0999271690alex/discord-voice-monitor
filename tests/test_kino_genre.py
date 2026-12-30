@@ -179,6 +179,22 @@ class GenreTests(unittest.TestCase):
             for k in (() if gid in self.d.NO_REGION_GENRES else ("region",)) + ("sort_by", "vote_count.gte", "vote_average.gte", "with_genres"):
                 self.assertEqual(str(gp[k]), str(params[k]), (key, k))
 
+    def test_anime_kind_merges_movies_and_series(self):
+        calls = []
+        d = load_discover({"results": [dict(r, name="Назва") for r in ROWS["results"]], "total_pages": 3}, calls)
+        self.assertEqual(d.parse_genre_args(28, "anime", "new", 1), (28, "anime", "new", 1))
+        res = asyncio.run(d.genre_page(1, 28, "anime", "popular", 1))
+        self.assertEqual({i["kind"] for i in res["items"]}, {"movie", "series"})
+        sent = {path: p for path, p in (c for c in calls if c[0] != "cache")}
+        self.assertEqual(sent["/discover/movie"]["with_genres"], "16,28")
+        self.assertEqual(sent["/discover/tv"]["with_genres"], "16,10759")
+        self.assertEqual(sent["/discover/tv"]["with_original_language"], "ja")
+        self.assertNotIn("region", sent["/discover/movie"])
+        self.assertEqual(d.anime_params(16, "movie", "top", 1, "2026-12-30")["with_genres"], "16")
+        only = []
+        asyncio.run(load_discover(ROWS, only).genre_page(1, 27, "anime", "popular", 1))      # жахів у серіалів нема
+        self.assertEqual([c[0] for c in only if c[0] != "cache"], ["/discover/movie"])
+
     def test_tv_merged_labels(self):
         for gid, g in self.d.GENRE_BY_ID.items():
             if g[3] in (10759, 10765):

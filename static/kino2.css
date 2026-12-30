@@ -964,6 +964,7 @@ html.tv .kn-end { margin: 18px 0 0; text-align: center; font-size: 14px; color: 
 html.tv .kn-pills.kn-row { margin-bottom: 14px; padding: 4px 0; overflow: hidden; }
 html.tv .kn-pills.kn-row a { -webkit-flex: none; flex: none; margin-right: 10px; }
 html.tv .kn-sh { margin-bottom: 14px; }
+html.tv .kn-cath .kn-seg > a { min-width: 0; }      /* чотири типи + три сортування мають стояти в один рядок */
 html.tv .kn-sh3 { margin: 18px 0 8px; font-size: 16px; font-weight: 700; color: var(--text-2, #c4beb2); }
 
 /* рядки-списки (Рейтинг роздач, «Додати», «Скоро зникнуть»): ті самі, що в історії */
