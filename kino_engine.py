@@ -616,6 +616,8 @@ async def _add(db, gid: int, uid: int, src: dict, tmdb: dict | None = None) -> i
     if tmdb is None:
         async with httpx.AsyncClient() as c:
             tmdb = await find_tmdb(release, c)
+        if not tmdb:
+            tmdb = await find_by_page(db, src.get("src"), release)
     title, year = guess_title(release)
     if tmdb:
         title, year = tmdb["title"], tmdb.get("year") or year
@@ -1259,6 +1261,23 @@ async def seed_meta(db, tid: str | None, title: str) -> dict:
         d["retry_at"] = time.time() + SEED_META_RETRY
     db.set_meta(key, json.dumps(d, ensure_ascii=False))
     return d
+
+
+async def find_by_page(db, src: str | None, release: str) -> dict | None:
+    """TMDB за сторінкою Толоки (код IMDb) — коли пошук за назвою нічого не дав: у Толоки своя назва, а рік — цього сезону.
+    Назву й рік лишаємо з роздачі: інакше новий сезон не стане в одну картку зі старими (вони групуються за назвою)."""
+    tid = kino.toloka_id(src)
+    if not tid:
+        return None
+    try:
+        tm = (await asyncio.wait_for(seed_meta(db, str(tid), release), 20)).get("tmdb")
+    except Exception as e:  # noqa: BLE001 — без картки TMDB запис усе одно додаємо
+        log.warning("kino: TMDB за сторінкою t%s: %s", tid, e or type(e).__name__)
+        return None
+    if not tm or not tm.get("id") or (tm.get("kind") != "series" and kino.parse_release(release)["series"]):
+        return None
+    title, year = guess_title(release)
+    return {**tm, "title": title, "year": year}
 
 
 def seed_film(meta: dict | None, tid: str | None, release: str) -> dict:

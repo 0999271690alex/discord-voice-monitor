@@ -5675,6 +5675,10 @@ async def kino_start(inter: discord.Interaction, *, title: str, year: int | None
             tmdb = await kino_engine.find_tmdb(release, c)
         if tmdb:
             title, year = tmdb["title"], tmdb.get("year") or year
+        else:                                    # за сторінкою Толоки: назву, рік і вид лишаємо, як вибрала людина
+            tmdb = await kino_engine.find_by_page(db, src, release)
+            if tmdb and tmdb["kind"] != kind:
+                tmdb = None
     iid = db.x("INSERT INTO kino_items(guild_id, title, year, kind, tmdb_id, poster, overview, release, size, added_by,"
                " ts, state, src, voices) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (g.id, title, year, kind, (tmdb or {}).get("id"), (tmdb or {}).get("poster"),
