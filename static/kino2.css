@@ -29,6 +29,9 @@ main.knm { max-width: none; padding: 0; }
 .kn { display: flex; align-items: stretch; min-height: 100vh; }
 .kn-main { flex: 1; min-width: 0; padding: 0 48px 64px; }
 .kn-rail { width: 84px; flex: none; position: sticky; top: 0; height: 100vh; z-index: 45; }   /* над кнопкою «Жанри» (40) і випадними списками (40), під пошуком (60) */
+/* без системного блакитного квадрата при натисканні; замість нього кнопка трохи тьмяніє */
+.kn-rail { -webkit-tap-highlight-color: transparent; }
+html:not(.tv) .kn-rail .kn-i:active { opacity: .65; }
 .kn-rin { position: absolute; left: 0; top: 0; bottom: 0; width: 84px; background: var(--kn-rail);
   display: flex; flex-direction: column; gap: 8px; padding: 18px 14px; box-sizing: border-box;
   transition: width .18s ease-out, box-shadow .18s; }
