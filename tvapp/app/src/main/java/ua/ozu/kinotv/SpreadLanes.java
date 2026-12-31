@@ -32,6 +32,8 @@ final class SpreadLanes {
     private final Map<InetAddress, Way> known = new HashMap<>();
     private List<InetAddress> addresses = Collections.emptyList();
     private long resolved, offUntil;
+    private final Backoff backoff = new Backoff();         // паузи 15 → 30 → 60 с
+    private boolean retry;
 
     SpreadLanes(OkHttpClient base, String host) {
         this.base = base;
@@ -98,6 +100,10 @@ final class SpreadLanes {
     synchronized List<Spread.Lane> lanes(Request request) {
         long now = System.nanoTime() / 1_000_000;
         if (!Spread.ON || !request.url().isHttps() || !request.url().host().equals(host) || now < offUntil) return null;
+        if (retry) {                              // пауза минула — пробуємо всі входи, а не лише ті, що вже «відпочили»
+            retry = false;
+            for (Way w : known.values()) w.downUntil = 0;
+        }
         try {
             for (Proxy p : ProxySelector.getDefault().select(URI.create("https://" + host + "/")))
                 if (p.type() != Proxy.Type.DIRECT) return null;
@@ -121,6 +127,11 @@ final class SpreadLanes {
         return out.size() >= 2 ? out : null;
     }
 
+    /** Шматок кількома входами дійшов до кінця. */
+    synchronized void worked() {
+        backoff.succeeded(System.nanoTime() / 1_000_000);
+    }
+
     /** Запам'ятати, як адреси впорались із шматком. */
     synchronized void keep(List<Spread.Lane> used) {
         for (Spread.Lane s : used) {
@@ -132,7 +143,11 @@ final class SpreadLanes {
 
     /** Не вийшло: деякий час качаємо, як раніше. Сервер без Range — надовго. */
     synchronized void failed(IOException why) {
-        offUntil = System.nanoTime() / 1_000_000 + (why instanceof Spread.NoRange ? 30 * 60_000 : 60_000);
+        long now = System.nanoTime() / 1_000_000;
+        if (why instanceof Spread.NoRange || now >= offUntil) {   // друга відмова під час паузи — та сама заминка
+            offUntil = why instanceof Spread.NoRange ? now + 30 * 60_000 : backoff.failed(now);
+            retry = true;
+        }
         resolved = 0;
     }
 

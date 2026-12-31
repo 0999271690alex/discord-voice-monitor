@@ -4,12 +4,11 @@
 <merge xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
-    <!-- Центр — над нижньою панеллю, а не посередині екрана -->
+    <!-- Рівно посередині екрана; нижня панель сюди не дістає -->
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:layout_marginBottom="@dimen/kino_center_lift"
         android:gravity="center_vertical"
         android:layoutDirection="ltr"
         android:orientation="horizontal">

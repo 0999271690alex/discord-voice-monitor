@@ -362,6 +362,7 @@ final class SlowGuard {
             if (got < 0) return C.RESULT_END_OF_INPUT;
             if (left != C.LENGTH_UNSET) left -= got;
             if (many == null) count(got);                     // з кількох адрес рахуємо, щойно прийшло з мережі
+            if (many != null && left == 0) spread.worked();
             bytesTransferred(got);
             return got;
         }
