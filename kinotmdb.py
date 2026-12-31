@@ -799,23 +799,6 @@ def cast(tm: dict | None) -> str:
             f'Уся знімальна група й акторський склад ↗</a></p></section>')
 
 
-def similar(tm: dict | None, ours: dict[int, int]) -> str:
-    """«Схоже на це»: якщо вже є в кінозалі — дивимось у нас, інакше — наша сторінка фільму (/kino/t/…)."""
-    if not tm or not tm.get("similar"):
-        return ""
-    li = []
-    for r in tm["similar"]:
-        name = esc(r["title"]) + (f" ({r['year']})" if r.get("year") else "")
-        if r["id"] in ours:
-            href, attrs, badge = f"/kino/{ours[r['id']]}", "", '<span class="k-have">▶ є в кінозалі</span>'
-        else:
-            href = f"/kino/t/{'series' if r['kind'] == 'series' else 'movie'}/{r['id']}"   # наша сторінка, не TMDB
-            attrs, badge = "", ""
-        li.append(f'<li><a href="{esc(href)}"{attrs}><img src="{esc(r["poster"])}" alt="" loading="lazy" decoding="async">'
-                  f'<span>{name}</span>{badge}</a></li>')
-    return f'<section class="card"><h2>Схоже на це</h2><ul class="k-sim">{"".join(li)}</ul></section>'
-
-
 async def _cached_with(c: httpx.AsyncClient, key: str, ttl: int, fetch) -> dict | None:
     """Як _cached, але з готовим клієнтом (один на всю добірку замість нового на кожен запит)."""
     row = core.db.q("SELECT data, ts FROM kino_tmdb WHERE key=?", (key,))

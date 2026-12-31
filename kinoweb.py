@@ -823,12 +823,10 @@ async def kino_seed_page(request: Request, h: str):
                   'трохи відставати, а деякі файли не підуть зовсім. У кінозалі все перевірено й готово заздалегідь.</p></details></section>')
     else:
         player = ""
-    ours = {r["tmdb_id"]: r["id"] for r in core.db.q(
-        "SELECT tmdb_id, id FROM kino_items WHERE state='ready' AND tmdb_id IS NOT NULL")}
     yt = (tm or {}).get("trailer") or ((x.get("meta") or {}).get("toloka") or {}).get("trailer")
     extra = kinotmdb.trailer({"trailer": yt} if yt else None)
     if kinonew.on_tv():
-        extra += kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
+        extra += kinotmdb.cast(tm)                       # «Схожі» картками додає kinonew: тут з них лишився б мертвий текст
     elif tm:                                             # сайт: ті самі «Актори» й «Схожі», що на сторінці фільму
         series = it["kind"] == "series"
         have = {(r["kind"], r["tmdb_id"]): r["id"] for r in core.db.q(
@@ -1373,8 +1371,6 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         ep_html = kinotmdb.episode_block(cur, ep_label(f, n), done(iid, n), auto)
     if len(every) > 1 or it["kind"] == "series":
         eps = seasons_html(every, tm_eps, iid, n, done, csrf_token(request))
-    ours = {r["tmdb_id"]: r["id"] for r in core.db.q(
-        "SELECT id, tmdb_id FROM kino_items WHERE guild_id=? AND state='ready' AND tmdb_id IS NOT NULL", (W.guild_id(),))}
 
     who_rows = []
     for w in watchers(iid, n if it["kind"] == "series" else None):
@@ -1416,7 +1412,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
     if light:
         note += (f'<div class="k-note">⚠️ А це ще й 4K — найпевніше, гальмуватиме. '
                  f'<a href="/kino/{light["id"]}">Дивитись&nbsp;у&nbsp;{version_quality(light)}</a></div>')
-    extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm) + kinotmdb.similar(tm, ours)
+    extra = kinotmdb.trailer(tm) + kinotmdb.cast(tm)
     qual = await item_quality(it, f, n)
     hold = (it["hash"] and core.db.meta(f"seedhold:{it['hash']}") == "1")
     fran = ""

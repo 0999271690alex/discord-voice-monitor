@@ -165,7 +165,7 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     res.setAttribute('aria-busy', 'true');
     fetch('/kino/api/find?q=' + encodeURIComponent(v), { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
-      .then(function (j) { if (my === seq) { res.innerHTML = j.html || ''; res.removeAttribute('aria-busy'); } })
+      .then(function (j) { if (my === seq) { res.innerHTML = j.html || ''; res.scrollTop = 0; res.removeAttribute('aria-busy'); } })
       .catch(function () { if (my === seq) res.innerHTML = '<p class="kn-hint">Пошук не відповідає — спробуй ще раз.</p>'; });
   }
   window.knOpenKbd = openSearch;
@@ -922,6 +922,13 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
         if (er0.top < lr.top + 8) L.scrollTop -= lr.top + 8 - er0.top;
         else if (er0.bottom > lr.bottom - 8) L.scrollTop += er0.bottom - lr.bottom + 8;
       }
+      var res = el.closest('.kn-res');                    // колонка результатів пошуку: гортається за фокусом
+      if (res && res.scrollHeight > res.clientHeight + 2) {
+        var sr = res.getBoundingClientRect(), es = el.getBoundingClientRect();
+        if (el === items(res)[0]) res.scrollTop = 0;      // перший — разом із заголовком групи
+        else if (es.top < sr.top + 8) res.scrollTop -= sr.top + 8 - es.top;
+        else if (es.bottom > sr.bottom - 8) res.scrollTop += es.bottom - sr.bottom + 8;
+      }
       return;
     }
     var row = el.closest('.kn-row, .kn-tabs, .kn-lrow');    // полиця, що гортається вбік: фокус ≥ 48 px від країв
@@ -933,10 +940,10 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     var r = el.getBoundingClientRect(), abs = r.top + window.pageYOffset, H = window.innerHeight;
     if (window.pageYOffset > 0 && !row) {                                           // уже внизу й крок ←/→ у останньому рядку — лишаємось внизу
       var lt = lastTarget();
-      if (lt && Math.abs(lt.getBoundingClientRect().top + window.pageYOffset - abs) < 8) { scrollToY(maxY()); return; }
+      if (lt && abs - maxY() >= TOP && Math.abs(lt.getBoundingClientRect().top + window.pageYOffset - abs) < 8) { scrollToY(maxY()); return; }
     }
     if (abs < H * 0.5 || abs + r.height < H * 0.62 || abs + r.height <= H - 8) { scrollToY(0); return; }       // перший екран — завжди з верху (видно меню)
-    if (el === lastTarget()) { scrollToY(maxY()); return; }                          // найнижчий: щоб було видно «Це все»
+    if (el === lastTarget() && abs - maxY() >= TOP) { scrollToY(maxY()); return; }   // найнижчий: щоб було видно «Це все»; під вкладками довгий текст — тоді ні, бо вкладка поїхала б за екран
     if (r.top < TOP) scrollToY(abs - TOP);
     else if (r.bottom > H - BOTTOM) scrollToY(abs + Math.min(r.height, H - TOP - BOTTOM) - H + BOTTOM);
   }
@@ -1014,6 +1021,9 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     if (zone === main) {
       var far = next && next.knGap > window.innerHeight * 0.8;
       if (dir === 'U') {
+        // прогорнули довгий текст і фокус лишився вгорі за екраном: ↑ вертає потроху, а не стрибком
+        if (window.pageYOffset > 0 && cur.getBoundingClientRect().bottom < TOP &&
+            (!next || next.getBoundingClientRect().bottom < TOP)) { scrollToY(window.pageYOffset - window.innerHeight * 0.4); return; }
         if (!next) { colX = null; go(navTarget()); return; }          // з верху сторінки — у смугу меню
         if (far && next.getBoundingClientRect().bottom < TOP && window.pageYOffset > 0) {
           scrollToY(window.pageYOffset - window.innerHeight * 0.4); return;   // довгий текст між кнопками
@@ -1066,6 +1076,8 @@ if (window.NodeList && !NodeList.prototype.forEach) NodeList.prototype.forEach =
     }
     var d = document.querySelector('details.kn-more[open], details.kn-dots[open]');
     if (d) { d.open = false; focusEl(d.querySelector('summary')); return true; }
+    var gm = document.querySelector('.kn-gm.kn-open'), gb = gm && gm.querySelector('.kn-gb');   // «Жанри» на Добірках
+    if (gb) { gm.classList.remove('kn-open'); gb.setAttribute('aria-expanded', 'false'); focusEl(gb); return true; }
     var tr = document.getElementById('kntrbox'), trx = document.getElementById('kntrx');
     if (tr && !tr.hidden && trx) { trx.click(); return true; }
     var a = document.activeElement, inRail = !!(a && a.closest && a.closest('.kn-rail')), st = firstMain();

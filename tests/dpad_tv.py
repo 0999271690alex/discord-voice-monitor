@@ -1160,45 +1160,30 @@ def check_film_ui(R: Run, ids: dict) -> list[str]:
             P.append(f"порядок вкладок за → : {seq}")
         for _ in range(6):
             R.press("ArrowLeft")
-        # Блок ловить фокус, лише коли є що гортати (scrlMark). Короткий «Про»: ↓ з вкладки гортає сторінку, увесь текст видно
+        # Вкладки без власної прокрутки: довгий текст гортає всю сторінку, ↑ вертає назад
         R.press("ArrowRight")
-        SCRL = "(function(){var e=document.querySelector('#knpane-%s .kn-scrl'), r=e.getBoundingClientRect(); return {over: e.scrollHeight - e.clientHeight, foc: e.getAttribute('tabindex') === '0', t: r.top, b: r.bottom, st: e.scrollTop}})()"
-        s = R.c.ev(SCRL % "about")
-        if s["over"] > 2:
-            P.append(f"короткий опис «Про» не вміщається у блок ({s['over']} px сховано)")
-        if s["foc"]:
-            P.append("короткий блок «Про» ловить фокус, хоч гортати нічого")
-        for _ in range(3):
-            n = R.press("ArrowDown")
-        s, m = R.c.ev(SCRL % "about"), R.m()
-        if not n or "kn-tab" not in n["cls"] or s["t"] < 0 or s["b"] > m["ih"]:
-            P.append(f"короткий «Про» після ↓ не видно повністю: top={s['t']:.0f} bottom={s['b']:.0f}, фокус {fmt(n)}")
-        # Довгий «Про»: ↓ з вкладки → блок, ↓ гортає його до кінця
-        R.c.ev("(function(){var e=document.querySelector('#knpane-about .kn-scrl'); for (var i = 0; i < 30; i++) { var p = document.createElement('p'); p.textContent = 'Рядок довгого опису ' + i; e.appendChild(p); } window.knScrlRefresh();})()")
+        if R.c.ev("document.querySelectorAll('.kn-pane .kn-scrl').length"):
+            P.append("у вкладках лишився блок із власною прокруткою")
+        R.c.ev("(function(){var e=document.querySelector('#knpane-about .kn-tvtext'); for (var i = 0; i < 40; i++) { var p = document.createElement('p'); p.textContent = 'Рядок довгого опису ' + i; e.appendChild(p); }})()")
         R.c.ev("window.__dp.focusSel('.kn-tab[data-tab=about]', 0)")
         R.settle()
-        n = R.press("ArrowDown")
-        if not n or "kn-scrl" not in n["cls"]:
-            P.append(f"↓ з вкладки «Про» не привело до блоку тексту: {fmt(n)}")
-        else:
-            pr = vis_problem(n, R.m())
-            if pr:
-                P.append("блок «Про»: " + pr)
-            R.shot("film-about")
-            for _ in range(20):
-                R.press("ArrowDown")
-            s = R.c.ev(SCRL % "about")
-            if s["st"] < s["over"] - 2:
-                P.append(f"довгий блок «Про» не догортався до кінця: {s['st']} з {s['over']}")
-        # «Хто дивився» й «Журнал» — один блок кожна: ціль фокуса, лише коли текст не вміщається
-        for tab, nm in (("who", "Хто дивився"), ("log", "Журнал")):
-            R.c.ev("window.__dp.focusSel('.kn-tab[data-tab=%s]', 0)" % tab)
-            R.c.ev("document.querySelector('.kn-tab[data-tab=%s]').click()" % tab)
-            R.settle()
-            cnt = R.c.ev("document.querySelectorAll('#knpane-%s a, #knpane-%s button, #knpane-%s [tabindex=\"0\"]').length" % (tab, tab, tab))
-            over = R.c.ev(SCRL % tab)["over"]
-            if cnt != (1 if over > 2 else 0):
-                P.append(f"вкладка «{nm}»: цілей фокуса {cnt}, сховано {over} px тексту (ціль має бути лише там, де є що гортати)")
+        for _ in range(14):
+            R.press("ArrowDown")
+        m = R.m()
+        R.shot("film-about")
+        if m["sy"] + m["ih"] < m["sh"] - 2:
+            P.append(f"довгий «Про» не догортався до кінця: {m['sy']}+{m['ih']} < {m['sh']}")
+        R.press("ArrowUp")
+        m2 = R.m()
+        if not 0 < m2["sy"] < m["sy"]:
+            P.append(f"↑ знизу довгого тексту має вертати потроху: було {m['sy']}, стало {m2['sy']}")
+        for _ in range(14):
+            R.press("ArrowUp")
+            c = R.cur()
+            if c and "kn-tab" not in c["cls"]:
+                break
+        if R.m()["sy"] > 2:
+            P.append(f"↑ не вернув на початок сторінки: scrollY={R.m()['sy']}")
     # сезони: «Чорне дзеркало» має 2 сезони — пілюлі перемикаються від фокуса
     R.load(f"/kino/{ids['Чорне дзеркало']}")
     R.c.ev("window.__dp.focusSel('.kn-tab[data-tab=eps]', 0)")

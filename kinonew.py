@@ -2818,19 +2818,23 @@ async def kino_other_releases(request: Request, iid: int):
 _RE_EMOJI_HEAD = re.compile(r'<(h2|dt)>(?:[^\w\s<&"]{1,3}\s+)')
 
 
-_RE_TVX = [(re.compile(r'<(script|style|form|button|iframe|svg|nav)\b.*?</\1>', re.S), ""), (re.compile(r'<img\b[^>]*>'), ""),
+_RE_TVX = [(re.compile(r'<section class="card k-trailer">.*?</section>', re.S), ""),     # без кнопки лишався порожній заголовок
+           (re.compile(r'<p class="k-castall">.*?</p>', re.S), ""),                        # «Уся знімальна група … ↗» без посилання — мертвий рядок
+           (re.compile(r'<a class="k-qhelp\b.*?</a>', re.S), ""),                        # «що це означає?» без посилання ставало заголовком
+           (re.compile(r'<(script|style|form|button|iframe|svg|nav)\b.*?</\1>', re.S), ""), (re.compile(r'<img\b[^>]*>'), ""),
            (re.compile(r'</?(?:a|details|summary)\b[^>]*>'), "")]
 
 
 def _tvtext(html_: str) -> str:
-    """Для блоку довгого тексту на ТВ: лишаємо лише текст — без кнопок, форм, посилань і картинок (усередині блоку цілей нема)."""
+    """Для тексту вкладки на ТВ: лишаємо лише текст — без кнопок, форм, посилань і картинок."""
     for rx, rep in _RE_TVX:
         html_ = rx.sub(rep, html_)
     return html_
 
 
-def _scrl(html_: str, label: str) -> str:
-    return f'<div class="kn-scrl" tabindex="0" aria-label="{esc(label)}">{html_}</div>'
+def _tvflow(html_: str) -> str:
+    """Текст вкладки на ТВ: без власної прокрутки, пульт гортає всю сторінку."""
+    return f'<div class="kn-tvtext">{html_}</div>'
 
 
 def calm(body: str, bd: str | None = None) -> str:
@@ -3307,11 +3311,12 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
     if not tv and not series:                          # ТВ: вкладка — лише текст; туди «Інші роздачі» ведуть із «⋯»
         qual_h += f'<p><a class="kn-btn kn-ghost" href="/kino/{iid}/releases">Інші роздачі</a></p>'
     log_html, _ = roomlog_html(K.primary_id(iid, n), n)
-    if tv:                                             # ТВ (правило 12): довгі тексти й списки без дій — один блок із прокруткою
-        about = _scrl(_tvtext((f'<p class="kn-lead">{esc(it["overview"])}</p>' if it["overview"] else "")
-                              + extra + f'<p class="kn-cs">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>'), "Про фільм")
-        qual_h, who, log_html = (_scrl(_tvtext(qual_h), "Якість"), _scrl(_tvtext(who), "Хто дивився"),
-                                 _scrl(_tvtext(log_html), "Журнал кімнати"))
+    if tv:                                             # ТВ: вкладки — лише текст, гортається вся сторінка
+        about = _tvflow(_tvtext((f'<p class="kn-lead">{esc(it["overview"])}</p>' if it["overview"] else "")
+                                + extra + f'<p class="kn-cs">Додав(-ла) {esc(W.dirs.name(it["added_by"]))}</p>'))
+        about += similar_section((tm or {}).get("similar") or [], ours, series)   # картками поза текстом: їх можна вибрати пультом
+        qual_h, who, log_html = (_tvflow(_tvtext(qual_h)), _tvflow(_tvtext(who)),
+                                 _tvflow(_tvtext(log_html)))
     tabs.append(("about", "Про серіал" if series else "Про фільм"))
     panes.append(("about", about))
     tabs.append(("quality", "Якість"))
@@ -3942,8 +3947,12 @@ def seed_page(request: Request, x: dict, it: dict, lst: list, *, name: str, tm: 
     q = (qual + warn4k + (f'<p>🎙 Озвучки: {esc(", ".join(voices[:6]))}</p>' if voices else ""))
     who = K.seed_who(h, vids)
     n_who = who.count("<li>")
-    if tv:                                             # ТВ: довгі тексти — блоки з прокруткою; «Деталі» — ще й «Статистика роздач ›»
-        about, q, who = (_scrl(_tvtext(about), "Про фільм"), _scrl(_tvtext(q), "Якість"), _scrl(_tvtext(who), "Хто дивився"))
+    if tv:                                             # ТВ: вкладки — лише текст; «Деталі» — ще й «Статистика роздач ›»
+        about, q, who = (_tvflow(_tvtext(about)), _tvflow(_tvtext(q)), _tvflow(_tvtext(who)))
+        have = {(r["kind"], r["tmdb_id"]): r["id"] for r in core.db.q(
+            "SELECT id, tmdb_id, COALESCE(kind,'movie') AS kind FROM kino_items WHERE guild_id=? AND state='ready' AND tmdb_id IS NOT NULL",
+            (W.guild_id(),))}
+        about += similar_section((tm or {}).get("similar") or [], have, it["kind"] == "series")   # картками: їх можна вибрати пультом
         details += '<p><a class="kn-btn kn-ghost" href="/kino/rating">Статистика роздач ›</a></p>'
     tabs = [("about", "Про фільм"), ("quality", "Якість"), ("who", f"Хто дивився{' · ' + str(n_who) if n_who else ''}"),
             ("details", "Деталі роздачі")]
