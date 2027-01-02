@@ -1766,8 +1766,10 @@ async def _discover_rows(guild_id: int) -> str:
 def _genre_menu(cur: int | None = None, kind: str = "movie") -> str:
     """«Жанри · Бета»: без JS — звичайний список посилань, з JS (клас kn-js) — випадний список під кнопкою."""
     q = f"?kind={kind}" if kind in ("tv", "anime") else ""
-    links = "".join(
-        f'<li><a href="/kino/genre/{g[0]}{q if (kind != "tv" or kino_discover.has_tv(g[0])) else ""}"'
+    anime = kind == "anime" and cur == 16          # «Аніме» — не жанр TMDB, а мультфільми з режимом «аніме»
+    cur = None if anime else cur
+    links = (f'<li><a href="/kino/genre/16?kind=anime"{" aria-current=page" if anime else ""}>Аніме</a></li>') + "".join(
+        f'<li><a href="/kino/genre/{g[0]}{q if (kind != "tv" or kino_discover.has_tv(g[0])) and (kind, g[0]) != ("anime", 16) else ""}"'
         f'{" aria-current=page" if g[0] == cur else ""}>{esc(g[1])}</a></li>' for g in kino_discover.GENRES)
     return ('<div class="kn-gm" data-genres>'
             '<span class="kn-gt" role="heading" aria-level="2">Жанри <span class="kn-beta" role="img" aria-label="бета-версія">Бета</span></span>'
