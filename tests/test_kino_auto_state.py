@@ -67,6 +67,26 @@ class CheckStateTests(unittest.TestCase):
         kino_auto_state.clear_refused(db, [1])
         self.assertIsNone(status())
 
+    def test_title_covered(self):
+        cov = kino_auto_state.title_covered
+        s1 = {(1, 1), (1, 2)}
+        self.assertTrue(cov("Гаррі Поттер (Сезон 1; Серії 1-2) / Harry Potter (Season 1; Episodes 1-2) (2026) 2160p H.265", s1))
+        self.assertFalse(cov("Гаррі Поттер (Сезон 1; Серії 1-3) / Harry Potter (Season 1; Episodes 1-3)", s1))
+        self.assertTrue(cov("Назва (Сезон 1, Серія 2)", s1))
+        s3 = {(3, e) for e in range(1, 12)}
+        self.assertTrue(cov("Монолог травниці (Сезон 3, серії 11 з 12) / Kusuriya (Season 3)", s3))
+        self.assertFalse(cov("Монолог травниці (Сезон 3, серії 12 з 12)", s3))
+        self.assertFalse(cov("Назва (Сезон 2, Серії 1-2)", s1))                 # інший сезон
+        self.assertFalse(cov("Назва (Сезони 1-2, Серії 1-2)", s1))              # кілька сезонів
+        self.assertFalse(cov("Назва (Season 1-2, Episodes 1-2)", s1))
+        self.assertFalse(cov("Назва (Сезон 1, Серії 1-2, 5)", s1))              # незрозумілий перелік
+        for bad in ("Серії 1—8", "Серії 1..8", "Серії 1 та 3", "Серії 1-2; 3-4", "Серії 1-2 / 3-4"):
+            self.assertFalse(cov(f"Назва (Сезон 1, {bad})", s1), bad)
+        self.assertFalse(cov("Назва (Сезон 1—2, Серії 1-2)", s1))
+        self.assertFalse(cov("Назва (Серії 1-2)", s1))                          # сезон не вказаний
+        self.assertFalse(cov("Назва (Сезон 1)", s1))                            # серії не вказані
+        self.assertFalse(cov("Назва (Сезон 1, Серії 1-4)", {(1, 13), (1, 14), (1, 15), (1, 16)}))  # наскрізна нумерація
+
     def test_request_and_try_marks(self):
         db = DB()
         self.assertFalse(kino_auto_state.request_pending(db, "g"))

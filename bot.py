@@ -6740,6 +6740,10 @@ async def kino_auto_new(force: dict[str, str] | None = None) -> None:
                 if force is None and (title == it["release"] or KINO_AUTO_SEEN.get(it["id"]) == title):
                     kino_auto_state.write(db, it["id"], it["src"], title, "unchanged")
                     continue
+                # назва на Толоці буває інша, ніж збережена в нас: якщо всі названі в ній серії вже є, файл не берем
+                if force is None and kino_auto_state.title_covered(title, kino_have_eps(it)):
+                    kino_auto_state.write(db, it["id"], it["src"], title, "have_all")
+                    continue
                 kino_auto_state.write(db, it["id"], it["src"], title, "checking")
                 src = await kino_engine.resolve(it["src"], c)
                 h = kino_engine.torrent_info(src["torrent"])["hash"]

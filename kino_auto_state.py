@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 
 
@@ -30,6 +31,32 @@ def read(db, item_id, source):
     except (TypeError, ValueError):
         row["episodes"] = None
     return row
+
+
+_SEASON = re.compile(r"(?:сезон|season)\s*(\d+)(\s*[-–—−,+&]\s*\d)?", re.I)
+_EPISODES = re.compile(r"(?:сері[їя]|episodes?)\s*(\d+)(?:\s*[-–]\s*(\d+))?(\s*(?:з|із|of)\s+\d+)?", re.I)
+_LIST_END = re.compile(r"\s*(?:$|[)\]|]|/(?!\s*\d))")     # після переліку серій не має бути ще чогось
+
+
+def title_covered(title: str, have: set[tuple[int, int]]) -> bool:
+    """Чи всі серії, названі в заголовку роздачі, у нас уже є (тоді .torrent можна не брати).
+    Лише коли заголовок однозначний: один сезон і прості діапазони. Інакше False — перевіряємо по-старому."""
+    seasons, named = set(), set()
+    for m in _SEASON.finditer(title):
+        if m[2]:
+            return False
+        seasons.add(int(m[1]))
+    for m in _EPISODES.finditer(title):
+        if not _LIST_END.match(title, m.end()):
+            return False
+        first, last = int(m[1]), int(m[2] or m[1])
+        if m[3] and not m[2]:          # «серії 11 з 12» — вийшли 1–11
+            first = 1
+        named.update(range(first, last + 1))
+    if len(seasons) != 1 or not named:
+        return False
+    season = seasons.pop()
+    return all((season, e) in have for e in named)
 
 
 def is_refusal(message: str) -> bool:
