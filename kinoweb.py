@@ -1443,7 +1443,7 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str, so
     cur_s = next((e["key"][0] or 1 for e in every if e["iid"] == iid and e["n"] == n), None)
     groups, tvl = [], []
     for s, eps_s in sorted(by_s.items()):
-        links, seen = [], 0
+        rows, seen = [], 0                            # (номер серії, картка сайту, рядок ТВ)
         for e in eps_s:
             ok = done(e["iid"], e["n"])
             seen += ok
@@ -1455,14 +1455,16 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str, so
                    else '<span class="k-nostill" aria-hidden="true"></span>')
             title = f'<span>{esc(te["name"])}</span>' if te.get("name") else ""
             aired = kinotmdb.date_ua(te.get("date"))       # офіційна дата виходу з TMDB, порожньо — якщо невідома
-            links.append(f'<a class="k-ep2" href="/kino/{e["iid"]}?n={e["n"]}" data-iid="{e["iid"]}" data-n="{e["n"]}" data-sea="{s}"{cur}>'
+            card = (f'<a class="k-ep2" href="/kino/{e["iid"]}?n={e["n"]}" data-iid="{e["iid"]}" data-n="{e["n"]}" data-sea="{s}"{cur}>'
                          f'{img}<b>{esc(num)}{mark}</b>{title}{f"<small>{aired}</small>" if aired else ""}</a>')
-            tvl.append((s, f'<a class="kn-eprow{" kn-cur" if cur else ""}" href="/kino/{e["iid"]}?n={e["n"]}" data-iid="{e["iid"]}" '
+            rows.append((e["key"][1], card, f'<a class="kn-eprow{" kn-cur" if cur else ""}" href="/kino/{e["iid"]}?n={e["n"]}" data-iid="{e["iid"]}" '
                            f'data-n="{e["n"]}"><span class="kn-epn">{esc(num)}{mark}</span><span class="kn-ept">{title.replace("<span>", "").replace("</span>", "")}</span>'
                            f'{f"<span class=kn-epd>{aired}</span>" if aired else ""}</a>'))
-        if soon and soon["s"] == s:                   # ще не вийшла — остання у своєму сезоні, пунктиром
-            links.append(_soon_card(soon))
-            tvl.append((s, _soon_row(soon)))
+        ghosts = _missing_eps(s, eps_s, tm_eps, soon)
+        if ghosts:                                    # решта серій сезону — пунктиром, на своїх місцях за номером
+            rows = sorted(rows + ghosts, key=lambda r: r[0])
+        links = [r[1] for r in rows]
+        tvl += [(s, r[2]) for r in rows]
         cnt = len(eps_s)
         stat = f' · ✓ {seen}' if seen else ""
         delete = "" if kino_limited(VIEWER.get()) else (f'<form method="post" action="/kino/{iid}/season/{s}/delete" class="k-del k-sdel" '
@@ -1480,26 +1482,57 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str, so
         lists = "".join(f'<div class="kn-sealist" data-sea="{s_}"{"" if s_ == shown_s else " hidden"}>'
                         + "".join(h for k_, h in tvl if k_ == s_) + '</div>' for s_ in sorted(by_s))
         if soon and soon["s"] not in by_s:            # нового сезону в кінозалі ще нема — окремим рядком під списком
-            lists += _soon_row(soon, season=True)
+            lists += _ghost(soon["e"], f"Сезон {soon['s']} · Серія {soon['e']}", "", "ще не вийшла", soon["when"])[2]
         return (f'<section class="kn-epsec"><h2>Серії · {len(every)}</h2>'
                 + (f'<div class="kn-spills" role="tablist" aria-label="Сезони">{pills}</div>' if pills else "") + lists + '</section>')
     if soon and soon["s"] not in by_s:
-        groups.append(f'<nav class="k-eps k-eps2" aria-label="Сезон {soon["s"]}">{_soon_card(soon, season=True)}</nav>')
+        groups.append(f'<nav class="k-eps k-eps2" aria-label="Сезон {soon["s"]}">{_ghost(soon["e"], "Сезон " + str(soon["s"]) + " · Серія " + str(soon["e"]), "", "ще не вийшла", soon["when"])[1]}</nav>')
     return (f'<section class="card k-epcard"><h2>Серії · {len(every)}'
             f'{" · " + core.plural(len(by_s), "сезон", "сезони", "сезонів") if len(by_s) > 1 else ""}</h2>'
             f'{"".join(groups)}</section>')
 
 
-def _soon_card(soon: dict, season: bool = False) -> str:
-    head = f"Сезон {soon['s']} · " if season else ""
-    return (f'<div class="k-soon"><span class="k-nostill" aria-hidden="true"></span><b>{head}Серія {soon["e"]}</b>'
-            f'<span>ще не вийшла</span><small>{soon["when"]}</small></div>')
+_RE_MULTI_EP = re.compile(r"s\d{1,2}[ ._]?e(\d{1,3})((?:[ ._]?-?e\d{1,3}|-\d{1,3}(?![\dpi]))+)", re.I)
 
 
-def _soon_row(soon: dict, season: bool = False) -> str:
-    head = f"Сезон {soon['s']} · " if season else ""
-    return (f'<div class="kn-soonrow"><span class="kn-epn">{head}Серія {soon["e"]}</span>'
-            f'<span class="kn-ept">ще не вийшла</span><span class="kn-epd">{soon["when"]}</span></div>')
+def _missing_eps(s: int, have: list, tm_eps: dict, soon: dict | None) -> list:
+    """Серії сезону s, яких нема в кінозалі: і вже випущені, і майбутні. Лише коли наша нумерація збігається з TMDB
+    (інакше, як в аніме зі скрізною нумерацією, «відсутні» були б вигадкою)."""
+    ours = {e["key"][1] for e in have}
+    for e in have:                                # «S01E01E02», «S01E01-E02»: в одному файлі кілька серій
+        m = _RE_MULTI_EP.search(os.path.basename(e["f"].get("src") or ""))
+        if m:
+            first, last = int(m.group(1)), int(re.findall(r"\d+", m.group(2))[-1])
+            if first < last <= first + 5:
+                ours |= set(range(first, last + 1))
+    theirs = {k: v for (x, k), v in tm_eps.items() if x == s and k > 0}
+    out = []
+    if theirs and 0 not in ours and ours <= set(theirs):
+        today = dt.date.today().isoformat()
+        gone = sorted(k for k, v in theirs.items() if k not in ours and "" < (v.get("date") or "") < today)
+        if len(gone) > 40:                        # аніме на сотні серій: одним рядком, інакше пультом не догортати
+            out.append(_ghost(gone[0], f"Серії {gone[0]}–{gone[-1]}", "", f"ще {len(gone)} нема в кінозалі", ""))
+        for k, v in theirs.items():
+            if k in ours or (len(gone) > 40 and k in gone):
+                continue
+            day = v.get("date") or ""
+            name = v.get("name") or ""
+            out.append(_ghost(k, f"Серія {k}", "" if kinotmdb._generic(name, k) else name,
+                              "нема в кінозалі" if day and day < today else "ще не вийшла", kinotmdb.date_ua(day)))
+    if soon and soon["s"] == s and soon["e"] not in ours and all(r[0] != soon["e"] for r in out):
+        out.append(_ghost(soon["e"], f"Серія {soon['e']}", "", "ще не вийшла", soon["when"]))
+    return out
+
+
+def _ghost(num: int, label: str, name: str, status: str, when: str) -> tuple:
+    """Серія без файлу: не посилання. На ТВ рядок усе ж приймає фокус, інакше пультом до нього не догортати."""
+    card = (f'<div class="k-soon"><span class="k-nostill" aria-hidden="true"></span><b>{label}</b>'
+            + (f'<span>{esc(name)}</span>' if name else "")
+            + f'<span>{status}</span>' + (f'<small>{when}</small>' if when else "") + '</div>')
+    row = (f'<div class="kn-soonrow" tabindex="0"><span class="kn-epn">{label}</span>'
+           f'<span class="kn-ept">{esc(name) + " · " if name else ""}{status}</span>'
+           + (f'<span class="kn-epd">{when}</span>' if when else "") + '</div>')
+    return (num, card, row)
 
 
 @app.post("/kino/{iid:int}/season/{s:int}/delete")
