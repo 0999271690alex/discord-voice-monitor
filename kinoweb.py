@@ -3739,6 +3739,7 @@ async def kino_auto_toggle(request: Request, iid: int):
             flash(request, "🔁 Готово: нові серії бот докачає сам (перевіряє раз на 2 години).")
     else:
         flash(request, "Автоскачування нових серій вимкнено.")
+    kino_auto_state.clear_refused(core.db, [x["id"] for x in items])
     return RedirectResponse(f"/kino/{iid}", status_code=303)
 
 
@@ -3776,7 +3777,7 @@ async def kino_auto_now(request: Request, iid: int):
     else:
         last = kino_auto_state.read(core.db, active["id"], active["src"])
         tried = kino_auto_state.last_try(core.db, gk)
-        recent = max((last["checked_at"] or 0) if last and last["status"] != "error" else 0, tried["ts"] if tried else 0)
+        recent = max((last["checked_at"] or 0) if last and last["status"] not in ("error", "refused") else 0, tried["ts"] if tried else 0)
         if time.time() - recent < kino_auto_state.COOLDOWN_S:
             flash(request, "Щойно вже перевіряли. Спробуй за пару хвилин.")
         else:

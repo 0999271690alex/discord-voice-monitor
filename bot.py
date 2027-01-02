@@ -6796,7 +6796,7 @@ async def kino_auto_new(force: dict[str, str] | None = None) -> None:
                 kino_auto_state.write(db, iid, it["src"], title, "started", eps)
                 log.info("kino auto: %s — нові серії %s → k%s", it["title"], sorted(new), iid)
             except (kino.KinoError, httpx.HTTPError, ValueError, KeyError) as e:
-                kino_auto_state.fail(db, it["id"], it["src"])
+                kino_auto_state.fail(db, it["id"], it["src"], "refused" if kino_auto_state.is_refusal(str(e)) else "error")
                 log.warning("kino auto %s: %s", it["id"], e)
 
 

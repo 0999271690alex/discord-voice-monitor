@@ -32,15 +32,27 @@ def read(db, item_id, source):
     return row
 
 
-def fail(db, item_id, source):
+def is_refusal(message: str) -> bool:
+    """Толока не віддала файл: ліміт завантажень/рейтинг або 429. Чи є нова серія — цим не відомо."""
+    return "не віддала .torrent" in message or "HTTP Error 429" in message
+
+
+def clear_refused(db, item_ids):
+    """Автоскачування перемкнули: стару відмову більше не показуємо."""
+    ensure(db)
+    for item_id in item_ids:
+        db.x("DELETE FROM kino_auto_checks WHERE item_id=? AND status='refused'", (item_id,))
+
+
+def fail(db, item_id, source, status="error"):
     """Не маскуємо невдалу перевірку старим успіхом і не втрачаємо його час."""
     ensure(db)
     db.x("INSERT INTO kino_auto_checks(item_id, source, release_title, checked_at, status, episodes) "
-         "VALUES(?,?,?,0,'error',NULL) ON CONFLICT(item_id) DO UPDATE SET "
+         "VALUES(?,?,?,0,?,NULL) ON CONFLICT(item_id) DO UPDATE SET "
          "release_title=CASE WHEN source=excluded.source THEN release_title ELSE '' END, "
          "checked_at=CASE WHEN source=excluded.source THEN checked_at ELSE 0 END, "
          "episodes=CASE WHEN source=excluded.source THEN episodes ELSE NULL END, "
-         "source=excluded.source, status='error'", (item_id, source, ""))
+         "source=excluded.source, status=excluded.status", (item_id, source, "", status))
 
 
 # --- запит «Перевірити нові серії зараз» з сайту до бота (спільні константи) ---

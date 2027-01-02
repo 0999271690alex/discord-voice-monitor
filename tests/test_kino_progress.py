@@ -62,7 +62,7 @@ class Arithmetic(unittest.TestCase):
         st = {}
         o = W.Overall(st, infos)
         end = 0.0
-        for w in [2700, 1080, 1080, 2700, 1080, 1080, o.search * W.INTRO_W, o.search * W.OUTRO_W]:
+        for w in [2700, 1080, 2700, 1080, o.search * W.INTRO_W, o.search * W.OUTRO_W]:
             base, share = o.step(w)
             self.assertAlmostEqual(base, end)
             self.assertEqual(st["pct"], round(base, 1))
@@ -118,7 +118,7 @@ class ConvertProgress(unittest.TestCase):
 
     def test_two_episodes(self):
         clock, seen = Clock(), []
-        video, subs = iter([420, 360]), iter([167, 110, 210, 140])
+        video, subs = iter([420, 360]), iter([167, 170])
         with tempfile.TemporaryDirectory() as root:
             downloads = os.path.join(root, "downloads")
             os.makedirs(downloads)

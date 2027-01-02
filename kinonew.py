@@ -3196,6 +3196,9 @@ def series_tracking(it, tok: str = "") -> str:
         if episodes:
             last += f' · {esc(episodes)}'
         last += '</p>'
+        if check["status"] == "refused":
+            last = ('<p role="status"><b>Остання перевірка:</b> Толока поки не віддає файл роздачі, тому невідомо, чи є нова серія. '
+                    'Спробую ще раз пізніше.</p>')
     else:
         last = '<p><b>Остання перевірка:</b> даних поки немає.</p>'
     gk = kino_engine.group_key(it)

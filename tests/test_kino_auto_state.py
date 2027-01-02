@@ -49,6 +49,24 @@ class CheckStateTests(unittest.TestCase):
         kino_auto_state.fail(db, 2, "https://toloka.to/t3")
         self.assertEqual(kino_auto_state.read(db, 2, "https://toloka.to/t3")["checked_at"], 0)
 
+    def test_refusal_is_cleared_by_success_and_toggle(self):
+        db = DB()
+        self.addCleanup(db.c.close)
+        src = "https://toloka.to/t1"
+        status = lambda: (kino_auto_state.read(db, 1, src) or {}).get("status")
+        self.assertTrue(kino_auto_state.is_refusal("Толока: Толока не віддала .torrent (ліміт завантажень чи рейтинг?)"))
+        self.assertTrue(kino_auto_state.is_refusal("HTTP Error 429: Too Many Requests"))
+        self.assertFalse(kino_auto_state.is_refusal("<urlopen error [Errno -3] Temporary failure in name resolution>"))
+        kino_auto_state.fail(db, 1, src, "refused")
+        self.assertEqual(status(), "refused")
+        kino_auto_state.write(db, 1, src, "Назва", "unchanged")
+        self.assertEqual(status(), "unchanged")
+        kino_auto_state.clear_refused(db, [1])
+        self.assertEqual(status(), "unchanged")                          # успішний результат перемикання не стирає
+        kino_auto_state.fail(db, 1, src, "refused")
+        kino_auto_state.clear_refused(db, [1])
+        self.assertIsNone(status())
+
     def test_request_and_try_marks(self):
         db = DB()
         self.assertFalse(kino_auto_state.request_pending(db, "g"))

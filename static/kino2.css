@@ -2201,3 +2201,19 @@ html.tv .kn-soonrow { display: -webkit-flex; display: flex; -webkit-align-items:
 html.tv .kn-soonrow .kn-epn { box-sizing: border-box; width: auto; min-width: 130px; padding-right: 12px; }
 html.tv .kn-soonrow .kn-epd { color: var(--text, #f1f0ea); }
 html.tv .kn-soonrow:focus { outline: 0; box-shadow: var(--kn-ring); }
+
+/* ── телефон: довга назва фільму — трохи менша, переноситься по словах; ділимо з дефісом (lang=uk) лише довге слово, що не влазить ── */
+@media (max-width: 600px) {
+  html:not(.tv) .kn-fhero h1, html:not(.tv) .kn-main .center-card h1 {
+    font-size: 26px; font-size: clamp(22px, 6.6vw, 26px); line-height: 1.12; max-width: 100%;
+    overflow-wrap: break-word; -webkit-hyphens: auto; hyphens: auto; hyphenate-limit-chars: 14 5 5; }
+}
+
+/* ── Історія на телефоні й планшеті: площа під палець ≥ 44 px (вигляд той самий); довге слово в назві не розпирає сторінку ── */
+@media (max-width: 1000px) {
+  html:not(.tv) .kn-who2 summary { padding: 9px 0; margin: -9px 0; }
+  html:not(.tv) .kn-tg::after { content: ""; position: absolute; left: 0; right: 0; top: -6px; bottom: -6px; }
+  html:not(.tv) .kn-ht a { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+}
+
+.kn-ext { overflow-wrap: anywhere; }   /* довга назва роздачі без пробілів не має розпирати телефон */

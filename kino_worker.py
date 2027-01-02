@@ -65,19 +65,69 @@ def check_cancel(st: dict) -> None:
         raise Cancelled()
 
 
-def extract_subtitle(cmd: list[str], destination: str, timeout: int):
-    """Повторюємо лише таймаут; після другої невдачі фільм лишається з помилкою."""
-    for attempt in range(2):
-        try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout * (attempt + 1))
-        except subprocess.TimeoutExpired:
+SUBS_JOB: list[dict] = []          # st фільму, чиї субтитри зараз витягуються (щоб /delete зупинив ffmpeg)
+
+
+def run_subtitle_ffmpeg(cmd: list[str], timeout: int):
+    """Як subprocess.run, але видалення запису вбиває ffmpeg одразу (→ Cancelled). Без SUBS_JOB скасовувати нема чого."""
+    if not SUBS_JOB:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    st = SUBS_JOB[0]
+    check_cancel(st)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            check_cancel(st)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(cmd, timeout)
             try:
-                os.remove(destination)
-            except FileNotFoundError:
+                out, err = p.communicate(timeout=min(1.0, left))     # повторний виклик не губить уже прочитане
+                return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+            except subprocess.TimeoutExpired:
                 pass
-            if attempt:
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.communicate()
+
+
+def remove_files(paths: list[str]) -> None:
+    for path in paths:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
+def extract_subtitle(cmd: list[str], destination: str | list[str], timeout: int, tries: int = 2):
+    """Повторюємо лише таймаут; після останньої невдачі — TimeoutExpired. destination — один файл або кілька."""
+    for attempt in range(tries):
+        try:
+            return run_subtitle_ffmpeg(cmd, timeout * (attempt + 1))
+        except subprocess.TimeoutExpired:
+            remove_files([destination] if isinstance(destination, str) else destination)
+            if attempt + 1 == tries:
                 raise
             print("kino worker: таймаут витягування субтитрів, повторюю один раз", flush=True)
+
+
+def extract_together(src: str, tracks: list[dict], vtts: list[str]) -> bool:
+    """Усі доріжки субтитрів за одне читання файлу. False — не вийшло: витягати по одній."""
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", src]
+    for s, vtt in zip(tracks, vtts):
+        cmd += ["-map", f"0:{s['index']}", vtt]
+    try:                                 # одна спроба з лімітом повторної: повільний диск; далі все одно по одній
+        r = extract_subtitle(cmd, vtts, 3600, 1)
+    except subprocess.TimeoutExpired:
+        print("kino worker: субтитри разом — таймаут, витягую по одній", flush=True)
+        return False
+    if r.returncode:
+        remove_files(vtts)
+        print(f"kino worker: субтитри разом не вийшли, витягую по одній: {(r.stderr or '').strip()[-300:]}", flush=True)
+        return False
+    return True
 
 
 def safe_join(base: str, rel: str) -> str:
@@ -223,14 +273,14 @@ BROWSER_AUDIO = {"aac", "mp3"}         # грають усі браузери б
 # ─── Загальний відсоток і «скільки лишилось» ────────────────────────────────
 # Вага кроку ≈ його відносний час; 1 = секунда фільму, коли відео копіюється.
 TRANSCODE_W = 8.0                      # перекодування на слабкому процесорі — у рази довше за копіювання
-SUB_W = 0.4                            # одна доріжка субтитрів: ffmpeg читає весь файл
+SUB_W = 0.4                            # прохід по субтитрах (усі доріжки разом): ffmpeg читає весь файл
 MOVE_W = 0.4                           # перенесення з SSD: один послідовний прохід по файлу, тепер запис на HDD
 INTRO_W, OUTRO_W = 0.02, 0.04          # пошук заставки й кінцевих титрів
 NO_DUR = 2700.0                        # ffprobe не дав тривалість — рахуємо як типову серію
 
 
 def weights(info: dict) -> tuple[float, float]:
-    """Ваги кроків одного файлу: (прохід відео, одна доріжка субтитрів)."""
+    """Ваги кроків одного файлу: (прохід відео, прохід по субтитрах)."""
     d = info["duration"] or NO_DUR
     return d * (1.0 if info["vcodec"] in ("h264", "hevc") else TRANSCODE_W), d * SUB_W
 
@@ -242,7 +292,7 @@ def move_weight(info: dict) -> float:
 def file_weight(info: dict, staged: bool) -> float:
     """Вага всіх кроків одного файлу."""
     video, sub = weights(info)
-    return video + sub * sum(1 for x in info["subs"] if x["text"]) + (move_weight(info) if staged else 0)
+    return video + (sub if any(x["text"] for x in info["subs"]) else 0) + (move_weight(info) if staged else 0)
 
 
 class Overall:
@@ -271,7 +321,7 @@ class Overall:
 
 def status_view(st: dict) -> dict:
     """Відповідь /status: відсоток і eta — скільки ще секунд (0 — поки невідомо). Рахуємо в момент запиту:
-    поки витягуються субтитри, потік worker() стоїть у subprocess.run і сам нічого не оновить."""
+    поки витягуються субтитри, потік worker() чекає на ffmpeg і сам нічого не оновить."""
     out = dict(st)                          # копія: worker() пише в st паралельно
     t0, timed = out.pop("t0", None), out.pop("timed", None)
     out["eta"] = 0
@@ -331,18 +381,36 @@ def make_hls(item_id: str, n: int, src: str, dst: str, info: dict, st: dict, ove
             print(f"kino worker: ремонт PTS не вдався: {e}", flush=True)
     check_cancel(st)
     st.update(phase="subtitles")
-    subs = []
-    for j, s in enumerate(x for x in info["subs"] if x["text"]):
-        vtt = os.path.join(dst, f"sub{j}.vtt")
+    SUBS_JOB[:] = [st]
+    try:
+        return make_subs(src, dst, info, overall, sub_w)
+    finally:
+        SUBS_JOB.clear()
+
+
+def make_subs(src: str, dst: str, info: dict, overall: Overall, sub_w: float) -> list[dict]:
+    """Текстові субтитри з файлу та зовнішні .srt → WebVTT у dst; список для meta.json."""
+    tracks = [x for x in info["subs"] if x["text"]]
+    vtts = [os.path.join(dst, f"sub{j}.vtt") for j in range(len(tracks))]
+    together = False
+    if len(tracks) > 1:
         overall.step(sub_w, timed=True)
-        r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-map", f"0:{s['index']}", vtt], vtt, 1800)
-        if r.returncode == 0:
-            subs.append({"file": f"sub{j}.vtt", "lang": s["lang"], "label": label(s, j + 1)})
+        together = extract_together(src, tracks, vtts)
+        if not together:
+            overall.total += sub_w * len(tracks)      # ще по проходу на доріжку — інакше відсоток вийшов би за 99
+    subs = []
+    for j, (s, vtt) in enumerate(zip(tracks, vtts)):
+        if not together:
+            overall.step(sub_w, timed=True)
+            r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-map", f"0:{s['index']}", vtt], vtt, 1800)
+            if r.returncode:
+                continue
+        subs.append({"file": f"sub{j}.vtt", "lang": s["lang"], "label": label(s, j + 1)})
     # зовнішні .srt поруч із відео (часто так у роздачах)
     stem = os.path.splitext(os.path.basename(src))[0]
     for f in sorted(os.listdir(os.path.dirname(src))):
         if f.lower().endswith(".srt") and f.startswith(stem[:20]):
-            j = len(subs)
+            j = max([len(tracks)] + [int(x["file"][3:-4]) + 1 for x in subs])   # не затерти доріжку з тим самим номером
             vtt = os.path.join(dst, f"sub{j}.vtt")
             r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.join(os.path.dirname(src), f), vtt], vtt, 900)
             if r.returncode == 0:
