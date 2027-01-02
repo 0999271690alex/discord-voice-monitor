@@ -335,7 +335,7 @@ def make_hls(item_id: str, n: int, src: str, dst: str, info: dict, st: dict, ove
     for j, s in enumerate(x for x in info["subs"] if x["text"]):
         vtt = os.path.join(dst, f"sub{j}.vtt")
         overall.step(sub_w, timed=True)
-        r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-map", f"0:{s['index']}", vtt], vtt, 600)
+        r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-map", f"0:{s['index']}", vtt], vtt, 1800)
         if r.returncode == 0:
             subs.append({"file": f"sub{j}.vtt", "lang": s["lang"], "label": label(s, j + 1)})
     # зовнішні .srt поруч із відео (часто так у роздачах)
@@ -344,7 +344,7 @@ def make_hls(item_id: str, n: int, src: str, dst: str, info: dict, st: dict, ove
         if f.lower().endswith(".srt") and f.startswith(stem[:20]):
             j = len(subs)
             vtt = os.path.join(dst, f"sub{j}.vtt")
-            r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.join(os.path.dirname(src), f), vtt], vtt, 300)
+            r = extract_subtitle(["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.join(os.path.dirname(src), f), vtt], vtt, 900)
             if r.returncode == 0:
                 lang = "ukr" if re.search(r"ukr|укр|\.uk\.", f, re.I) else "und"
                 subs.append({"file": f"sub{j}.vtt", "lang": lang, "label": sub_label(f[len(stem):-4], lang)})
