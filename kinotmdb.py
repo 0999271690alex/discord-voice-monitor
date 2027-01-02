@@ -734,19 +734,14 @@ def imdb_placeholder(tm: dict | None) -> str:
     return f'<span data-imdb-rating="{tm["imdb"]}" hidden></span>'
 
 
-def next_air(tm: dict | None) -> str:
-    if not tm or tm.get("kind") != "series":
-        return ""
-    nx = tm.get("next")
-    if nx and nx.get("date"):
-        when = date_ua(nx["date"])
-        ep = f"S{nx['s']:02d}E{nx['e']:02d}" if nx.get("s") and nx.get("e") else "Нова серія"
-        nm = f" «{esc(nx['name'])}»" if nx.get("name") and not _generic(nx["name"], nx.get("e") or 0) else ""
-        return f'<p class="k-next">📅 <b>{ep}</b>{nm} виходить <b>{when}</b></p>'
-    if tm.get("status") in ("Ended", "Canceled"):
-        return f'<p class="k-next muted">🏁 Серіал {"завершено" if tm["status"] == "Ended" else "закрили"}' + (
-            f' · {tm["seasons"]} сезонів' if tm.get("seasons") else "") + "</p>"
-    return ""
+def upcoming(tm: dict | None) -> dict | None:
+    """Наступна серія, що ще не вийшла: {s, e, when} або None. Минулу дату з кешу не показуємо."""
+    nx = (tm or {}).get("next") if (tm or {}).get("kind") == "series" else None
+    if not nx or not nx.get("s") or not nx.get("e") or not date_ua(nx.get("date")):
+        return None
+    if nx["date"] < dt.date.today().isoformat():
+        return None
+    return {"s": nx["s"], "e": nx["e"], "when": date_ua(nx["date"])}
 
 
 AUTO_NOTE = '<p class="muted small">🌐 автопереклад з англійської</p>'

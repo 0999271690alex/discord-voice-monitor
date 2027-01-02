@@ -610,6 +610,7 @@ html.app .kn-back { display: none; }
 .kn-panes .k-eps2 a[aria-current] img { outline: 2px solid var(--accent); outline-offset: 2px; }
 .kn-panes .k-eps2 a[aria-current] b { color: var(--accent); }
 .kn-panes .k-eps2 b { font-size: var(--t-s, 14px); font-weight: 700; }
+.kn-panes .k-eps2 small { font-size: var(--t-s, 13px); color: var(--text-3); }
 .kn-panes .k-eps2 span:not(.k-nostill) { font-size: var(--t-s, 13px); color: var(--text-3); opacity: 1; }
 .kn-panes .k-sdel { margin-top: 18px; }
 /* якість: рядки «підпис — значення» з тонкими лініями */
@@ -1105,6 +1106,7 @@ html.tv .kn-eprow:focus { background: var(--surface-3, #2e2b27); box-shadow: var
 html.tv .kn-epn { -webkit-flex: none; flex: none; width: 130px; font-weight: 800; font-size: 17px; }
 html.tv .kn-ept { -webkit-flex: 1; flex: 1; min-width: 0; font-size: 16px; color: var(--text-2, #c4beb2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html.tv .kn-eprow.kn-cur .kn-epn { color: var(--accent, #c6ef5f); }
+html.tv .kn-epd { -webkit-flex: none; flex: none; margin-left: 16px; font-size: 15px; color: var(--text-2, #c4beb2); white-space: nowrap; }
 html.tv .kn-main .k-nextcard { display: block; }
 html.tv .kn-main .k-nc-t { margin-right: 14px; }   /* блоком gap не діє: «Наступна серія» злипалась із номером */
 html.tv .kn-main .k-nextcard:focus { box-shadow: var(--kn-ring); background: var(--surface-3, #2e2b27); outline: 0; }
@@ -2185,3 +2187,15 @@ html.tv .kn-card .kn-cn, html.tv .kn-favc .kn-cn { word-break: break-word; }
   html:not(.tv) .kn-four { grid-auto-rows: 1fr; }
   html:not(.tv) .kn-four .kn-cn, html:not(.tv) .kn-frow .kn-cn { -webkit-line-clamp: 3; }
 }
+
+/* наступна серія: плашка над кнопками і пунктирна серія в списку */
+.kn-airpill { display: inline-block; align-self: flex-start; margin: 10px 0 0; padding: 3px 12px; border: 1px solid var(--accent); border-radius: 999px;
+  color: var(--accent); font-size: var(--t-s, 13px); font-weight: 600; }
+.k-eps2 .k-soon { display: flex; flex-direction: column; gap: 2px; color: var(--text-3); }
+.k-eps2 .k-soon .k-nostill { box-sizing: border-box; background: none; border: 1px dashed var(--text-3); border-radius: 10px; margin-bottom: 6px; }
+.k-eps2 .k-soon b { font-size: var(--t-s, 14px); color: var(--text-2); }
+.k-eps2 .k-soon small { font-size: var(--t-s, 13px); color: var(--text); }
+html.tv .kn-soonrow { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; box-sizing: border-box; min-height: 56px; margin-bottom: 6px;
+  padding: 0 18px; border: 1px dashed var(--text-3, #6f6a61); border-radius: 12px; color: var(--text-2, #c4beb2); }
+html.tv .kn-soonrow .kn-epn { box-sizing: border-box; width: auto; min-width: 130px; padding-right: 12px; }
+html.tv .kn-soonrow .kn-epd { color: var(--text, #f1f0ea); }

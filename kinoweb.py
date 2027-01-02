@@ -1369,8 +1369,11 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         elif cur and cur.get("overview"):
             auto = bool(kinotmdb.tr_cached([cur["overview"]]))
         ep_html = kinotmdb.episode_block(cur, ep_label(f, n), done(iid, n), auto)
+    air = kinotmdb.upcoming(tm) if it["kind"] == "series" else None
+    if air and any((e["key"][0] or 1, e["key"][1]) == (air["s"], air["e"]) for e in every):
+        air = None                                    # вже є в кінозалі — «ще не вийшла» було б неправдою
     if len(every) > 1 or it["kind"] == "series":
-        eps = seasons_html(every, tm_eps, iid, n, done, csrf_token(request))
+        eps = seasons_html(every, tm_eps, iid, n, done, csrf_token(request), air)
 
     who_rows = []
     for w in watchers(iid, n if it["kind"] == "series" else None):
@@ -1421,7 +1424,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
         fran = kinonew.franchise_block(parts, int(it["tmdb_id"]), _seed_cache.get("list"))
         if fran_pending:
             fran = f'<div data-franchise="{int(it["tmdb_id"])}">{fran}</div>'
-    body = kinonew.film_page(request, it, name=name, tm=tm, f=f, n=n, sub=sub, player=player, ep_html=ep_html,
+    body = kinonew.film_page(request, it, name=name, tm=tm, f=f, n=n, sub=sub, player=player, ep_html=ep_html, air=air,
                              eps=eps, qual=qual, who=who, rate=rate, next_card=card0, resume=resume,
                              color=color, extra=extra, hold=bool(hold), note=note, next_href=next_href, every=every,
                              franchise=fran)
@@ -1432,7 +1435,7 @@ async def kino_film(request: Request, iid: int, n: int | None = None):
 NO_STILLS_TMDB = {5920}
 
 
-def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) -> str:
+def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str, soon: dict | None = None) -> str:
     """Серії групами по сезонах (розгорнутий — той, що зараз дивишся), у кожної — номер і назва; сезон можна видалити."""
     by_s: dict[int, list] = {}
     for e in every:
@@ -1451,10 +1454,15 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) ->
             img = (f'<img src="{esc(te["still"])}" alt="" loading="lazy" decoding="async">' if te.get("still")
                    else '<span class="k-nostill" aria-hidden="true"></span>')
             title = f'<span>{esc(te["name"])}</span>' if te.get("name") else ""
+            aired = kinotmdb.date_ua(te.get("date"))       # офіційна дата виходу з TMDB, порожньо — якщо невідома
             links.append(f'<a class="k-ep2" href="/kino/{e["iid"]}?n={e["n"]}" data-iid="{e["iid"]}" data-n="{e["n"]}" data-sea="{s}"{cur}>'
-                         f'{img}<b>{esc(num)}{mark}</b>{title}</a>')
+                         f'{img}<b>{esc(num)}{mark}</b>{title}{f"<small>{aired}</small>" if aired else ""}</a>')
             tvl.append((s, f'<a class="kn-eprow{" kn-cur" if cur else ""}" href="/kino/{e["iid"]}?n={e["n"]}" data-iid="{e["iid"]}" '
-                           f'data-n="{e["n"]}"><span class="kn-epn">{esc(num)}{mark}</span><span class="kn-ept">{title.replace("<span>", "").replace("</span>", "")}</span></a>'))
+                           f'data-n="{e["n"]}"><span class="kn-epn">{esc(num)}{mark}</span><span class="kn-ept">{title.replace("<span>", "").replace("</span>", "")}</span>'
+                           f'{f"<span class=kn-epd>{aired}</span>" if aired else ""}</a>'))
+        if soon and soon["s"] == s:                   # ще не вийшла — остання у своєму сезоні, пунктиром
+            links.append(_soon_card(soon))
+            tvl.append((s, _soon_row(soon)))
         cnt = len(eps_s)
         stat = f' · ✓ {seen}' if seen else ""
         delete = "" if kino_limited(VIEWER.get()) else (f'<form method="post" action="/kino/{iid}/season/{s}/delete" class="k-del k-sdel" '
@@ -1471,11 +1479,27 @@ def seasons_html(every: list, tm_eps: dict, iid: int, n: int, done, tok: str) ->
                         for s_ in sorted(by_s)) if len(by_s) > 1 else ""
         lists = "".join(f'<div class="kn-sealist" data-sea="{s_}"{"" if s_ == shown_s else " hidden"}>'
                         + "".join(h for k_, h in tvl if k_ == s_) + '</div>' for s_ in sorted(by_s))
+        if soon and soon["s"] not in by_s:            # нового сезону в кінозалі ще нема — окремим рядком під списком
+            lists += _soon_row(soon, season=True)
         return (f'<section class="kn-epsec"><h2>Серії · {len(every)}</h2>'
                 + (f'<div class="kn-spills" role="tablist" aria-label="Сезони">{pills}</div>' if pills else "") + lists + '</section>')
+    if soon and soon["s"] not in by_s:
+        groups.append(f'<nav class="k-eps k-eps2" aria-label="Сезон {soon["s"]}">{_soon_card(soon, season=True)}</nav>')
     return (f'<section class="card k-epcard"><h2>Серії · {len(every)}'
             f'{" · " + core.plural(len(by_s), "сезон", "сезони", "сезонів") if len(by_s) > 1 else ""}</h2>'
             f'{"".join(groups)}</section>')
+
+
+def _soon_card(soon: dict, season: bool = False) -> str:
+    head = f"Сезон {soon['s']} · " if season else ""
+    return (f'<div class="k-soon"><span class="k-nostill" aria-hidden="true"></span><b>{head}Серія {soon["e"]}</b>'
+            f'<span>ще не вийшла</span><small>{soon["when"]}</small></div>')
+
+
+def _soon_row(soon: dict, season: bool = False) -> str:
+    head = f"Сезон {soon['s']} · " if season else ""
+    return (f'<div class="kn-soonrow"><span class="kn-epn">{head}Серія {soon["e"]}</span>'
+            f'<span class="kn-ept">ще не вийшла</span><span class="kn-epd">{soon["when"]}</span></div>')
 
 
 @app.post("/kino/{iid:int}/season/{s:int}/delete")

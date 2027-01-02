@@ -3217,7 +3217,7 @@ def series_tracking(it, tok: str = "") -> str:
 
 def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: int, sub: list, player: str, ep_html: str,
               eps: str, qual: str, who: str, rate: str, next_card: str, resume: float, color: str, extra: str,
-              hold: bool, note: str, next_href: str, every: list, franchise: str = "") -> str:
+              hold: bool, note: str, next_href: str, every: list, franchise: str = "", air: dict | None = None) -> str:
     """Банер як у макеті A: ▶ відкриває плеєр на місці банера (сам плеєр і кімната — ті самі, з kinoweb і kino.js);
     під ним вкладки «Серії · Про фільм · Якість · Хто дивився»; другорядне — у «⋯»."""
     iid = it["id"]
@@ -3275,11 +3275,12 @@ def film_page(request: Request, it, *, name: str, tm: dict | None, f: dict, n: i
         facts = kinotmdb.facts_film(tm, sub[:2 if series else 1], year=int(it["year"]) if it["year"] else None,
                                     seconds=f.get("duration") or 0, nobreak=True)
         h1 = esc(name[:-len(f" ({it['year']})")] if it["year"] and name.endswith(f" ({it['year']})") else name)
+    airpill = f'<div class="kn-airpill">Нова серія {air["when"]}</div>' if air else ""
     hero = (f'<div class="kn-fhero{"" if img else " kn-noimg"}" id="khero" data-tint="{esc(color)}">{img}<div class="kn-hshade"></div>'
             f'<a class="kn-back" href="/kino"{" tabindex=-1" if tv else ""}>‹ Афіша</a>'
             f'<div class="kn-htx">{pill}<h1>{h1}</h1><div class="kn-ffacts">{facts}{director_line(tm, series, toloka_director(it))}</div>'
             + (f'<p class="kn-ov">{esc(it["overview"])}</p>' if it["overview"] else "")
-            + film_versions(it) + series_parts(it) + (mode_switch() if sw else "")
+            + film_versions(it) + series_parts(it) + (mode_switch() if sw else "") + airpill
             + f'<div class="kn-acts{" kn-has-nxt" if nxt else ""}"><button type="button" class="kn-btn kn-pri" id="knplay">{bico("play")}{play_label}</button>{nxt}'
             f'<details class="kn-dots"><summary class="kn-btn kn-ghost kn-round" aria-label="Ще дії">⋯</summary>'
             f'<div class="kn-menu" role="menu">{menu}</div></details></div></div></div>')
